@@ -132,6 +132,11 @@ LOOKUP_EDITS = os.environ.get("REC_LOOKUP_EDITS", "0").strip() == "1"
 DYM_STRICT = os.environ.get("REC_DYM_STRICT", "0").strip() == "1"
 # LOOKUP V3: the typed-name stating rules on top of all three. NOT passed QA: keep 0.
 LOOKUP_V3 = os.environ.get("REC_LOOKUP_V3", "0").strip() == "1"
+# OWN-NAME PLACE (2026-11-28, Slack 1795892279): "terrain gardens at delval" found Terrain Gardens at DelVal (score 1.0),
+#   then place_fix read "delval" as a place, didn't find it in the address and answered "We don't have one in delval"
+#   + posted a false "Venue not in Tulle". On: the v3 guard "the place is part of the venue's own name" runs without
+#   the rest of v3 (typed name == venue name -> the place word is not a place). Off = exactly as before.
+LOOKUP_OWN_NAME_PLACE = os.environ.get("REC_LOOKUP_OWN_NAME_PLACE", "0").strip() == "1"
 # PAGE VENUE: the bubble's surface "bubble:/vendors/...?v=<vendor_idx>" + "this venue / this one / here" with no named
 #   venue -> the message is answered about that vendor (table 11 row id -> its name and place).
 PAGE_VENUE = os.environ.get("REC_PAGE_VENUE", "0").strip() == "1"

@@ -1186,7 +1186,7 @@ def place_fix(q, res, prefer_states=()):
         where = ", ".join(s for s in prefer_states if s)
     if inside(top):
         return res
-    if q.get("v3") and place and not q.get("location") and any(key(q.get(k)) and key(q[k]) == key(top.get("name")) for k in ("full", "name")):
+    if (q.get("v3") or q.get("own_name")) and place and not q.get("location") and any(key(q.get(k)) and key(q[k]) == key(top.get("name")) for k in ("full", "name")):
         return res           # the "place" is part of the venue's own name
     pool = [m for m in (res.get("pool") or []) + list(res["matches"]) if m.get("vendor_id") != top.get("vendor_id")]
     here = [m for m in pool if inside(m) and holds(m)]

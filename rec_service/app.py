@@ -1108,6 +1108,8 @@ def _lookup_fast(token, user, text, last_assistant="", chat_id=0, tracker=None, 
                       dym=config.DID_YOU_MEAN, v3=config.LOOKUP_V3, edits=config.LOOKUP_EDITS, strict=config.DYM_STRICT)
     if not q:
         return None
+    if config.LOOKUP_OWN_NAME_PLACE:
+        q["own_name"] = True     # place_fix: a place word that is part of the venue's own name is not a place
     t0 = time.time()
     full = xano.beta_member(user)    # FULL detail = full members, exactly as agent.run's detail="full"
     try:
