@@ -154,11 +154,37 @@ def _verdict_ok(s):
             and not has_price_talk(_VERDICT_PHRASE.sub(" ", s)))
 
 
+# ---------------------------------------------------------------- fit verdicts (owner 2026-11-28)
+# "Bowery Hotel looks like a workable fit for 100 guests" told a free couple (who can't see cost) the venue suits them,
+# though nothing was checked against their budget. The prompt forbids it (RULES); this is the backstop: a bare fit /
+# choice verdict becomes "worth a look", so the sentence keeps its facts (guest count, spaces) without the verdict.
+_FIT_ADJ = (r"(?:workable|good|great|strong|solid|perfect|ideal|realistic|natural|excellent|wonderful|lovely|fantastic|"
+            r"smart|safe|reasonable|top|best|right|terrific|nice|fine|promising|sensible|practical|viable|comfortable|"
+            r"easy|standout|obvious|real)")
+_FIT_LIKE = re.compile(r"\b(?:looks|seems|sounds|feels) like (?:a|an) (?:(?:really|very|genuinely|pretty) )?(?:%s )?fit\b"
+                       % _FIT_ADJ, re.I)
+_FIT_IS = re.compile(r"\b(?:is|be|'s) (?:a|an) fit\b", re.I)
+_FIT_NOUN = re.compile(r"\b(?:a|an|the) (?:(?:really|very|genuinely|pretty) )?%s (?:fit|choice|match)\b" % _FIT_ADJ, re.I)
+_FIT_LEAD = re.compile(r"^(\s*)%s (?:fit|choice|match)\b" % _FIT_ADJ, re.I)
+
+
+def soften_fit(text):
+    """(text, n): bare fit verdicts ("looks like a workable fit", "a great choice", "Great fit for 100 guests") reworded
+    to "worth a look". Everything else - "fits 100 guests", "seats up to 115" - is left alone."""
+    t, n = text or "", 0
+    for pat, rep in ((_FIT_LIKE, "is worth a look"), (_FIT_IS, "is worth a look"), (_FIT_NOUN, "worth a look")):
+        t, k = pat.subn(rep, t)
+        n += k
+    t, k = _FIT_LEAD.subn(lambda m: m.group(1) + "Worth a look", t)
+    return t, n + k
+
+
 def sanitize_text(text, allow_verdicts=False):
     """(clean_text, sentences_removed). Drops each sentence that talks price, then guarantees a pointer to the
     pricing PDF. If too little is left to stand on its own, the whole reply becomes FALLBACK_TEXT.
     allow_verdicts (REC_FREE_BUDGET_FIT): a sentence whose only price talk is one of VERDICTS' phrases is kept."""
     kept, removed = [], 0
+    text = soften_fit(text)[0]
     for s in _sentences(text):
         if s == "\n":
             kept.append(s)
@@ -195,7 +221,7 @@ def card(c):
     desc =" ".join(s for s in _sentences(c.get("description") or "") if s != "\n" and not has_price_talk(s))
     if desc.strip():
         out["description"] = desc.strip()[:300]
-    reason = c.get("reason") or ""
+    reason = soften_fit(c.get("reason") or "")[0]
     out["reason"] = "" if has_price_talk(reason) else reason
     out["price_locked"] = True
     return out
@@ -504,6 +530,7 @@ RULES = """FREE MODE - this couple has no Tulle plan. These rules OVERRIDE every
 - You have no price data and must give none: no dollar amounts, ranges, per-guest, per-hour or package prices, percentages, fees, service charge, tax or gratuity, food and drink minimums, budget shares, industry-norm figures or estimates of any kind.
 - No relative price claims either: never call a vendor affordable, cheap, cheaper, inexpensive, budget-friendly, good value, expensive, pricey or premium, never say it is below or above typical, never say it fits or is over their budget, and never order or rank picks by price.
 - Recommend on fit only: capacity and guest count, whether the guest minimum works, venue type, style and setting, location, outdoor ceremony space, all-inclusive or bring-your-own-caterer, Google rating and review count, and for photographers and entertainers what the packages include (hours, team size, second shooter, photo booth, ceremony sound).
+- Never call a vendor a fit, good fit, workable fit, great choice, perfect or right for them: you cannot check it against their budget. Say exactly what you checked instead, e.g. "Fits 100 guests: the Terrace seats up to 115 and the 2nd Floor Event Space up to 200 (125-guest minimum)." When they ask whether a venue fits their wedding, add one short line that how its cost compares with their budget is in its pricing PDF.
 - Every reply sends the couple to the pricing PDF of a vendor you picked, e.g. "Open <name>'s pricing PDF to see exactly what they charge." The page shows the button.
 - If they ask about cost, price, budget, cheaper options or whether something is affordable: answer warmly that Tulle's exact pricing lives in each vendor's PDF (and on Tulle plans), offer to shortlist vendors that fit so they can open those PDFs, and give no numbers or price comparisons. Never ask for their budget. Never repeat a figure the couple typed (their budget, a per-head price, a price cap such as "under $2,000") - acknowledge the question without the number.
 - If the context says how many free PDF views they have left, mention it once ("you have 2 free PDF views - use one on <name>'s PDF").
