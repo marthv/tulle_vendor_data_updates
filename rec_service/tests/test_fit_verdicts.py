@@ -94,3 +94,19 @@ def test_budget_fit_answers_keep_fit_with_the_budget_reason():
     text = "The Bowery Hotel is a good fit and in your budget. Open its pricing PDF for the line items."
     assert fm.sanitize_text(text, allow_verdicts=True)[0] == text            # REC_FREE_BUDGET_FIT ran: untouched
     assert "good fit" not in fm.sanitize_text(text)[0]                        # no budget check: reworded
+
+
+def test_budget_fit_exemption_is_per_sentence():
+    fm = _mods()[3]
+    text = ("The Bowery Hotel is a good fit and in your budget. The Ludlow is a great fit for 100 guests. "
+            "Open its pricing PDF for the line items.")
+    out = fm.sanitize_text(text, allow_verdicts=True)[0]
+    assert "The Bowery Hotel is a good fit and in your budget." in out        # carries the code's verdict: kept
+    assert "The Ludlow is worth a look for 100 guests." in out                  # no verdict for this venue: softened
+
+
+def test_leading_interjection_before_verdict():
+    fm = _mods()[3]
+    assert fm.soften_fit("Honestly, a great fit for 100 guests.")[0] == "Honestly, worth a look for 100 guests."
+    assert fm.soften_fit("Seats 200. Overall, a solid fit.")[0] == "Seats 200. Overall, worth a look."
+    assert fm.soften_fit("Frankly a perfect fit.")[0] == "Frankly worth a look."

@@ -168,7 +168,9 @@ _FIT_VERB = re.compile(
     r"(?<![\w'’])(?P<like>looks|seems|sounds|feels) like) "
     r"(?:(?:a|an|the) %s(?:%s )?(?:fit|match)|(?:a|an) %s%s choice)\b" % (_INTENS, _FIT_ADJ, _INTENS, _FIT_ADJ), re.I)
 # The same verdict opening a sentence or a card reason: "Great fit for 100 guests", "A good fit for a city wedding".
-_FIT_LEAD = re.compile(r"(?:^|(?<=[.!?:]\s)|(?<=\n))(?P<sp>[ \t]*)(?:(?:a|an) )?%s%s (?:fit|match)\b"
+_FIT_LEAD = re.compile(r"(?:^|(?<=[.!?:]\s)|(?<=\n))(?P<sp>[ \t]*)"
+                       r"(?P<intj>(?:honestly|frankly|overall|really|truly|definitely|clearly|so|yes|all in all|"
+                       r"in short|on paper)\s*[,:-]?\s+)?(?:(?:a|an) )?%s%s (?:fit|match)\b"
                        % (_INTENS, _FIT_ADJ), re.I)
 _NEGATED = re.compile(r"(?:\b(?:not|never|no)|n['’]t)\s*$", re.I)
 
@@ -194,6 +196,8 @@ def soften_fit(text):
     def lead(m):
         nonlocal n
         n += 1
+        if m.group("intj"):                  # "Honestly, a great fit" -> "Honestly, worth a look"
+            return m.group("sp") + m.group("intj") + "worth a look"
         return m.group("sp") + "Worth a look"
 
     t = _FIT_VERB.sub(verb, t)
@@ -206,9 +210,11 @@ def sanitize_text(text, allow_verdicts=False):
     pricing PDF. If too little is left to stand on its own, the whole reply becomes FALLBACK_TEXT.
     allow_verdicts (REC_FREE_BUDGET_FIT): a sentence whose only price talk is one of VERDICTS' phrases is kept."""
     kept, removed = [], 0
-    if not allow_verdicts:      # budget fit ran (REC_FREE_BUDGET_FIT): a fit with its budget reason is checked
-        text = soften_fit(text)[0]
     for s in _sentences(text):
+        # Fit verdicts are softened sentence by sentence; the one exemption is a sentence carrying the code's own budget
+        # verdict for its venue (REC_FREE_BUDGET_FIT: "in / about at / over your budget") - that fit has its budget reason.
+        if s != "\n" and not (allow_verdicts and _VERDICT_PHRASE.search(s)):
+            s = soften_fit(s)[0]
         if s == "\n":
             kept.append(s)
         elif allow_verdicts and _verdict_ok(s):
