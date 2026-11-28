@@ -7295,6 +7295,13 @@
       "affects": [
         "EXP-2026-11-mobile-filter-chips"
       ]
+    },
+    {
+      "date": "2026-11-28",
+      "what": "Planner named lookup: REC_LOOKUP_OWN_NAME_PLACE=1 live ~19:28 UTC (rec-engine 8271e3b). A typed name equal to a venue's full listed name containing ' at ' (\"terrain gardens at delval\") is now 'found' instead of 'elsewhere' (\"We don't have one in delval\" + a false 'Venue not in Tulle' Slack notice). Offline QA over all 1,045 ' at ' venue names in t11: 692 outcomes change (676 elsewhere->found, 9 best->found, 7 elsewhere->best), all correct on review; 0 of 80 '<venue> at <other town>' probes changed. Not an experiment (bug fix, 100%); confounds lookup outcome mix and Planner chats that start with a named venue. Undo: REC_LOOKUP_OWN_NAME_PLACE=0.",
+      "affects": [
+        "EXP-2026-11-planner-context-first"
+      ]
     }
   ]
 }
