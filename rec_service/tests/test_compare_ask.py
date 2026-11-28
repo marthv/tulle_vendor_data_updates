@@ -113,7 +113,7 @@ def test_no_venue_price_digit_in_the_picker_for_anyone(api, access):
     for p in PLANTED:
         assert p not in blob
     keys = set().union(*[set(v) for v in j["widgets"][0]["venues"]])
-    assert keys <= {"vendor_id", "vendor_idx", "name", "place", "image", "category", "saved"}
+    assert keys <= {"vendor_id", "vendor_idx", "name", "place", "image", "category", "saved", "pinned"}
     assert j["price_locked"] is (not access)
 
 
@@ -185,7 +185,7 @@ def test_free_mode_widget_rebuilds_the_picker_from_a_whitelist():
                                                         "venue_fee_range": [1, 2], "cost": 5}], "enough": False}
     out = free_mode.widget(w)
     assert out["type"] == "compare_picker" and set(out["venues"][0]) == {"vendor_id", "vendor_idx", "name", "place", "image",
-                                                                          "category", "saved"}
+                                                                          "category", "saved", "pinned"}
     assert "38" not in json.dumps(out)
 
 
@@ -194,3 +194,85 @@ def test_photo_first_keeps_the_question(monkeypatch):
     out = {"text": "Which venues do you want to compare? Pick 2 or 3.", "cards": [], "widgets": [{"type": "compare_picker", "venues": []}]}
     res = photo_first.apply(out, "free")
     assert res["text"] == out["text"] and res["widgets"] == out["widgets"]
+
+
+@pytest.mark.parametrize("access", [False, True])
+def test_venue_page_compare_pins_that_venue_first(api, access):
+    """11-28: the venue page's Compare button -> /rec/tool compare_venues {pin}: that venue first, pinned, never twice."""
+    api["access"] = access
+    CARDS["V9"] = {"vendor_id": "V9", "name": "Page Venue", "category": "Venue", "state": "New York", "venue_fee_range": [61234, 61234]}
+    try:
+        j = api["c"].post("/rec/tool?compare_ask=1", json={"tool": "compare_venues", "args": {"pin": "V9"}}).json()
+        vs = j["widgets"][0]["venues"]
+        assert [(v["vendor_id"], v.get("pinned"), v["saved"]) for v in vs][:1] == [("V9", True, False)]
+        assert [v["vendor_id"] for v in vs][1:] == ["V2", "V1"] and "61234" not in json.dumps(j)
+        j = api["c"].post("/rec/tool?compare_ask=1", json={"tool": "compare_venues", "args": {"pin": "V1"}}).json()
+        ids = [v["vendor_id"] for v in j["widgets"][0]["venues"]]
+        assert ids == ["V1", "V2"] and j["widgets"][0]["venues"][0]["saved"] is True
+    finally:
+        CARDS.pop("V9", None)
+
+
+# ---------------------------------------------------------------- venue page Compare: auto pick (owner 11-28)
+
+def _fake_build(xano, token, user, ids, **kw):
+    return {"type": "venue_side_by_side", "v": 1, "level": "full" if kw.get("access") else "words", "guests": 100, "guests_known": True,
+            "venues": [{"vendor_id": i, "name": "N" + i, "cost": {"total": 41234}} for i in ids], "differences": []}
+
+
+@pytest.mark.parametrize("access", [False, True])
+def test_auto_pick_saved_venue_first(api, monkeypatch, access):
+    compare = _mods()[2]
+    api["access"] = access
+    monkeypatch.setattr(compare, "build", _fake_build)
+    monkeypatch.setattr(compare, "near_venues", lambda *a, **k: pytest.fail("near_venues called when a saved venue exists"))
+    j = api["c"].post("/rec/tool?compare_ask=1", json={"tool": "compare_venues", "args": {"pin": "V1", "auto_pick": True}}).json()
+    w = j["widgets"][0]
+    assert w["type"] == "venue_side_by_side" and [v["vendor_id"] for v in w["venues"]] == ["V1", "V2"]   # V2 = latest saved, not V1
+    assert (w["auto_pick"], w["match_id"], w["pin_id"]) == ("saved", "V2", "V1")
+    assert ("41234" in json.dumps(j)) is access          # free couples: words only
+
+
+def test_auto_pick_similar_when_nothing_else_saved(api, monkeypatch):
+    compare = _mods()[2]
+    api["user"] = {"id": 7, "favorited_vendors": ["V1", "P1"]}
+    CARDS["N1"] = {"vendor_id": "N1", "name": "Near One", "category": "Venue"}
+    monkeypatch.setattr(compare, "build", _fake_build)
+    monkeypatch.setattr(compare, "near_venues", lambda xano, rs, token, card, guests=0, limit=2: [{"vendor_id": "N1"}] if card["vendor_id"] == "V1" else [])
+    try:
+        w = api["c"].post("/rec/tool?compare_ask=1", json={"tool": "compare_venues", "args": {"pin": "V1", "auto_pick": True}}).json()["widgets"][0]
+        assert [v["vendor_id"] for v in w["venues"]] == ["V1", "N1"] and (w["auto_pick"], w["match_id"]) == ("similar", "N1")
+    finally:
+        CARDS.pop("N1", None)
+
+
+def test_auto_pick_none_opens_the_picker_with_the_venue_pinned(api, monkeypatch):
+    compare = _mods()[2]
+    api["user"] = {"id": 7, "favorited_vendors": ["V1"]}
+    monkeypatch.setattr(compare, "near_venues", lambda *a, **k: [])
+    w = api["c"].post("/rec/tool?compare_ask=1", json={"tool": "compare_venues", "args": {"pin": "V1", "auto_pick": True}}).json()["widgets"][0]
+    assert w["type"] == "compare_picker" and w["auto_pick"] == "none" and w["venues"][0]["vendor_id"] == "V1" and w["venues"][0]["pinned"]
+
+
+def test_auto_pick_unknown_or_non_venue_pin_is_not_invented(api, monkeypatch):
+    compare = _mods()[2]
+    monkeypatch.setattr(compare, "build", lambda *a, **k: pytest.fail("built a side by side for an unknown venue"))
+    for pin in ("V404", "P1"):
+        w = api["c"].post("/rec/tool?compare_ask=1", json={"tool": "compare_venues", "args": {"pin": pin, "auto_pick": True}}).json()["widgets"][0]
+        assert w["type"] == "compare_picker" and pin not in [v["vendor_id"] for v in w["venues"]] and "auto_pick" not in w
+
+
+def test_auto_pick_skips_a_saved_duplicate_merged_into_this_venue(api, monkeypatch):
+    """QA 11-28: favorited V8 is an old id that now resolves (merge) to the page's own V1: never put V1 next to itself."""
+    compare = _mods()[2]
+    api["user"] = {"id": 7, "favorited_vendors": ["V2", "V8"]}          # V8 saved last
+    CARDS["V8"] = dict(CARDS["V1"])                                       # the merged card answers as V1
+    monkeypatch.setattr(compare, "build", _fake_build)
+    monkeypatch.setattr(compare, "near_venues", lambda *a, **k: [])
+    try:
+        r = api["c"].post("/rec/tool?compare_ask=1", json={"tool": "compare_venues", "args": {"pin": "V1", "auto_pick": True}})
+        assert r.status_code == 200, r.text
+        w = r.json()["widgets"][0]
+        assert [v["vendor_id"] for v in w["venues"]] == ["V1", "V2"] and w["match_id"] == "V2"
+    finally:
+        CARDS.pop("V8", None)

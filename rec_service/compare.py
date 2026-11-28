@@ -518,6 +518,7 @@ def lock(w):
         differences([dict(v, fits=v.get("fits") or {"seats": None, "minimum": None}, setting=v.get("setting") or [])
                      for v in vs], w.get("guests") or 100, False))
     out = {"type": TYPE, "v": V, "level": "words", "reason": w.get("reason") or "plan", "guests": w.get("guests"),
+           **{k: str(w[k])[:16] for k in ("auto_pick", "match_id", "pin_id") if w.get(k)},
            "guests_known": w.get("guests_known"), "budget": None, "venues": vs, "differences": diffs}
     if w.get("category"):       # REC_COMPARE_ANY_CATEGORY widgets only
         out["category"] = str(w["category"])[:40]
@@ -568,14 +569,21 @@ def _option(card, saved):
             "category": _cat(card), "saved": bool(saved)}
 
 
-def picker(xano, user, chat_cards=()):
+def picker(xano, user, chat_cards=(), pin=None):
     """The question + the couple's venues to pick from: saved venues (newest first) then venues shown in this chat.
-    Names, places and photos only - no price of any kind, so it is the same for every plan."""
+    Names, places and photos only - no price of any kind, so it is the same for every plan.
+    pin (11-28, the venue page's Compare button): that venue first, marked pinned, whether saved or not."""
     recent = list(dict.fromkeys(str(v).strip() for v in reversed((user or {}).get("favorited_vendors") or [])
                                 if str(v or "").strip()))[:PICKER_MAX_OPTIONS * 2]
     with ThreadPoolExecutor(max_workers=6) as pool:
         cards = [c for c in pool.map(lambda v: _safe(xano.cached_vendor_card, v), recent) if c and c.get("vendor_id")]
     opts, seen = [], set()
+    pin_ids = clean_ids([pin]) if pin else []
+    pinned = _safe(xano.cached_vendor_card, pin_ids[0]) if pin_ids else None
+    saved_ids_ = {str(c.get("vendor_id")) for c in cards}
+    if pinned and pinned.get("vendor_id") and pinned.get("name") and _cat(pinned) == "Venue":
+        opts.append(dict(_option(pinned, str(pinned["vendor_id"]) in saved_ids_), pinned=True))
+        seen.add(str(pinned["vendor_id"]))
     for c, saved in [(c, True) for c in cards] + [(c, False) for c in chat_cards or [] if isinstance(c, dict)]:
         vid = str(c.get("vendor_id") or "")
         if not vid or vid in seen or _cat(c) != "Venue" or not c.get("name"):
@@ -587,7 +595,28 @@ def picker(xano, user, chat_cards=()):
             "enough": len(opts) >= MIN_VENUES}
 
 
-_PICK_KEEP = ("vendor_id", "vendor_idx", "name", "place", "image", "category", "saved")
+_PICK_KEEP = ("vendor_id", "vendor_idx", "name", "place", "image", "category", "saved", "pinned")
+
+
+def auto_match(xano, railway_search, token, user, pin_card, guests=0):
+    """The venue page's Compare (owner 11-28): who to put next to this venue right away. The couple's most recently saved
+    venue (not this one) -> ("saved", id); else the nearest venue that seats their guests (near_venues, the named-venue
+    helper) -> ("similar", id); else ("none", None). Nothing here reads a price."""
+    pin = str((pin_card or {}).get("vendor_id") or "")
+    if not pin:
+        return "none", None
+    for v in list(dict.fromkeys(str(x).strip() for x in reversed((user or {}).get("favorited_vendors") or []) if str(x or "").strip()))[:24]:
+        if v == pin:
+            continue
+        c = _safe(xano.cached_vendor_card, v)
+        if c and c.get("vendor_id") and str(c["vendor_id"]) == pin:
+            continue        # QA 11-28: a saved id that merged into this venue is this venue
+        if c and c.get("vendor_id") and _cat(c) == "Venue":
+            return "saved", str(c["vendor_id"])
+    near = _safe(near_venues, xano, railway_search, token, pin_card, guests, 1) or []
+    if near and near[0].get("vendor_id") and str(near[0]["vendor_id"]) != pin:
+        return "similar", str(near[0]["vendor_id"])
+    return "none", None
 
 
 def lock_picker(w):
@@ -597,7 +626,10 @@ def lock_picker(w):
         for k in ("name", "place"):
             if "$" in str(v.get(k) or ""):
                 v[k] = re.sub(r"\$\s?[\d,.]+[kKmM]?", "", str(v[k])).strip()
-    return {"type": PICKER, "v": 1, "venues": vs, "min": MIN_VENUES, "max": MAX_VENUES, "enough": len(vs) >= MIN_VENUES}
+    out = {"type": PICKER, "v": 1, "venues": vs, "min": MIN_VENUES, "max": MAX_VENUES, "enough": len(vs) >= MIN_VENUES}
+    if (w or {}).get("auto_pick"):
+        out["auto_pick"] = str(w["auto_pick"])[:10]
+    return out
 
 
 def picker_text(w):
