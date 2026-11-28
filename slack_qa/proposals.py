@@ -409,6 +409,7 @@ class Store:
                                seq=entry.get("seq") or meta["queue_seq"])
             p["status"], p["status_at"] = "queued", _now()
             p.pop("queue_note", None)
+            p.pop("checking", None)
             q.insert(0, pid) if front else q.append(pid)
             self._data["queue"] = q
             self._save()
@@ -416,7 +417,7 @@ class Store:
         self._log({"event": "queued", "id": pid, "user": user, "position": pos, "from": p["queued"]["was"]})
         return out, "", pos
 
-    def dequeue(self, pid: str, note: str = "", user: str = "queue") -> tuple[dict | None, dict]:
+    def dequeue(self, pid: str, note: str = "", user: str = "queue", checking: bool = False) -> tuple[dict | None, dict]:
         """Take a card off the queue: queued -> the status it was approved from. Returns (proposal, its queue entry);
         (None, {}) if it wasn't queued (cancelled meanwhile)."""
         with self._lock:
@@ -428,6 +429,8 @@ class Store:
             p["status"], p["status_at"] = entry.get("was") or "pending", _now()
             if note:
                 p["queue_note"] = note
+            if checking:                   # its turn came and the pre-merge check runs: the card says so, and a restart can recover it
+                p["checking"] = {"at": _now(), "entry": entry}
             if pid in q:
                 q.remove(pid)
             self._data["queue"] = q
@@ -435,6 +438,25 @@ class Store:
             out = json.loads(json.dumps(p))
         self._log({"event": "dequeued", "id": pid, "user": user, "to": out["status"], **({"note": note} if note else {})})
         return out, entry
+
+    def clear_checking(self, pid: str) -> None:
+        with self._lock:
+            p = self._data["proposals"].get(pid)
+            if p and p.pop("checking", None) is not None:
+                self._save()
+
+    def set_check_note(self, pid: str, note: str) -> dict | None:
+        """A line on the card about its check ("not checked ..."), shown whatever the card's status. '' clears it."""
+        with self._lock:
+            p = self._data["proposals"].get(pid)
+            if not p:
+                return None
+            if note:
+                p["check_note"] = note
+            else:
+                p.pop("check_note", None)
+            self._save()
+            return json.loads(json.dumps(p))
 
     def set_queue_note(self, pid: str, note: str) -> dict | None:
         with self._lock:

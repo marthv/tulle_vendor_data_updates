@@ -197,7 +197,14 @@ def render(p: dict, extra_blocks: list[dict] | None = None, confirm_text: str | 
                                    str(x) for x in [payload.get("survivor")] + list(payload.get("losers") or [])) + "`."))
     if p.get("queue_note") and status in ("pending", "dry_run", "partial"):
         blocks.append(_context(":warning: " + p["queue_note"]))
-    if status == "pending":
+    if p.get("check_note"):
+        blocks.append(_context(":warning: " + p["check_note"]))
+    checking = bool(p.get("checking")) and status in ("pending", "dry_run", "partial")
+    if checking:                                            # its turn came: checked before it runs; nothing to press
+        who = f"<@{(p['checking'].get('entry') or {}).get('user')}>" if (p["checking"].get("entry") or {}).get("user") else "someone"
+        blocks.append(_context(f":mag: Checking before merge (up to about 4 minutes). Approved by {who}. Nothing to press: it "
+                               "runs on its own if the check passes, or the queue pauses and says why."))
+    elif status == "pending":
         if dry_run_for(p):
             blocks.append(_context(":test_tube: Dry run is on: approving records the decision and shows what would "
                                    "happen. Nothing is written until dry run is switched off."))

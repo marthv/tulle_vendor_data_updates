@@ -90,6 +90,8 @@ class Interactions:
         self.status_fns = status_fns or _status_fns()
         self._pump_lock = threading.Lock()             # one queue runner at a time (sweeper thread or a click's thread)
         self._verifying_local: set = set()             # cards this process is checking right now (a stored note with no entry here = a restart mid-check)
+        self._inflight: set = set()                    # cards the pump has taken off the queue and is working on (pre-check window)
+        self._recover_lock = threading.Lock()
         self._capture = threading.local()              # a queued run collects what it would have told the approver
         self.clock = lambda: datetime.now(timezone.utc)
         if sweep:
@@ -101,6 +103,7 @@ class Interactions:
         hit = self.store.sweep_stale(config.stale_apply_min())
         for pid in hit:
             self._refresh(self.store.get(pid))
+        self._recover_restart()            # a check cut off by a restart is announced even when nothing is queued (QA 11-28 round 3)
         return hit
 
     def handle_safe(self, payload: dict) -> str:
@@ -412,6 +415,7 @@ class Interactions:
                 out = self._approve_inner(p, user, chan, thread, block_id, queued)
             finally:
                 said, self._capture.said = self._capture.said, None
+                self.store.clear_checking(p["id"])
                 if verifying:
                     self._verifying_local.discard(p["id"])
                     self.store.set_meta("merge_queue_verifying", "")
@@ -612,17 +616,12 @@ class Interactions:
     def _wait_reason(self, include_queue: bool = False, exclude: str | None = None) -> str:
         """'' = a merge may start now. Else why not: others queued first (include_queue), a merge or undo of this bot is
         running, a quiet window, or a hold (MERGE_HOLD / store meta merge_hold, e.g. a PDF batch job)."""
+        self._recover_restart()
         if self.store.meta("merge_queue_paused"):
             return "the queue is paused until an approver presses Resume (a merge failed its check)"
         v = self.store.meta("merge_queue_verifying")
-        if v:
-            if v.get("card") in self._verifying_local:
-                return "the queue is still checking the previous merge"
-            self.store.set_meta("merge_queue_verifying", "")      # stored by a process that is gone: a check never finished
-            c = self.store.get(v.get("card")) or {"id": v.get("card")}
-            self._pause("The bot restarted while this merge was being checked, so its result is not known. Look at the card "
-                        "(Details, undo if wrong) before resuming.", c, c.get("channel"), None)
-            return "the queue is paused until an approver presses Resume (a check was cut off by a restart)"
+        if v and (v.get("card") in self._verifying_local or v.get("card") in self._inflight):
+            return "the queue is still checking the previous merge"
         if config.merge_queue() and any(q.get("kind") == "merge" and q.get("status") in ("partial", "unknown") and q.get("id") != exclude
                                         for q in self.store.all()):
             return "a merge is half-done or its result is unknown (undo or re-check it first)"
@@ -637,6 +636,43 @@ class Interactions:
         if hold:
             return f"merges are on hold ({hold})"
         return quiet_reason(self.clock())
+
+    def _recover_restart(self) -> None:
+        """A restart can cut off a merge between its approval and its after-check. Runs at start-up, every minute and before
+        any merge starts, so it does not need another Approve to be noticed (QA 11-28 round 3):
+        - a card the pump had taken off the queue for its pre-check (marker `checking`) was never sent: it goes back to the
+          front of the queue (approval kept, Cancel works again) and the queue pauses;
+        - a stored "verifying" note with nobody checking = a merge that was NOT checked: the queue pauses, the card says
+          "not checked" and the pause note is posted in that card's thread."""
+        if not config.merge_queue():
+            return
+        with self._recover_lock:
+            live = self._verifying_local | self._inflight
+            v = self.store.meta("merge_queue_verifying")
+            v_card = (v or {}).get("card") if isinstance(v, dict) else None
+            lost = [p for p in self.store.all() if p.get("kind") == "merge" and p.get("checking") and p["id"] not in live
+                    and p.get("status") in ("pending", "dry_run", "partial")]
+            stale = bool(v) and v_card not in live
+            if not lost and not stale:
+                return
+            if stale:
+                self.store.set_meta("merge_queue_verifying", "")
+            seen = set()
+            for p in lost:
+                seen.add(p["id"])
+                entry = dict((p.get("checking") or {}).get("entry") or {})
+                q, why, _pos = self.store.enqueue(p["id"], {"pending", "dry_run", "partial"}, entry.get("user") or "", entry, front=True)
+                self._refresh(q)
+                self._pause("The bot restarted while this merge was being checked before it ran. Nothing was merged and its "
+                            "approval is kept (it is back at the front of the queue). Press Resume to let it run.",
+                            q or p, (q or p).get("channel"), None)
+            if stale and v_card not in seen:
+                c = self.store.get(v_card) or {"id": v_card}
+                note = ("Not checked: the bot restarted before the check after this merge finished, so nobody knows whether "
+                        "it came out right. Look at it (Details; undo if wrong) before pressing Resume.")
+                self._refresh(self.store.set_check_note(v_card, note) or c)
+                self._pause("The bot restarted while this merge was being checked, so its result is NOT known (not checked). "
+                            "Look at the card (Details, undo if wrong) before resuming.", c, c.get("channel"), None)
 
     def _enqueue(self, p, user, chan, thread, block_id, expect, frm, wait) -> str:
         entry = {"block_id": block_id, "expect": expect, "channel": chan, "thread": thread}
@@ -722,6 +758,8 @@ class Interactions:
         self.store.set_meta("merge_queue_resumed", {"by": user, "at": at, "card": was.get("card"), "reason": str(was.get("reason"))[:300]})
         log.info("merge queue resumed by %s", user)
         pc = self.store.get(was.get("card")) if was.get("card") else None
+        if pc and pc.get("check_note"):
+            self._refresh(self.store.set_check_note(pc["id"], ""))
         try:                                   # who cleared it, in the thread (plan: "until a named person clears it")
             if pc and pc.get("channel"):
                 self.slack.post_message(pc["channel"], f"Merge queue resumed by <@{user}> at {at}.", thread_ts=thread or pc.get("ts"))
@@ -766,13 +804,18 @@ class Interactions:
                 if self.store.meta("merge_queue_wait"):
                     self.store.set_meta("merge_queue_wait", "")
                 pid = ids[0]
-                p, entry = self.store.dequeue(pid)
-                if not p:
-                    continue                   # cancelled a moment ago
-                self._refresh_queue()
-                chan = entry.get("channel") or p.get("channel")
-                res = self._approve(p, entry.get("user") or "", chan, entry.get("thread"), entry.get("block_id") or "",
-                                    queued=entry)
+                self._inflight.add(pid)        # before it leaves the queue: a restart-recovery check on another thread must not claim it
+                try:
+                    p, entry = self.store.dequeue(pid, checking=self._verify_on())
+                    if not p:
+                        continue               # cancelled a moment ago
+                    self._refresh(p)           # "Checking before merge" (no Cancel); it was still saying "Queued (position 1)"
+                    self._refresh_queue()
+                    chan = entry.get("channel") or p.get("channel")
+                    res = self._approve(p, entry.get("user") or "", chan, entry.get("thread"), entry.get("block_id") or "",
+                                        queued=entry)
+                finally:
+                    self._inflight.discard(pid)
                 out.append(res)
                 if res.startswith("queued"):   # Xano still busy (a merge from outside the bot): it is first again; retry later
                     break
