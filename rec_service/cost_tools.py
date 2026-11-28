@@ -362,7 +362,7 @@ def run_tool(name, args, token, user, *, access, xano):
     if name == "compare_venues":
         import compare   # REC_COMPARE_ASK (owner 2026-11-27): ask which venues first, then the side by side
         if compare.ask_on(user):
-            w = compare.picker(xano, user)
+            w = compare.picker(xano, user, pin=(args or {}).get("pin"))   # 11-28: the venue page's Compare button
             return {"widget": w, "facts": {"shown": "a picker of the couple's venues", "venues_to_pick": len(w["venues"]),
                                            "note": "Ask in one short line which 2 or 3 venues they want side by side; "
                                                    "no figures, no ranking. Tapping Compare shows them."}}

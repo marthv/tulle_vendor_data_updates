@@ -568,14 +568,21 @@ def _option(card, saved):
             "category": _cat(card), "saved": bool(saved)}
 
 
-def picker(xano, user, chat_cards=()):
+def picker(xano, user, chat_cards=(), pin=None):
     """The question + the couple's venues to pick from: saved venues (newest first) then venues shown in this chat.
-    Names, places and photos only - no price of any kind, so it is the same for every plan."""
+    Names, places and photos only - no price of any kind, so it is the same for every plan.
+    pin (11-28, the venue page's Compare button): that venue first, marked pinned, whether saved or not."""
     recent = list(dict.fromkeys(str(v).strip() for v in reversed((user or {}).get("favorited_vendors") or [])
                                 if str(v or "").strip()))[:PICKER_MAX_OPTIONS * 2]
     with ThreadPoolExecutor(max_workers=6) as pool:
         cards = [c for c in pool.map(lambda v: _safe(xano.cached_vendor_card, v), recent) if c and c.get("vendor_id")]
     opts, seen = [], set()
+    pin_ids = clean_ids([pin]) if pin else []
+    pinned = _safe(xano.cached_vendor_card, pin_ids[0]) if pin_ids else None
+    saved_ids_ = {str(c.get("vendor_id")) for c in cards}
+    if pinned and pinned.get("vendor_id") and pinned.get("name") and _cat(pinned) == "Venue":
+        opts.append(dict(_option(pinned, str(pinned["vendor_id"]) in saved_ids_), pinned=True))
+        seen.add(str(pinned["vendor_id"]))
     for c, saved in [(c, True) for c in cards] + [(c, False) for c in chat_cards or [] if isinstance(c, dict)]:
         vid = str(c.get("vendor_id") or "")
         if not vid or vid in seen or _cat(c) != "Venue" or not c.get("name"):
@@ -587,7 +594,7 @@ def picker(xano, user, chat_cards=()):
             "enough": len(opts) >= MIN_VENUES}
 
 
-_PICK_KEEP = ("vendor_id", "vendor_idx", "name", "place", "image", "category", "saved")
+_PICK_KEEP = ("vendor_id", "vendor_idx", "name", "place", "image", "category", "saved", "pinned")
 
 
 def lock_picker(w):

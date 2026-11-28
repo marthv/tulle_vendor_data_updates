@@ -113,7 +113,7 @@ def test_no_venue_price_digit_in_the_picker_for_anyone(api, access):
     for p in PLANTED:
         assert p not in blob
     keys = set().union(*[set(v) for v in j["widgets"][0]["venues"]])
-    assert keys <= {"vendor_id", "vendor_idx", "name", "place", "image", "category", "saved"}
+    assert keys <= {"vendor_id", "vendor_idx", "name", "place", "image", "category", "saved", "pinned"}
     assert j["price_locked"] is (not access)
 
 
@@ -185,7 +185,7 @@ def test_free_mode_widget_rebuilds_the_picker_from_a_whitelist():
                                                         "venue_fee_range": [1, 2], "cost": 5}], "enough": False}
     out = free_mode.widget(w)
     assert out["type"] == "compare_picker" and set(out["venues"][0]) == {"vendor_id", "vendor_idx", "name", "place", "image",
-                                                                          "category", "saved"}
+                                                                          "category", "saved", "pinned"}
     assert "38" not in json.dumps(out)
 
 
@@ -194,3 +194,20 @@ def test_photo_first_keeps_the_question(monkeypatch):
     out = {"text": "Which venues do you want to compare? Pick 2 or 3.", "cards": [], "widgets": [{"type": "compare_picker", "venues": []}]}
     res = photo_first.apply(out, "free")
     assert res["text"] == out["text"] and res["widgets"] == out["widgets"]
+
+
+@pytest.mark.parametrize("access", [False, True])
+def test_venue_page_compare_pins_that_venue_first(api, access):
+    """11-28: the venue page's Compare button -> /rec/tool compare_venues {pin}: that venue first, pinned, never twice."""
+    api["access"] = access
+    CARDS["V9"] = {"vendor_id": "V9", "name": "Page Venue", "category": "Venue", "state": "New York", "venue_fee_range": [61234, 61234]}
+    try:
+        j = api["c"].post("/rec/tool?compare_ask=1", json={"tool": "compare_venues", "args": {"pin": "V9"}}).json()
+        vs = j["widgets"][0]["venues"]
+        assert [(v["vendor_id"], v.get("pinned"), v["saved"]) for v in vs][:1] == [("V9", True, False)]
+        assert [v["vendor_id"] for v in vs][1:] == ["V2", "V1"] and "61234" not in json.dumps(j)
+        j = api["c"].post("/rec/tool?compare_ask=1", json={"tool": "compare_venues", "args": {"pin": "V1"}}).json()
+        ids = [v["vendor_id"] for v in j["widgets"][0]["venues"]]
+        assert ids == ["V1", "V2"] and j["widgets"][0]["venues"][0]["saved"] is True
+    finally:
+        CARDS.pop("V9", None)
