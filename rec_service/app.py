@@ -2054,6 +2054,18 @@ def run_tool(body: ToolBody, background: BackgroundTasks, authorization: str = H
     if config.KILL_SWITCH:
         raise HTTPException(503, {"status": "killed"})
     name = (body.tool or "").strip()
+    # The venue page's Compare (owner 11-28): compare_venues {pin, auto_pick} -> this venue side by side with the couple's latest
+    # saved venue, else the nearest that seats them; with neither, the picker with this venue pinned.
+    auto = None
+    if name == "compare_venues" and (body.args or {}).get("auto_pick") and compare.ask_on(user):
+        pin_ids = compare.clean_ids([(body.args or {}).get("pin")])
+        pin_card = compare._safe(xano.cached_vendor_card, pin_ids[0]) if pin_ids else None
+        if pin_card and pin_card.get("vendor_id") and (pin_card.get("category") or "Venue") == "Venue":
+            kind, match = compare.auto_match(xano, railway_search, token, user, pin_card,
+                                             cost_tools.profile_defaults(user)["guests"])
+            auto = {"auto_pick": kind, "pin_id": str(pin_card["vendor_id"]), "match_id": match}
+            if match:
+                name, body = compare.TOOL, body.model_copy(update={"args": {"vendor_ids": [str(pin_card["vendor_id"]), match]}})
     picked = name == compare.TOOL and compare.arm(user.get("id")) == "compare"
     pf_cost = name == photo_first.COST_TOOL and photo_first.on(user)   # "What it costs" (REC_PHOTO_FIRST + a photo-first page)
     if name not in cost_tools.TOOLS and not picked and not pf_cost:
@@ -2103,6 +2115,8 @@ def run_tool(body: ToolBody, background: BackgroundTasks, authorization: str = H
     if picked and not out["widget"]:
         _submit_usage(dict(base, status="error", error="compare: fewer than two venues found"))
         raise HTTPException(404, {"status": "venues_not_found"})
+    if auto and isinstance(out.get("widget"), dict):
+        out["widget"] = dict(out["widget"], **{k: v for k, v in auto.items() if v})
     widget = out["widget"] if access else free_mode.widget(out["widget"])
     if name in photo_first.MARKET_TOOLS and isinstance(widget, dict):
         widget = dict(widget, market_only=True)   # a reopened photo-first chat shows it as tapped (photo_first.apply)
