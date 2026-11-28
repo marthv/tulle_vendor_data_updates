@@ -148,6 +148,8 @@ def test_restart_while_a_queued_merge_was_applying_never_reruns_it(q):
     store2 = Store()
     it2 = interactions.Interactions(slack=q.slack, store=store2, apply_fns={"merge": q.ep}, sweep=True)
     assert store2.get(q.cards[0]["id"])["status"] == "unknown"           # Re-check, as before; never re-sent
+    assert it2.pump() == [] and q.ep.calls == []                         # QA 11-28: an unknown card blocks the queue until Re-check
+    store2._data["proposals"][q.cards[0]["id"]]["status"] = "applied"     # (what Re-check does once Xano confirms it)
     assert it2.pump() == ["approved:applied"]
     assert [c[0] for c in q.ep.calls] == [q.cards[1]["id"]]
 

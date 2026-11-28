@@ -39,6 +39,7 @@ def _age(iso) -> float:
 
 
 QUEUE_RETRY_S = 60
+FIXED_WARN = "no --full manifest on both sides: changes to rows that reference neither listing were NOT checked"   # owner 2026-11-28: the one warning that never pauses
 
 
 def quiet_reason(now: datetime | None = None) -> str:
@@ -88,6 +89,7 @@ class Interactions:
         self.apply_fns = apply_fns or appliers.APPLIERS
         self.status_fns = status_fns or _status_fns()
         self._pump_lock = threading.Lock()             # one queue runner at a time (sweeper thread or a click's thread)
+        self._verifying_local: set = set()             # cards this process is checking right now (a stored note with no entry here = a restart mid-check)
         self._capture = threading.local()              # a queued run collects what it would have told the approver
         self.clock = lambda: datetime.now(timezone.utc)
         if sweep:
@@ -402,10 +404,17 @@ class Interactions:
         block_id and fingerprint are the ones the approver clicked, and the same checks as a click run again, on live data."""
         if queued is not None:
             self._capture.said = []
+            verifying = self._verify_on()
+            if verifying:                      # stored BEFORE anything is sent: a restart mid-check pauses the queue (QA 11-28 #5)
+                self._verifying_local.add(p["id"])
+                self.store.set_meta("merge_queue_verifying", {"card": p["id"], "at": self.clock().isoformat(timespec="seconds")})
             try:
                 out = self._approve_inner(p, user, chan, thread, block_id, queued)
             finally:
                 said, self._capture.said = self._capture.said, None
+                if verifying:
+                    self._verifying_local.discard(p["id"])
+                    self.store.set_meta("merge_queue_verifying", "")
             if not out.startswith(("approved:", "queued")):
                 why = " ".join(dict.fromkeys(str(x).strip() for x in said if str(x).strip())) or f"({out})"
                 q = self.store.set_queue_note(p["id"], f"*Needs a re-check:* its turn in the queue came, but {why} It was "
@@ -460,9 +469,12 @@ class Interactions:
         else:
             frm, extra = {"pending", "partial"}, {}
         if live and queued is None and config.merge_queue():
-            wait = self._wait_reason(include_queue=True)
-            if wait:                           # another merge / undo is running, others are waiting, or a quiet window
+            wait = self._wait_reason(include_queue=True, exclude=p.get("id"))
+            if wait or self._verify_on():      # checks on: even the first merge of a burst goes through the queue, so it is checked
                 return self._enqueue(p, user, chan, thread, block_id, expect, frm, wait)
+            if not wait:
+                self._ephemeral(chan, user, ":warning: MERGE_QUEUE_VERIFY is off: this merge is NOT checked afterwards and the "
+                                            "queue will not stop if it goes wrong.", thread)
         checked = live and queued is not None and self._verify_on()
         if checked:                            # the state before the merge, read before anything is sent (owner plan 2026-11-28)
             b = self._check("before", p)
@@ -525,6 +537,11 @@ class Interactions:
             if to == "applied" and not res.get("dry_run"):
                 if not self._verify_after(p, chan, thread):
                     return "approved:applied:unverified"
+            elif to in ("partial", "unknown", "failed"):      # anything but applied-and-passed stops the queue (QA 11-28 #1)
+                self._release(p)
+                self._pause(f"This merge ended {'half-done' if to == 'partial' else 'in an unknown state' if to == 'unknown' else 'with an error'}"
+                            f" ({str(res.get('text') or '')[:300]}). Nothing queued behind it runs until an approver has looked at it.",
+                            p, chan, thread)
             else:
                 self._release(p)
         return f"approved:{to}"
@@ -592,11 +609,23 @@ class Interactions:
         return f"recheck:{to}"
 
     # --- merge approval queue (owner 2026-11-28) ---------------------------------------------------------------------
-    def _wait_reason(self, include_queue: bool = False) -> str:
+    def _wait_reason(self, include_queue: bool = False, exclude: str | None = None) -> str:
         """'' = a merge may start now. Else why not: others queued first (include_queue), a merge or undo of this bot is
         running, a quiet window, or a hold (MERGE_HOLD / store meta merge_hold, e.g. a PDF batch job)."""
         if self.store.meta("merge_queue_paused"):
             return "the queue is paused until an approver presses Resume (a merge failed its check)"
+        v = self.store.meta("merge_queue_verifying")
+        if v:
+            if v.get("card") in self._verifying_local:
+                return "the queue is still checking the previous merge"
+            self.store.set_meta("merge_queue_verifying", "")      # stored by a process that is gone: a check never finished
+            c = self.store.get(v.get("card")) or {"id": v.get("card")}
+            self._pause("The bot restarted while this merge was being checked, so its result is not known. Look at the card "
+                        "(Details, undo if wrong) before resuming.", c, c.get("channel"), None)
+            return "the queue is paused until an approver presses Resume (a check was cut off by a restart)"
+        if config.merge_queue() and any(q.get("kind") == "merge" and q.get("status") in ("partial", "unknown") and q.get("id") != exclude
+                                        for q in self.store.all()):
+            return "a merge is half-done or its result is unknown (undo or re-check it first)"
         if include_queue and self.store.queue_ids():
             return "earlier approvals are queued"
         if any(q.get("kind") == "merge" and q.get("status") in ("applying", "undoing") for q in self.store.all()):
@@ -621,8 +650,9 @@ class Interactions:
             self._ephemeral(chan, user, why, thread)
             return "noop:" + (q or {}).get("status", "missing")
         self._refresh(q)
-        self._ephemeral(chan, user, f"Queued (position {pos}): {wait}. It will run automatically, one at a time, after the "
-                                    "same checks against the live listings. Cancel on the card takes it out.", thread)
+        self._ephemeral(chan, user, (f"Queued (position {pos}): {wait}. " if wait else f"Starting (position {pos}): checked before "
+                                     "and after. ") + "It will run automatically, one at a time, after the same checks against "
+                                    "the live listings. Cancel on the card takes it out.", thread)
         self.pump()                        # nothing may actually be running (e.g. only the queue was): start it
         return f"queued:{pos}"
 
@@ -657,8 +687,9 @@ class Interactions:
 
     def _verify_after(self, p, chan, thread) -> bool:
         r = self._check("after", p)
-        warns = r.get("warns") or []
-        if r.get("ok") and not warns and not r.get("n_warns"):
+        warns = [w for w in (r.get("warns") or []) if str(w).strip() != FIXED_WARN]   # owner 11-28: this one fixed warning is not a pause
+        dropped = len(r.get("warns") or []) - len(warns)
+        if r.get("ok") and not warns and (int(r.get("n_warns") or 0) - dropped) <= 0:
             return True
         bits = [str(r.get("text") or "the check did not pass")]
         bits += [str(x)[:200] for x in (r.get("fails") or [])[:3]] + [f"warning: {str(x)[:200]}" for x in warns[:3]]
@@ -685,8 +716,17 @@ class Interactions:
         if not self.store.meta("merge_queue_paused"):
             self._ephemeral(chan, user, "The queue is not paused.", thread)
             return "noop:not-paused"
+        was = self.store.meta("merge_queue_paused") or {}
         self.store.set_meta("merge_queue_paused", "")
+        at = self.clock().isoformat(timespec="seconds")
+        self.store.set_meta("merge_queue_resumed", {"by": user, "at": at, "card": was.get("card"), "reason": str(was.get("reason"))[:300]})
         log.info("merge queue resumed by %s", user)
+        pc = self.store.get(was.get("card")) if was.get("card") else None
+        try:                                   # who cleared it, in the thread (plan: "until a named person clears it")
+            if pc and pc.get("channel"):
+                self.slack.post_message(pc["channel"], f"Merge queue resumed by <@{user}> at {at}.", thread_ts=thread or pc.get("ts"))
+        except Exception:  # noqa: BLE001
+            log.exception("could not post the resume note")
         self._ephemeral(chan, user, "Queue resumed.", thread)
         self._refresh_queue()
         self.pump()
