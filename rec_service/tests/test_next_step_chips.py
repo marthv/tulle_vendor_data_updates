@@ -334,8 +334,16 @@ def test_flag_off_prompt_and_chips_identical_to_origin_main():
     if agent.LADDER_RULE not in main_system:   # no-op once main carries it
         main_system = main_system.replace("- Warm, specific, confident, brief.",
                                           agent.LADDER_RULE + "- Warm, specific, confident, brief.", 1)
+    # 2026-11-28 (owner: no bare "fit" verdict unless checked against the budget): spliced in by name, as above.
+    if agent.FIT_RULE not in main_system:
+        anchor = "- Lead with why these picks fit (budget, guest count, style), then one or two expert insights, then caveats.\n"
+        main_system = main_system.replace(anchor, anchor + agent.FIT_RULE, 1)
+    main_rules = f["RULES"]
+    if free_mode.FIT_RULE not in main_rules:
+        main_rules = main_rules.replace("- Every reply sends the couple to the pricing PDF",
+                                        free_mode.FIT_RULE + "- Every reply sends the couple to the pricing PDF", 1)
     assert agent.SYSTEM == main_system
-    assert free_mode.RULES == f["RULES"]
+    assert free_mode.RULES == main_rules
     assert free_mode.STARTER_CHIPS == f["STARTER_CHIPS"] and free_mode.TOPUPS == f["TOPUPS"]
     assert ch.STARTER_CHIPS == c["STARTER_CHIPS"] and ch.CHIP_TOPUPS == c["CHIP_TOPUPS"]
     # the new text lives only in the flag-on paragraphs, appended after origin/main's

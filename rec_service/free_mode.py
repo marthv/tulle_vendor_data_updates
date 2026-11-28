@@ -159,24 +159,46 @@ def _verdict_ok(s):
 # though nothing was checked against their budget. The prompt forbids it (RULES); this is the backstop: a bare fit /
 # choice verdict becomes "worth a look", so the sentence keeps its facts (guest count, spaces) without the verdict.
 _FIT_ADJ = (r"(?:workable|good|great|strong|solid|perfect|ideal|realistic|natural|excellent|wonderful|lovely|fantastic|"
-            r"smart|safe|reasonable|top|best|right|terrific|nice|fine|promising|sensible|practical|viable|comfortable|"
-            r"easy|standout|obvious|real)")
-_FIT_LIKE = re.compile(r"\b(?:looks|seems|sounds|feels) like (?:a|an) (?:(?:really|very|genuinely|pretty) )?(?:%s )?fit\b"
-                       % _FIT_ADJ, re.I)
-_FIT_IS = re.compile(r"\b(?:is|be|'s) (?:a|an) fit\b", re.I)
-_FIT_NOUN = re.compile(r"\b(?:a|an|the) (?:(?:really|very|genuinely|pretty) )?%s (?:fit|choice|match)\b" % _FIT_ADJ, re.I)
-_FIT_LEAD = re.compile(r"^(\s*)%s (?:fit|choice|match)\b" % _FIT_ADJ, re.I)
+            r"smart|safe|reasonable|terrific|nice|promising|sensible|practical|viable|comfortable)")
+_INTENS = r"(?:(?:really|very|genuinely|pretty|truly) )?"
+# A verdict about a venue: a verb straight before "a/an/the [adj] fit|match" or "a/an <adj> choice". Never "the ... choice"
+# ("the best choice is to book early", "the real choice is yours"), never after not / n't (the sentence keeps its reason).
+_FIT_VERB = re.compile(
+    r"(?P<verb>(?<![\w'’])(?:is|would be|could be|should be|will be|might be|may be)|['’]s|"
+    r"(?<![\w'’])(?P<like>looks|seems|sounds|feels) like) "
+    r"(?:(?:a|an|the) %s(?:%s )?(?:fit|match)|(?:a|an) %s%s choice)\b" % (_INTENS, _FIT_ADJ, _INTENS, _FIT_ADJ), re.I)
+# The same verdict opening a sentence or a card reason: "Great fit for 100 guests", "A good fit for a city wedding".
+_FIT_LEAD = re.compile(r"(?:^|(?<=[.!?:]\s)|(?<=\n))(?P<sp>[ \t]*)(?:(?:a|an) )?%s%s (?:fit|match)\b"
+                       % (_INTENS, _FIT_ADJ), re.I)
+_NEGATED = re.compile(r"(?:\b(?:not|never|no)|n['’]t)\s*$", re.I)
 
 
 def soften_fit(text):
-    """(text, n): bare fit verdicts ("looks like a workable fit", "a great choice", "Great fit for 100 guests") reworded
-    to "worth a look". Everything else - "fits 100 guests", "seats up to 115" - is left alone."""
-    t, n = text or "", 0
-    for pat, rep in ((_FIT_LIKE, "is worth a look"), (_FIT_IS, "is worth a look"), (_FIT_NOUN, "worth a look")):
-        t, k = pat.subn(rep, t)
-        n += k
-    t, k = _FIT_LEAD.subn(lambda m: m.group(1) + "Worth a look", t)
-    return t, n + k
+    """(text, n): bare fit verdicts about a venue ("looks like a workable fit", "it's a great fit", "is a great choice",
+    "Great fit for 100 guests") reworded to "worth a look", keeping the verb, capitalisation and apostrophes. Left alone:
+    facts ("fits 100 guests", "seats up to 115"), negatives ("isn't a good fit because it seats 80"), and generic
+    "choice" talk ("the best choice is to book early")."""
+    t = text or ""
+    n = 0
+
+    def verb(m):
+        nonlocal n
+        if _NEGATED.search(t[max(0, m.start() - 12):m.start()]):
+            return m.group(0)
+        n += 1
+        v = m.group("verb")
+        if m.group("like"):
+            v = "Is" if v[:1].isupper() else "is"
+        return v + " worth a look"
+
+    def lead(m):
+        nonlocal n
+        n += 1
+        return m.group("sp") + "Worth a look"
+
+    t = _FIT_VERB.sub(verb, t)
+    t = _FIT_LEAD.sub(lead, t)
+    return t, n
 
 
 def sanitize_text(text, allow_verdicts=False):
@@ -184,7 +206,8 @@ def sanitize_text(text, allow_verdicts=False):
     pricing PDF. If too little is left to stand on its own, the whole reply becomes FALLBACK_TEXT.
     allow_verdicts (REC_FREE_BUDGET_FIT): a sentence whose only price talk is one of VERDICTS' phrases is kept."""
     kept, removed = [], 0
-    text = soften_fit(text)[0]
+    if not allow_verdicts:      # budget fit ran (REC_FREE_BUDGET_FIT): a fit with its budget reason is checked
+        text = soften_fit(text)[0]
     for s in _sentences(text):
         if s == "\n":
             kept.append(s)
@@ -526,12 +549,16 @@ def details_result(raw):
     return json.dumps(out)
 
 
+# Owner 2026-11-28 ("looks like a workable fit for 100 guests" to a couple who cannot see cost). Its own constant so
+# test_next_step_chips can splice it into origin/main's RULES by name.
+FIT_RULE = '- Never call a vendor a fit, good fit, workable fit, great choice, perfect or right for them unless the context says BUDGET FIT and that venue has a budget_fit - then give its verdict phrase as the reason. Otherwise say exactly what you checked instead, e.g. "Fits 100 guests: the Terrace seats up to 115 and the 2nd Floor Event Space up to 200 (125-guest minimum)." When they ask whether a venue fits their wedding, add one short line that how its cost compares with their budget is in its pricing PDF.\n'
+
+
 RULES = """FREE MODE - this couple has no Tulle plan. These rules OVERRIDE every rule above about money: explaining costs, the peak-Saturday caveat, "concrete numbers beat adjectives", labelling figures, benchmarks, budget rules of thumb, COST BREAKDOWN and DETAIL LEVEL.
 - You have no price data and must give none: no dollar amounts, ranges, per-guest, per-hour or package prices, percentages, fees, service charge, tax or gratuity, food and drink minimums, budget shares, industry-norm figures or estimates of any kind.
 - No relative price claims either: never call a vendor affordable, cheap, cheaper, inexpensive, budget-friendly, good value, expensive, pricey or premium, never say it is below or above typical, never say it fits or is over their budget, and never order or rank picks by price.
 - Recommend on fit only: capacity and guest count, whether the guest minimum works, venue type, style and setting, location, outdoor ceremony space, all-inclusive or bring-your-own-caterer, Google rating and review count, and for photographers and entertainers what the packages include (hours, team size, second shooter, photo booth, ceremony sound).
-- Never call a vendor a fit, good fit, workable fit, great choice, perfect or right for them: you cannot check it against their budget. Say exactly what you checked instead, e.g. "Fits 100 guests: the Terrace seats up to 115 and the 2nd Floor Event Space up to 200 (125-guest minimum)." When they ask whether a venue fits their wedding, add one short line that how its cost compares with their budget is in its pricing PDF.
-- Every reply sends the couple to the pricing PDF of a vendor you picked, e.g. "Open <name>'s pricing PDF to see exactly what they charge." The page shows the button.
+""" + FIT_RULE + """- Every reply sends the couple to the pricing PDF of a vendor you picked, e.g. "Open <name>'s pricing PDF to see exactly what they charge." The page shows the button.
 - If they ask about cost, price, budget, cheaper options or whether something is affordable: answer warmly that Tulle's exact pricing lives in each vendor's PDF (and on Tulle plans), offer to shortlist vendors that fit so they can open those PDFs, and give no numbers or price comparisons. Never ask for their budget. Never repeat a figure the couple typed (their budget, a per-head price, a price cap such as "under $2,000") - acknowledge the question without the number.
 - If the context says how many free PDF views they have left, mention it once ("you have 2 free PDF views - use one on <name>'s PDF").
 - reasons: one short fit reason per vendor; the only numbers allowed anywhere are guest counts, capacity, hours of coverage, team size, ratings and review counts.

@@ -5,6 +5,8 @@ spaces) and never carry a bare fit verdict; members with pricing may still say f
 No network, no model: xano and the model are faked (fixtures from test_free_mode)."""
 import re
 
+import pytest
+
 from test_free_mode import _mods, api, free_on  # noqa: F401  (pytest fixtures)
 
 ASK = "Tell me about The Bowery Hotel and whether it fits my wedding"
@@ -54,17 +56,41 @@ def test_member_with_budget_may_say_fit_with_the_budget_reason(api, monkeypatch)
 
 def test_prompts_ask_for_the_checked_basis_not_a_verdict():
     agent, _, _, fm, _, _ = _mods()
-    assert "Never call a vendor a fit" in fm.RULES and "pricing PDF" in fm.RULES and "Fits 100 guests" in fm.RULES
+    assert fm.FIT_RULE in fm.RULES and "pricing PDF" in fm.FIT_RULE and "Fits 100 guests" in fm.FIT_RULE
+    assert "unless the context says BUDGET FIT" in fm.FIT_RULE          # the live budget-fit test keeps its verdicts
     sp = agent.system_prompt(False)
-    assert "FIT VERDICTS" in sp and "unless you checked it against the couple's budget" in sp
+    assert agent.FIT_RULE in sp and "FIT VERDICTS" in sp and "unless you checked it against the couple's budget" in sp
 
 
 def test_soften_fit_rewords_verdicts_only():
     fm = _mods()[3]
-    assert fm.soften_fit("Bowery Hotel looks like a workable fit for 100 guests.") == \
-        ("Bowery Hotel is worth a look for 100 guests.", 1)
+    assert fm.soften_fit("Bowery Hotel looks like a workable fit for 100 guests.") ==         ("Bowery Hotel is worth a look for 100 guests.", 1)
     assert fm.soften_fit("Great fit for 100 guests")[0] == "Worth a look for 100 guests"
-    assert fm.soften_fit("It is the perfect choice for you.")[0] == "It is worth a look for you."
-    for keep in ("Fits 100 guests: the Terrace seats up to 115.", "Seats 200, so your 150 guests fit comfortably.",
-                 "Venues that fit your style.", "A good option nearby."):
-        assert fm.soften_fit(keep) == (keep, 0), keep
+    assert fm.soften_fit("It's a fit.")[0] == "It's worth a look."
+    assert fm.soften_fit("It’s a great fit.")[0] == "It’s worth a look."
+    assert fm.soften_fit("A good fit for a city wedding.")[0] == "Worth a look for a city wedding."
+    assert fm.soften_fit("Seats 200. A good fit for a city wedding.")[0] == "Seats 200. Worth a look for a city wedding."
+    assert fm.soften_fit("It is a great choice for your wedding.")[0] == "It is worth a look for your wedding."
+    assert fm.soften_fit("It would be a really good fit for you.")[0] == "It would be worth a look for you."
+    assert fm.soften_fit("Looks like a solid fit.")[0] == "Is worth a look."
+
+
+KEEP = ["Fits 100 guests: the Terrace seats up to 115.", "Seats 200, so your 150 guests fit comfortably.",
+        "Venues that fit your style.", "A good option nearby.",
+        "The best choice is to book early.", "In the end the real choice is yours.",
+        "The right choice of caterer matters here.", "It is the best choice of the three for a rooftop.",
+        "It is not a good fit because it seats 80.", "It isn't a good fit for 150 guests: it seats 120.",
+        "It wouldn't be a fit for 200 guests.", "It's not a great fit for a barn wedding.",
+        "It doesn't look like a fit for 200 guests."]
+
+
+@pytest.mark.parametrize("keep", KEEP)
+def test_soften_fit_leaves_facts_negatives_and_generic_choice_alone(keep):
+    assert _mods()[3].soften_fit(keep) == (keep, 0), keep
+
+
+def test_budget_fit_answers_keep_fit_with_the_budget_reason():
+    fm = _mods()[3]
+    text = "The Bowery Hotel is a good fit and in your budget. Open its pricing PDF for the line items."
+    assert fm.sanitize_text(text, allow_verdicts=True)[0] == text            # REC_FREE_BUDGET_FIT ran: untouched
+    assert "good fit" not in fm.sanitize_text(text)[0]                        # no budget check: reworded
