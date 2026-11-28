@@ -103,7 +103,7 @@ def test_scan_answers_above_threshold(make_bot):
     assert b.handle(p) == "scan:answered"
     post = b.slack.posts[-1]
     assert post["thread_ts"] == p["event"]["ts"]
-    assert FOOTER in post["text"] and "Sources: EXP-2026-11-price-report-vs-pi-card" in post["text"]
+    assert FOOTER in post["text"] and "Sources: experiment registry (1 entry)" in post["text"]
 
 
 def test_scan_silent_below_threshold(make_bot):

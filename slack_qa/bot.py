@@ -99,8 +99,18 @@ def looks_like_question(text: str) -> bool:
 
 
 def cap_words(text: str, n: int = MAX_WORDS) -> str:
-    words = text.split()
-    return text if len(words) <= n else " ".join(words[:n]) + " ..."
+    """At most n words, keeping line breaks (bullet lists stay lists - owner 2026-11-28, human-readable answers)."""
+    if len(text.split()) <= n:
+        return text
+    out, left = [], n
+    for line in text.splitlines():
+        w = line.split()
+        if len(w) >= left:
+            out.append(" ".join(w[:left]) + " ...")
+            break
+        out.append(line)
+        left -= len(w)
+    return "\n".join(out)
 
 
 class Bot:
@@ -851,7 +861,17 @@ class Bot:
         import engine as eng
         channel = ev["channel"]
         reply_ts = ev.get("thread_ts") or ev.get("ts")
-        if re.search(r"\b(scan|check|find)\b.*\bduplicates?\b|\bdedupe\b", question, re.I):
+        # owner 2026-11-28: "can you give me a duplicate pair that you think i can merge" fell through to the Q&A, which
+        # refused it as an owner decision. Asking FOR suggestions (give / show / suggest / any / what can I merge) now
+        # reaches the scan too, and posts cards instead of only counting.
+        give = re.search(r"\b(give|show|suggest|recommend|send|got|any)\b.*\b(duplicates?|dupes?)\b"
+                         r"|\b(duplicates?|dupes?)\s+(pairs?|listings?|venues?)\b"
+                         r"|\bwhat\s+(?:can|should|could)\s+(?:i|we)\s+merge\b|\bpairs?\s+(?:that\s+)?(?:i|we)\s+(?:can|could|should)\s+merge\b",
+                         question, re.I)
+        if give and re.search(r"\b(charges?|payments?|stripe|invoices?|emails?|users?|accounts?|couples?|signups?|orders?)\b",
+                              question, re.I):
+            give = None                        # "any duplicate charges / accounts" is not a vendor-duplicate request
+        if give or re.search(r"\b(scan|check|find)\b.*\bduplicates?\b|\bdedupe\b", question, re.I):
             if ev.get("user") not in config.approvers():
                 self.post(channel, "Only approvers can start a duplicate scan.", reply_ts, footer=False)
                 return "dedupe:denied"
@@ -863,6 +883,8 @@ class Bot:
             n = re.search(r"\bduplicates?\s+(\d{1,3})\b|\b(\d{1,3})\s+(?:more\s+)?duplicates?\b", question, re.I)
             n = (n.group(1) or n.group(2)) if n else None
             n = min(25, int(n)) if n else 0
+            if not n and give:                 # asked FOR suggestions: post cards (1 for "a pair", 5 for "some"/plural)
+                n = 5 if re.search(r"\b(some|few|pairs|duplicates|dupes|listings|venues|more)\b", question, re.I) else 1
             if n and config.dedupe_max_cards() == 0:
                 self.post(channel, "Scan cards are switched off (DEDUPE_MAX_CARDS=0). Name the listings instead: `@Tulle Bot "
                                    "merge V1 and V2`.", reply_ts, footer=False)
@@ -999,7 +1021,11 @@ class Bot:
         sources = [s for s in (data.get("sources") or []) if isinstance(s, str) and s.strip()][:5]
         body = prefix + cap_words(text)
         if sources:
-            body += "\n_Sources: " + "; ".join(s.strip() for s in sources) + "_"
+            exp = [s for s in sources if s.strip().upper().startswith("EXP-")]
+            rest = [s.strip() for s in sources if s not in exp]
+            if exp:                            # raw ids are noise to a reader (owner 2026-11-28): name the source, count them
+                rest.insert(0, f"experiment registry ({len(exp)} entr{'y' if len(exp) == 1 else 'ies'})")
+            body += "\n_Sources: " + "; ".join(rest) + "_"
         self.post(channel, body, reply_ts)
         return f"{mode}:answered"
 
