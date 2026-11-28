@@ -7302,6 +7302,13 @@
       "affects": [
         "EXP-2026-11-planner-context-first"
       ]
+    },
+    {
+      "date": "2026-11-28",
+      "what": "Planner: REC_PREWARM=1 set again ~22:25 UTC on rec-engine (off since 11-25 06:21 UTC, reason not found). The onboarding Finish workflow's POST /rec/prewarm now builds a new sign-up's first opening ahead of time, so their first chat open should drop from ~5-10 s to ~1-2 s if opened within 6 h (estimate). Est. cost <= ~$2.40/day. Returning couples unaffected. Undo: REC_PREWARM=0.",
+      "affects": [
+        "EXP-2026-11-planner-context-first"
+      ]
     }
   ]
 }
