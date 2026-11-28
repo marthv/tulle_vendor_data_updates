@@ -413,10 +413,16 @@ class Interactions:
                 self.store.set_meta("merge_queue_verifying", {"card": p["id"], "at": self.clock().isoformat(timespec="seconds")})
             try:
                 out = self._approve_inner(p, user, chan, thread, block_id, queued)
+            except BaseException:
+                # QA 11-28 K1: an error after the merge was sent but before it was checked must NOT wipe the
+                # "checking" note - leave it, so the next sweep pauses the queue ("not checked"). Then re-raise.
+                self._capture.said = None
+                self._verifying_local.discard(p["id"])
+                raise
             finally:
                 said, self._capture.said = self._capture.said, None
                 self.store.clear_checking(p["id"])
-                if verifying:
+                if verifying and p["id"] in self._verifying_local:
                     self._verifying_local.discard(p["id"])
                     self.store.set_meta("merge_queue_verifying", "")
             if not out.startswith(("approved:", "queued")):
