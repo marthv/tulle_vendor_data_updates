@@ -609,6 +609,8 @@ def auto_match(xano, railway_search, token, user, pin_card, guests=0):
         if v == pin:
             continue
         c = _safe(xano.cached_vendor_card, v)
+        if c and c.get("vendor_id") and str(c["vendor_id"]) == pin:
+            continue        # QA 11-28: a saved id that merged into this venue is this venue
         if c and c.get("vendor_id") and _cat(c) == "Venue":
             return "saved", str(c["vendor_id"])
     near = _safe(near_venues, xano, railway_search, token, pin_card, guests, 1) or []

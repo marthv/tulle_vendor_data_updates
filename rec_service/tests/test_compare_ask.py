@@ -260,3 +260,19 @@ def test_auto_pick_unknown_or_non_venue_pin_is_not_invented(api, monkeypatch):
     for pin in ("V404", "P1"):
         w = api["c"].post("/rec/tool?compare_ask=1", json={"tool": "compare_venues", "args": {"pin": pin, "auto_pick": True}}).json()["widgets"][0]
         assert w["type"] == "compare_picker" and pin not in [v["vendor_id"] for v in w["venues"]] and "auto_pick" not in w
+
+
+def test_auto_pick_skips_a_saved_duplicate_merged_into_this_venue(api, monkeypatch):
+    """QA 11-28: favorited V8 is an old id that now resolves (merge) to the page's own V1: never put V1 next to itself."""
+    compare = _mods()[2]
+    api["user"] = {"id": 7, "favorited_vendors": ["V2", "V8"]}          # V8 saved last
+    CARDS["V8"] = dict(CARDS["V1"])                                       # the merged card answers as V1
+    monkeypatch.setattr(compare, "build", _fake_build)
+    monkeypatch.setattr(compare, "near_venues", lambda *a, **k: [])
+    try:
+        r = api["c"].post("/rec/tool?compare_ask=1", json={"tool": "compare_venues", "args": {"pin": "V1", "auto_pick": True}})
+        assert r.status_code == 200, r.text
+        w = r.json()["widgets"][0]
+        assert [v["vendor_id"] for v in w["venues"]] == ["V1", "V2"] and w["match_id"] == "V2"
+    finally:
+        CARDS.pop("V8", None)
