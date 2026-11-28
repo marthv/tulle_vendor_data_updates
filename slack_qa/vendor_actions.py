@@ -102,7 +102,7 @@ def _link(p: dict) -> str:
     return p.get("title", "")
 
 
-OPEN = ("pending", "applying", "unknown", "partial", "undoing")
+OPEN = ("pending", "queued", "applying", "unknown", "partial", "undoing")
 
 
 def open_card(store, kind: str, vendor_id: str, field: str | None = None) -> dict | None:
@@ -127,13 +127,13 @@ def ready_to_apply(store) -> list[dict]:
 def list_pending(store) -> str:
     ready = ready_to_apply(store)
     from proposals import is_void
-    rows = [p for p in store.all() if p.get("status") in ("pending", "unknown", "partial") and not is_void(p)] + ready
+    rows = [p for p in store.all() if p.get("status") in ("pending", "queued", "unknown", "partial") and not is_void(p)] + ready
     if not rows:
         return "Nothing is waiting for approval."
     rows.sort(key=lambda p: p.get("created_at", ""))
     lines = [f"*Waiting for approval: {len(rows)}*"]
     for p in rows[:15]:
-        tag = {"unknown": " (needs Re-check)", "partial": " (merge stopped part-way)",
+        tag = {"unknown": " (needs Re-check)", "queued": " (approved, queued: runs automatically)", "partial": " (merge stopped part-way)",
                "dry_run": " (approved in dry run: press Apply for real)"}.get(p.get("status"), "")
         lines.append(f"• {_link(p)}{tag} - proposed {str(p.get('created_at', ''))[:10]}")
     if len(rows) > 15:

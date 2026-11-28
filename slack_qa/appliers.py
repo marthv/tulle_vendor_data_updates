@@ -114,6 +114,18 @@ def _is_running(res: dict) -> bool:
                                                 f"{res.get('code', '')} {res.get('error', '')}", re.I))
 
 
+BUSY = re.compile(r"Another merge or undo is running right now(?: \(([^)]*)\))?", re.I)
+
+
+def is_busy_refusal(res: dict, proposal_id: str = "") -> bool:
+    """ep578's lock refusal ("Another merge or undo is running right now (<id>). Nothing was written."): a 4xx, so nothing
+    was written, and the running one is a DIFFERENT proposal. Only this exact refusal lets the queue retry a card."""
+    if res.get("ok") or res.get("unknown") or int(res.get("http") or 0) < 400:
+        return False
+    m = BUSY.search(str(res.get("error") or ""))
+    return bool(m) and "Nothing was written" in str(res.get("error")) and (m.group(1) or "") != str(proposal_id)
+
+
 def _warnings(res: dict, undo: bool = False) -> str:
     """QA 2026-11-22: a rebuild problem or a straggler must not read as a clean "Applied"."""
     w = res.get("warnings") or []
@@ -180,7 +192,10 @@ def merge(payload: dict, user: str, proposal_id: str, mode: str = "apply", dry_r
         return _out(False, f"I sent it but got {esc(res['error'])}, so I can't tell whether the merge ran.",
                     unknown=True)
     if _is_running(res):                       # 'unknown' on the card = Re-check only: never Resume or Undo mid-run
-        return _out(False, RUNNING_TEXT, unknown=True)
+        out = _out(False, RUNNING_TEXT, unknown=True)
+        if mode == "apply" and is_busy_refusal(res, proposal_id):
+            out["busy"] = True                 # ep578 refused before writing anything: the approval queue waits and retries
+        return out
     if not res.get("ok") and ASK_STATUS.search(str(res.get("error") or "")):
         return _out(False, f"Xano says: {esc(res.get('error'))}", unknown=True)
     if not res.get("ok") and not plain_refusals(str(res.get("error") or "")):

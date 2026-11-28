@@ -31,6 +31,7 @@ ACTION_DETAILS = "tb_details"
 ACTION_PDF_HIDE, ACTION_PDF_KEEP, ACTION_PDF_RECHECK = "tb_pdf_hide", "tb_pdf_keep", "tb_pdf_recheck"
 ACTION_ALLOW = "tb_allow"                                      # value = "<proposal id>|hidden / unhide / gold"
 ACTION_PRICE_RECHECK, ACTION_SWAP = "tb_price_recheck", "tb_swap"          # swap value = "<proposal id>|<duplicate n>"
+ACTION_QUEUE_CANCEL = "tb_queue_cancel"                        # take an approved merge out of the approval queue
 
 
 def esc(text) -> str:
@@ -193,6 +194,8 @@ def render(p: dict, extra_blocks: list[dict] | None = None, confirm_text: str | 
         blocks.append(_context("This card was made before the current merge checks, so it can't be approved. Ask for a fresh "
                                "card: `@Tulle Bot merge " + " and ".join(
                                    str(x) for x in [payload.get("survivor")] + list(payload.get("losers") or [])) + "`."))
+    if p.get("queue_note") and status in ("pending", "dry_run", "partial"):
+        blocks.append(_context(":warning: " + p["queue_note"]))
     if status == "pending":
         if dry_run_for(p):
             blocks.append(_context(":test_tube: Dry run is on: approving records the decision and shows what would "
@@ -207,6 +210,8 @@ def render(p: dict, extra_blocks: list[dict] | None = None, confirm_text: str | 
         blocks.append(_context(outcome_line(p)))
         if status == "unknown":
             buttons.append(_btn(ACTION_RECHECK, p["id"], "Re-check"))
+        if status == "queued":
+            buttons.append(_btn(ACTION_QUEUE_CANCEL, p["id"], "Cancel"))
         if status == "dry_run" and kind == "merge":
             # dry run is off now: a merge approved during the dry run can run (merges re-read the live rows at
             # apply time; other kinds don't, so they get a fresh card instead - QA 11-22)
@@ -266,6 +271,13 @@ def outcome_line(p: dict) -> str:
         return f":test_tube: Approved by {who} (dry run, nothing written). {res}"
     if st == "rejected":
         return f":x: Rejected by {who}." + (f" {res}" if res else "")
+    if st == "queued":
+        q = p.get("queued") or {}
+        who = f"<@{q['user']}>" if q.get("user") else who
+        pos = f" (position {p['queue_pos']})" if p.get("queue_pos") else ""
+        wait = f" Waiting: {p['queue_wait']}." if p.get("queue_wait") else ""
+        return (f":hourglass: Queued{pos} - will run automatically, one merge at a time. Approved by {who}.{wait} It is "
+                "checked against the live listings again just before it runs. *Cancel* takes it out of the queue.")
     if st == "applying":
         return f":hourglass_flowing_sand: Applying… approved by {who}."
     if st == "undoing":

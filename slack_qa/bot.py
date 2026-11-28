@@ -442,7 +442,7 @@ class Bot:
         from proposals import is_void
         prior = [p for p in self.store.all() if p.get("kind") == "merge" and not is_void(p)
                  and (p.get("key") == key or str(p.get("key", "")).startswith(key + ":asked:"))]
-        open_p = next((p for p in prior if p.get("status") in ("pending", "applying", "unknown", "partial")), None)
+        open_p = next((p for p in prior if p.get("status") in ("pending", "queued", "applying", "unknown", "partial")), None)
         if open_p:
             say(f"There's already a card for these: {self._link(open_p)}.")
             return "merge:duplicate"
@@ -614,7 +614,7 @@ class Bot:
                   and (p.get("key") == k or str(p.get("key", "")).startswith(k + ":asked:"))]
             if ps:
                 # the card that explains the group best: open > approved in dry run > merged > rejected > others
-                rank = {"pending": 0, "applying": 0, "unknown": 0, "partial": 0, "undoing": 0, "dry_run": 1,
+                rank = {"pending": 0, "queued": 0, "applying": 0, "unknown": 0, "partial": 0, "undoing": 0, "dry_run": 1,
                         "applied": 2, "rejected": 3, "undone": 4, "failed": 5, "post_failed": 6}
                 existing.append(min(ps, key=lambda p: (rank.get(p.get("status"), 9),
                                                        "~" + str(p.get("created_at", "")))))
@@ -634,6 +634,7 @@ class Bot:
                          "dry_run": f"approved on {when} in a dry run, so nothing has moved yet" + (
                              "; merges are still in dry run" if config.merge_dry_run() else
                              ". Merges are on now: press *Apply for real* on the card"),
+                         "queued": "approved and queued (it runs automatically)",
                          "applying": "being applied right now", "undoing": "being undone right now",
                          "failed": "approved but it didn't apply (see the card)",
                          "post_failed": "the card couldn't be posted",

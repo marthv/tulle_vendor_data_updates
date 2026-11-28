@@ -525,6 +525,7 @@ def test_refusals_read_clearly(live, monkeypatch, msg, want):
 def test_running_only_offers_recheck(live, monkeypatch, reply, status):
     store, slack, it, x, p = make(EXACT_ROWS)
     Sent(monkeypatch, reply, status)
+    monkeypatch.setenv("MERGE_QUEUE", "0")     # with the queue, ep578's lock refusal waits in it (test_merge_queue.py)
     for start in ("pending", "partial", "applied"):
         store._data["proposals"][p["id"]]["status"] = start
         action = cards.ACTION_UNDO if start == "applied" else cards.ACTION_APPROVE

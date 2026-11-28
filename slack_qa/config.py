@@ -297,3 +297,31 @@ def trend_digest_hour_utc() -> int:    # 14 UTC = 9-10am US Eastern
 
 def trend_digest_max_pages() -> int:   # conversations.history pages (200 messages each) read per digest
     return int(_f("TREND_DIGEST_MAX_PAGES", 10))
+
+
+# --- merge approval queue (owner 2026-11-28: "the fact that these are one at a time is not ideal") -----------------------
+def merge_queue() -> bool:             # MERGE_QUEUE=0: Approve while a merge runs is refused by ep578 as before (no queue)
+    return _flag("MERGE_QUEUE", True)
+
+
+# When merges must not start (PILOT_RUNBOOK.md): :10-:20 past every hour (hourly sync) and 09:30-10:00 UTC (nightly rebuild).
+# "HH:MM-HH:MM" or "*:MM-*:MM" (every hour), comma-separated, UTC, end exclusive. MERGE_QUIET_WINDOWS=off = none.
+QUIET_DEFAULT = "*:10-*:20=the hourly sync,09:30-10:00=the nightly rebuild"
+
+
+def merge_quiet_windows() -> list[tuple[str, str, str]]:
+    raw = os.environ.get("MERGE_QUIET_WINDOWS")
+    raw = QUIET_DEFAULT if raw is None else raw.strip()
+    if raw.lower() in ("", "0", "off", "none", "no"):
+        return []
+    out = []
+    for part in raw.split(","):
+        span, _, label = part.partition("=")
+        a, _, b = span.strip().partition("-")
+        if a and b:
+            out.append((a.strip(), b.strip(), label.strip() or "a quiet window"))
+    return out
+
+
+def merge_hold() -> str:               # MERGE_HOLD="<why>" (e.g. a PDF batch job is running): queued merges wait. Empty = none
+    return _s("MERGE_HOLD")

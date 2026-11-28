@@ -24,3 +24,12 @@ def _merge_checks_inline(monkeypatch):
     import merge_checks
     monkeypatch.setenv("XANO_MERGE_RECHECK_GRACE", "0")
     monkeypatch.setattr(merge_checks, "submit", lambda fn: fn())
+
+
+@pytest.fixture(autouse=True)
+def _merge_queue_env(monkeypatch):
+    """Merges may start at any wall-clock time in tests (test_merge_queue.py sets the quiet windows and the clock itself).
+    Its own name: several test modules override a fixture called _env."""
+    monkeypatch.setenv("MERGE_QUIET_WINDOWS", "off")
+    monkeypatch.delenv("MERGE_HOLD", raising=False)
+    monkeypatch.delenv("MERGE_QUEUE", raising=False)

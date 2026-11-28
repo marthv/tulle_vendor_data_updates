@@ -58,13 +58,27 @@ REFUSED = [
     ("Refused: PDF P9 does not belong to the survivor or a loser", "failed", "isn't on these listings"),
     ("Refused: PDF_ID P9 is on more than one row of this group; cannot tell which to hide", "failed", "shares its id"),
     ("Refused: hiding these would leave the survivor with no visible PDF", "failed", "leave the listing with none"),
-    ("Another merge or undo is running right now (me1). Nothing was written. Wait for it to finish, then press Re-check.",
-     "unknown", "running in Xano right now"),
     ("This proposal was already applied.", "unknown", "already applied"),
     ("This proposal was undone (or is mid-undo); it cannot be applied again.", "unknown", "cannot be applied again"),
     ("No merge exists for this proposal_id.", "unknown", "No merge exists"),
     ("This merge is already undone.", "unknown", "already undone"),
 ]
+
+
+BUSY_MSG = "Another merge or undo is running right now (me1). Nothing was written. Wait for it to finish, then press Re-check."
+
+
+def test_busy_refusal_without_the_queue_is_unknown(world, monkeypatch):                       # noqa: F811
+    monkeypatch.setenv("MERGE_QUEUE", "0")
+    Sent(monkeypatch, {"code": "ERROR_CODE_INPUT_ERROR", "message": BUSY_MSG}, status=400)
+    assert world.approve() == "approved:unknown" and "running in Xano right now" in world.get()["result_text"]
+
+
+def test_busy_refusal_with_the_queue_waits_in_it(world, monkeypatch):                          # noqa: F811
+    Sent(monkeypatch, {"code": "ERROR_CODE_INPUT_ERROR", "message": BUSY_MSG}, status=400)
+    assert world.approve() == "queued:1:busy"
+    q = world.get()
+    assert q["status"] == "queued" and "Queued (position 1)" in str(cards.render(dict(q, queue_pos=1))[1])
 
 
 @pytest.mark.parametrize("msg,want,text", REFUSED)

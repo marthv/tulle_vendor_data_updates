@@ -9,6 +9,8 @@ compare-and-set on `status`, which is what makes a double click (or Slack retryi
     unknown --re-check-> applied | pending (confirmed nothing happened) | unknown
     applied --undo-----> undoing  --> undone | applied (undo refused) | unknown
     pending --card post failed--> post_failed   (not shown to anyone: may be proposed again, not counted in caps)
+    pending | dry_run | partial --approve while busy--> queued --its turn--> back to where it was, then approve as above
+    queued --cancel--> back to where it was    (merge approval queue, owner 2026-11-28; order in data["queue"])
 
 `dry_run` is fixed at creation: Approve on a card posted while dry run was on only dry-runs, even if the flag is
 turned off later (the approver approved a card that said "nothing is written"). Exception (owner 2026-11-22): a MERGE
@@ -28,7 +30,7 @@ from pathlib import Path
 import config
 from sanitize import scrub
 
-ACTIVE = {"pending", "applying", "applied", "undoing", "unknown", "partial"}       # on screen / in flight / done
+ACTIVE = {"pending", "queued", "applying", "applied", "undoing", "unknown", "partial"}   # on screen / in flight / done
 NEVER_AGAIN = ACTIVE | {"rejected"}
 
 
@@ -362,3 +364,86 @@ class Store:
         for pid in hit:
             self._log({"event": "unknown", "id": pid, "user": "sweep"})
         return hit
+
+    # --- merge approval queue (owner 2026-11-28) ------------------------------------------------------------------
+    # The order lives in data["queue"] (proposal ids) and each queued card keeps what its approval was (who, which card
+    # version they saw, the status it came from) in p["queued"], all in proposals.json, so a restart loses nothing.
+    def _queue(self) -> list[str]:
+        """Under the lock: the queue in order, re-hydrated from the cards themselves (a card marked queued but missing
+        from the list is put back by approval time; an id whose card isn't queued any more is dropped)."""
+        props = self._data["proposals"]
+        q = [i for i in dict.fromkeys(self._data.get("queue") or []) if (props.get(i) or {}).get("status") == "queued"]
+        lost = sorted((p for i, p in props.items() if p.get("status") == "queued" and i not in q),
+                      key=lambda p: ((p.get("queued") or {}).get("seq") or 0, str((p.get("queued") or {}).get("at") or "")))
+        q += [p["id"] for p in lost]
+        if q != self._data.get("queue"):
+            self._data["queue"] = q
+        return q
+
+    def queue_ids(self) -> list[str]:
+        with self._lock:
+            return list(self._queue())
+
+    def queue_position(self, pid: str) -> int:
+        with self._lock:
+            q = self._queue()
+            return q.index(pid) + 1 if pid in q else 0
+
+    def enqueue(self, pid: str, frm: set[str], user: str, entry: dict, expect: dict | None = None,
+                front: bool = False) -> tuple[dict | None, str, int]:
+        """Compare-and-set frm -> queued and add to the queue (the end, or the front for a card whose turn came but Xano
+        was still busy). Returns (proposal, reason, position)."""
+        with self._lock:
+            p = self._data["proposals"].get(pid)
+            if not p:
+                return None, "I can't find that proposal any more.", 0
+            if p.get("status") not in frm:
+                return dict(p), f"That one is already {p.get('status')}.", 0
+            if expect is not None and fingerprint(p.get("payload") or {}) != expect:
+                return json.loads(json.dumps(p)), self.CHANGED, 0
+            q = self._queue()
+            was = p["status"]
+            meta = self._data.setdefault("meta", {})
+            meta["queue_seq"] = (meta.get("queue_seq") or 0) + 1          # approval order survives a reload (ids are random)
+            p["queued"] = dict(entry, was=entry.get("was") or was, user=user, at=entry.get("at") or _now(),
+                               seq=entry.get("seq") or meta["queue_seq"])
+            p["status"], p["status_at"] = "queued", _now()
+            p.pop("queue_note", None)
+            q.insert(0, pid) if front else q.append(pid)
+            self._data["queue"] = q
+            self._save()
+            out, pos = json.loads(json.dumps(p)), q.index(pid) + 1
+        self._log({"event": "queued", "id": pid, "user": user, "position": pos, "from": p["queued"]["was"]})
+        return out, "", pos
+
+    def dequeue(self, pid: str, note: str = "", user: str = "queue") -> tuple[dict | None, dict]:
+        """Take a card off the queue: queued -> the status it was approved from. Returns (proposal, its queue entry);
+        (None, {}) if it wasn't queued (cancelled meanwhile)."""
+        with self._lock:
+            p = self._data["proposals"].get(pid)
+            q = self._queue()
+            if not p or p.get("status") != "queued":
+                return None, {}
+            entry = p.pop("queued", None) or {}
+            p["status"], p["status_at"] = entry.get("was") or "pending", _now()
+            if note:
+                p["queue_note"] = note
+            if pid in q:
+                q.remove(pid)
+            self._data["queue"] = q
+            self._save()
+            out = json.loads(json.dumps(p))
+        self._log({"event": "dequeued", "id": pid, "user": user, "to": out["status"], **({"note": note} if note else {})})
+        return out, entry
+
+    def set_queue_note(self, pid: str, note: str) -> dict | None:
+        with self._lock:
+            p = self._data["proposals"].get(pid)
+            if not p:
+                return None
+            if note:
+                p["queue_note"] = note
+            else:
+                p.pop("queue_note", None)
+            self._save()
+            return json.loads(json.dumps(p))

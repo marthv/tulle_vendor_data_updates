@@ -43,12 +43,17 @@ async def lifespan(_app):
     stop_sweep = threading.Event()
 
     def sweeper():
-        """Cards stuck on "Applying…" by a restart: at start-up and every minute, off the request threads."""
+        """Cards stuck on "Applying…" by a restart, then the merge approval queue: at start-up and every minute, off the
+        request threads."""
         while not stop_sweep.is_set():
             try:
                 get_interactions().sweep()
             except Exception:  # noqa: BLE001
                 log.exception("stuck-card sweep failed")
+            try:
+                get_interactions().pump()          # the merge approval queue: resumes after a restart / a quiet window
+            except Exception:  # noqa: BLE001
+                log.exception("merge queue failed")
             stop_sweep.wait(60)
     if os.environ.get("QA_SWEEP_ON_START", "1").strip().lower() not in ("0", "false", "no", "off"):
         get_bot()                                  # one store per process: built here, not in a race
