@@ -31,6 +31,7 @@ ACTION_DETAILS = "tb_details"
 ACTION_PDF_HIDE, ACTION_PDF_KEEP, ACTION_PDF_RECHECK = "tb_pdf_hide", "tb_pdf_keep", "tb_pdf_recheck"
 ACTION_ALLOW = "tb_allow"                                      # value = "<proposal id>|hidden / unhide / gold"
 ACTION_PRICE_RECHECK, ACTION_SWAP = "tb_price_recheck", "tb_swap"          # swap value = "<proposal id>|<duplicate n>"
+ACTION_QUEUE_RESUME = "tb_queue_resume"                       # an approver restarts a queue that paused after a failed check
 ACTION_QUEUE_CANCEL = "tb_queue_cancel"                        # take an approved merge out of the approval queue
 
 

@@ -300,13 +300,17 @@ def trend_digest_max_pages() -> int:   # conversations.history pages (200 messag
 
 
 # --- merge approval queue (owner 2026-11-28: "the fact that these are one at a time is not ideal") -----------------------
-def merge_queue() -> bool:             # MERGE_QUEUE=0: Approve while a merge runs is refused by ep578 as before (no queue)
-    return _flag("MERGE_QUEUE", True)
+def merge_queue() -> bool:             # MERGE_QUEUE unset/0 (default, owner-approved plan 2026-11-28): Approve while a merge runs is
+    return _flag("MERGE_QUEUE", False)  # refused by ep578 as before (no queue). MERGE_QUEUE=1 switches the queue on.
+
+
+def merge_queue_verify() -> bool:      # MERGE_QUEUE_VERIFY=0: queued merges are not checked after they apply (tests / emergencies only)
+    return _flag("MERGE_QUEUE_VERIFY", True)
 
 
 # When merges must not start (PILOT_RUNBOOK.md): :10-:20 past every hour (hourly sync) and 09:30-10:00 UTC (nightly rebuild).
 # "HH:MM-HH:MM" or "*:MM-*:MM" (every hour), comma-separated, UTC, end exclusive. MERGE_QUIET_WINDOWS=off = none.
-QUIET_DEFAULT = "*:10-*:20=the hourly sync,09:30-10:00=the nightly rebuild"
+QUIET_DEFAULT = "*:10-*:20=the hourly sync,07:50-08:20=the early-morning job,09:30-10:00=the nightly rebuild"
 
 
 def merge_quiet_windows() -> list[tuple[str, str, str]]:

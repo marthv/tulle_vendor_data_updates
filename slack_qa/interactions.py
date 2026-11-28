@@ -24,7 +24,7 @@ from proposals import Store
 log = logging.getLogger("slack_qa.interactions")
 ACTIONS = (cards.ACTION_APPROVE, cards.ACTION_REJECT, cards.ACTION_UNDO, cards.ACTION_RECHECK, cards.ACTION_DETAILS,
            cards.ACTION_PDF_HIDE, cards.ACTION_PDF_KEEP, cards.ACTION_PDF_RECHECK, cards.ACTION_PRICE_RECHECK,
-           cards.ACTION_SWAP, cards.ACTION_ALLOW, cards.ACTION_QUEUE_CANCEL)
+           cards.ACTION_SWAP, cards.ACTION_ALLOW, cards.ACTION_QUEUE_CANCEL, cards.ACTION_QUEUE_RESUME)
 
 
 def _took(text, t0: float) -> str:
@@ -77,12 +77,13 @@ def _status_fns():
 
 class Interactions:
     def __init__(self, slack=None, store: Store | None = None, apply_fns: dict | None = None,
-                 status_fns: dict | None = None, sweep: bool = True, xano=None):
+                 status_fns: dict | None = None, sweep: bool = True, xano=None, checker=None):
         if slack is None:
             from slack_api import Slack
             slack = Slack()
         self.slack = slack
         self._xano = xano
+        self._checker = checker                        # the independent after-merge checker (batch_checker.Checker); lazy
         self.store = store or Store()
         self.apply_fns = apply_fns or appliers.APPLIERS
         self.status_fns = status_fns or _status_fns()
@@ -139,6 +140,8 @@ class Interactions:
             self._ephemeral(chan, user, "Only approvers can apply or reject Tulle Bot changes, so nothing happened.",
                             thread)
             return "denied:not-approver"
+        if aid == cards.ACTION_QUEUE_RESUME:
+            return self._resume(user, chan, thread)
         p = self.store.get(pid)
         if not p:
             self._ephemeral(chan, user, "I can't find that proposal any more.", thread)
@@ -460,7 +463,19 @@ class Interactions:
             wait = self._wait_reason(include_queue=True)
             if wait:                           # another merge / undo is running, others are waiting, or a quiet window
                 return self._enqueue(p, user, chan, thread, block_id, expect, frm, wait)
+        checked = live and queued is not None and self._verify_on()
+        if checked:                            # the state before the merge, read before anything is sent (owner plan 2026-11-28)
+            b = self._check("before", p)
+            if not b.get("ok"):
+                self._pause(f"I could not read the state before this merge, so it was not sent. {b.get('text', '')}".strip(),
+                            p, chan, thread)
+                q, _why, _pos = self.store.enqueue(p["id"], frm, user, dict(queued, block_id=block_id, expect=expect, was=was,
+                                                                            channel=chan, thread=thread), front=True)
+                self._refresh_queue()
+                return "queued:paused"
         p, why = self.store.transition(p["id"], frm, "applying", user, expect=expect, **extra)
+        if why and checked:
+            self._release(p or {"id": ""})
         if why == self.store.CHANGED and queued is not None:
             self._ephemeral(chan, user, "the card was changed after it was approved.", thread)
             return "stale:changed"
@@ -483,6 +498,8 @@ class Interactions:
             from datetime import timedelta
             self.store.set_meta("merge_queue_retry_at", (self.clock() + timedelta(seconds=QUEUE_RETRY_S))
                                 .isoformat(timespec="seconds"))          # ask Xano again in a minute, not on every click
+            if checked:
+                self._release(p)
             if not why:
                 self._refresh_queue()
                 if queued is None:
@@ -504,6 +521,12 @@ class Interactions:
         p, _ = self.store.transition(p["id"], {"applying"}, to, user, result_text=res.get("text", ""),
                                      result=res.get("result") or {}, unknown_from="applying" if to == "unknown" else None)
         self._refresh(p)
+        if checked:
+            if to == "applied" and not res.get("dry_run"):
+                if not self._verify_after(p, chan, thread):
+                    return "approved:applied:unverified"
+            else:
+                self._release(p)
         return f"approved:{to}"
 
     def _undo(self, p, user, chan, thread) -> str:
@@ -572,6 +595,8 @@ class Interactions:
     def _wait_reason(self, include_queue: bool = False) -> str:
         """'' = a merge may start now. Else why not: others queued first (include_queue), a merge or undo of this bot is
         running, a quiet window, or a hold (MERGE_HOLD / store meta merge_hold, e.g. a PDF batch job)."""
+        if self.store.meta("merge_queue_paused"):
+            return "the queue is paused until an approver presses Resume (a merge failed its check)"
         if include_queue and self.store.queue_ids():
             return "earlier approvals are queued"
         if any(q.get("kind") == "merge" and q.get("status") in ("applying", "undoing") for q in self.store.all()):
@@ -604,6 +629,68 @@ class Interactions:
     def _refresh_queue(self) -> None:
         for pid in self.store.queue_ids():
             self._refresh(self.store.get(pid))
+
+    # --- verify after each queued merge; pause the queue on FAIL / WARN / can't check (plan 2026-11-28, Phase 1) ---------
+    def _verify_on(self) -> bool:
+        return config.merge_queue() and config.merge_queue_verify()
+
+    def _checker_obj(self):
+        if self._checker is None:
+            from batch_checker import Checker
+            self._checker = Checker()
+        return self._checker
+
+    def _check(self, which: str, p) -> dict:
+        """before / after of the independent checker for this card. Anything that goes wrong is "couldn't check", never a pass."""
+        try:
+            return getattr(self._checker_obj(), which)("queue", p["id"], p.get("payload") or {}) or \
+                {"ok": False, "text": "couldn't check (no answer)"}
+        except Exception as e:  # noqa: BLE001
+            log.exception("queue %s-check failed", which)
+            return {"ok": False, "cant": True, "text": f"couldn't check ({type(e).__name__})"}
+
+    def _release(self, p) -> None:
+        try:
+            self._checker_obj().release("queue", p["id"])
+        except Exception as e:  # noqa: BLE001
+            log.warning("queue checker release: %s", type(e).__name__)
+
+    def _verify_after(self, p, chan, thread) -> bool:
+        r = self._check("after", p)
+        warns = r.get("warns") or []
+        if r.get("ok") and not warns and not r.get("n_warns"):
+            return True
+        bits = [str(r.get("text") or "the check did not pass")]
+        bits += [str(x)[:200] for x in (r.get("fails") or [])[:3]] + [f"warning: {str(x)[:200]}" for x in warns[:3]]
+        self._pause("This merge was applied but did not pass its check: " + " | ".join(bits), p, chan, thread)
+        return False
+
+    def _pause(self, reason: str, p, chan, thread) -> None:
+        """No further queued merge runs until an approver presses Resume. A note goes in the card's thread."""
+        chan = chan or p.get("channel")
+        self.store.set_meta("merge_queue_paused", {"reason": reason[:600], "card": p.get("id"), "at": self.clock().isoformat(
+            timespec="seconds")})
+        text = (f":rotating_light: *Merge queue paused.* {reason[:600]} No further merge will run until an approver presses "
+                "Resume. Look at the card first; undo it if it is wrong.")
+        blocks = [cards._section(text), {"type": "actions", "elements": [cards._btn(cards.ACTION_QUEUE_RESUME, "queue",
+                                                                                      "Resume the queue")]}]
+        try:
+            if chan:
+                self.slack.post_blocks(chan, text, blocks, thread_ts=thread or p.get("ts"))
+        except Exception:  # noqa: BLE001 - the pause itself is stored; the note is only the message
+            log.exception("could not post the queue-pause note")
+        self._refresh_queue()
+
+    def _resume(self, user, chan, thread) -> str:
+        if not self.store.meta("merge_queue_paused"):
+            self._ephemeral(chan, user, "The queue is not paused.", thread)
+            return "noop:not-paused"
+        self.store.set_meta("merge_queue_paused", "")
+        log.info("merge queue resumed by %s", user)
+        self._ephemeral(chan, user, "Queue resumed.", thread)
+        self._refresh_queue()
+        self.pump()
+        return "queue:resumed"
 
     def _cancel(self, p, user, chan, thread) -> str:
         if p.get("status") != "queued":
@@ -663,7 +750,7 @@ class Interactions:
     def _finished(self) -> None:
         """One short line when the queue empties after running at least one card."""
         runs = self.store.meta("merge_queue_run") or []
-        if not runs:
+        if not runs or self.store.meta("merge_queue_paused"):
             return
         self.store.set_meta("merge_queue_run", [])
         merged = sum(1 for r in runs if r["out"] == "approved:applied")

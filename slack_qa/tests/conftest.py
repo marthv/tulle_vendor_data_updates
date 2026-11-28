@@ -32,4 +32,5 @@ def _merge_queue_env(monkeypatch):
     Its own name: several test modules override a fixture called _env."""
     monkeypatch.setenv("MERGE_QUIET_WINDOWS", "off")
     monkeypatch.delenv("MERGE_HOLD", raising=False)
-    monkeypatch.delenv("MERGE_QUEUE", raising=False)
+    monkeypatch.setenv("MERGE_QUEUE", "1")           # the queue is off by default now; its tests switch it on
+    monkeypatch.setenv("MERGE_QUEUE_VERIFY", "0")    # no real checker subprocess; test_merge_queue_verify.py turns it on with a fake
