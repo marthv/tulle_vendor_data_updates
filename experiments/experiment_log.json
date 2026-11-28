@@ -3680,7 +3680,14 @@
           }
         },
         "locked_on": "2026-11-25"
-      }
+      },
+      "changes": [
+        {
+          "date": "2026-11-28",
+          "what": "rec-engine bdddb53 (tvdu main, pushed 2026-11-28 13:58 UTC; owner yes): Planner replies no longer call a venue a 'fit' unless it was checked against the couple's budget; otherwise they say what was checked (guests, location). Budget-fit sentences are exempt per sentence. Changes reply wording for both arms - read before/after 11-28 14:00 UTC separately.",
+          "by": "T0"
+        }
+      ]
     },
     {
       "id": "EXP-2026-11-whole-wedding-planner",
@@ -5476,6 +5483,13 @@
       "links": [
         "tulle_vendor_data_updates branch planner-three-changes-1122",
         "tulletogether .claude/planner_changes_2026-11-22/before_after.md"
+      ],
+      "changes": [
+        {
+          "date": "2026-11-28",
+          "what": "rec-engine bdddb53 (tvdu main, pushed 2026-11-28 13:58 UTC; owner yes): Planner replies no longer call a venue a 'fit' unless it was checked against the couple's budget; otherwise they say what was checked (guests, location). Budget-fit sentences are exempt per sentence. Changes reply wording for both arms - read before/after 11-28 14:00 UTC separately.",
+          "by": "T0"
+        }
       ]
     },
     {
@@ -5664,7 +5678,14 @@
           "bubble"
         ]
       },
-      "goal_bar": "Bar (owner 2026-11-27, 100% rollout, before/after 14 + 14 days): save-or-pick within 24 h of an answer with venue cards higher after than before (all couples, baseline 3%; members ~6% shown apart); free couples' Open pricing PDF taps per answer with venue cards not lower after than before. Kill early if, after 100 exposed couples, under 10% open a comparison or under 10% of openers save. Earlier 50/50 bar (3% -> 12%, ~133 per arm) replaced by the owner's 100% decision."
+      "goal_bar": "Bar (owner 2026-11-27, 100% rollout, before/after 14 + 14 days): save-or-pick within 24 h of an answer with venue cards higher after than before (all couples, baseline 3%; members ~6% shown apart); free couples' Open pricing PDF taps per answer with venue cards not lower after than before. Kill early if, after 100 exposed couples, under 10% open a comparison or under 10% of openers save. Earlier 50/50 bar (3% -> 12%, ~133 per arm) replaced by the owner's 100% decision.",
+      "changes": [
+        {
+          "date": "2026-11-28",
+          "what": "rec-engine bdddb53 adds compare_venues {pin, auto_pick}: the venue page's new Compare button (WeWeb editor, staging publish pending) opens the Assistant in-page and answers at once with this venue vs the couple's latest saved venue, else the nearest venue that seats their guests. Owner 11-28: no 50/50, everyone. REC_COMPARE_PICK=1 and REC_COMPARE_AB_PCT=100 set on rec-engine 2026-11-28 ~13:59 UTC (previous values not readable). Any production page already running a compare-capable ww-planner-chat sees Compare from now, so the pre window may end here rather than at the production publish - check rec_compare_eligible on production before using 11-20..12-03 as the baseline.",
+          "by": "T0"
+        }
+      ]
     },
     {
       "id": "EXP-2026-11-onboarding-try-it",
