@@ -27,6 +27,8 @@ from googleapiclient.discovery import build
 from googleapiclient.http import MediaIoBaseDownload
 import io
 
+import reader_fixes  # TULLE_READER_FIXES (default off): deterministic post-processing
+
 # Job progress tracking helper
 def _post_extraction_progress(job_type: str = "extraction", current_pdf: str = "", ok: int = 0,
                               failed: int = 0, pending: int = 0, total: int = 0,
@@ -834,6 +836,12 @@ PROMPT_BY_CATEGORY = {
 # three tasks reading the PDF once and returns one object {summary, pricing,
 # classification}, whose values are byte-for-byte the same shapes the separate
 # p1/p3/p4 passes return, so all downstream parsing/posting is unchanged.
+# TULLE_READER_FIXES (default off): minimal flag-on additions - a currency field and a
+# "Per hour" fee type. Flag off returns the three prompts unchanged, so MERGED_PROMPT below
+# is byte-identical to before.
+SUMMARY_PROMPT, PRICING_PROMPT, PRICING_PROMPT_DIRECT = reader_fixes.apply_prompt_additions(
+    SUMMARY_PROMPT, PRICING_PROMPT, PRICING_PROMPT_DIRECT)
+
 _MERGE_INTRO = (
     "You will perform THREE extraction tasks on the SAME wedding-venue PDF, reading "
     "it only ONCE. Return ONE valid JSON object and nothing else (no markdown, no "
@@ -975,11 +983,16 @@ def _call_claude_messages(client, content_blocks, system_prompt, max_tokens=6000
     last_err = ""
     for attempt in range(5):
         try:
+            _kw = {}
+            _to = reader_fixes.call_timeout_for(max_tokens)   # None unless flag on AND ceiling > SDK non-stream limit
+            if _to:
+                _kw["timeout"] = _to
             msg = client.messages.create(
                 model=model,
                 max_tokens=max_tokens,
                 system=system_prompt,
-                messages=[{"role": "user", "content": content_blocks}]
+                messages=[{"role": "user", "content": content_blocks}],
+                **_kw
             )
             usage        = msg.usage
             input_tok    = getattr(usage, 'input_tokens',                0) or 0
@@ -1122,7 +1135,9 @@ def _extract_packages(client, pdf_b64, pdf_id, vendor_id, vendor_name, category,
         # JSON is cut mid-object. Matches MERGED_PROMPT's ceiling. Only large sheets get
         # near it, so this costs nothing on a typical PDF (output tokens are billed as
         # used, not as reserved).
-        max_tokens=_PACKAGE_MAX_TOKENS
+        max_tokens=(reader_fixes.scaled_max_tokens(
+            reader_fixes.pdf_page_count(base64.b64decode(pdf_b64)), _PACKAGE_MAX_TOKENS)
+            if reader_fixes.enabled() else _PACKAGE_MAX_TOKENS)
     )
     entries, extra_note = _build_package_entries(
         parsed, pdf_id, vendor_id, vendor_name, category, service_type_hint)
@@ -1790,6 +1805,8 @@ def _post_summary(entries, classification, timestamp):
             "last_extracted_at":                                       timestamp[:10],
         }
         _fix_fb_min_type(payload)
+        if reader_fixes.enabled() and v("currency") and v("currency").upper() != "USD":
+            payload["Currency"] = v("currency").upper()   # t36 has a Currency column; non-USD only
         if _post_row(summary_endpoint, payload):
             ok += 1
         else:
@@ -2464,7 +2481,7 @@ def _build_batch_requests(file_id, pdf_id, vendor_id, venue_name):
 
 
 def _build_merged_batch_request(file_id, pdf_id, vendor_id, venue_name,
-                                category=CAT_VENUE):
+                                category=CAT_VENUE, page_count=None):
     """ONE request per PDF (vs 3) — summary + pricing + classification in a single
     Sonnet response, so the PDF is sent once. ~half the per-PDF input cost. custom_id
     ends in __m; process_batch_results splits the response back into p1/p3/p4.
@@ -2481,7 +2498,8 @@ def _build_merged_batch_request(file_id, pdf_id, vendor_id, venue_name,
                 # Must match the sequential path (_extract_packages) or a large sheet
                 # truncates on batch but not on sync — the exact drift this shared
                 # constant exists to prevent.
-                "model": _MODEL_SONNET, "max_tokens": _PACKAGE_MAX_TOKENS,
+                "model": _MODEL_SONNET,
+                "max_tokens": reader_fixes.scaled_max_tokens(page_count, _PACKAGE_MAX_TOKENS),
                 "system": PROMPT_BY_CATEGORY[category],
                 "messages": [{"role": "user", "content": [
                     {"type": "document", "source": {"type": "file", "file_id": file_id}},
@@ -2497,7 +2515,9 @@ def _build_merged_batch_request(file_id, pdf_id, vendor_id, venue_name,
         "params": {
             # Headroom for all three sections (pricing alone can need ~8k) so the
             # combined JSON isn't truncated. Unused tokens aren't billed.
-            "model": _MODEL_SONNET, "max_tokens": 16000, "system": MERGED_PROMPT,
+            "model": _MODEL_SONNET,
+            "max_tokens": reader_fixes.scaled_max_tokens(page_count, 16000),
+            "system": MERGED_PROMPT,
             "messages": [{"role": "user", "content": [
                 {"type": "document", "source": {"type": "file", "file_id": file_id}},
                 {"type": "text", "text": (
@@ -2674,6 +2694,7 @@ def run_extraction_batch(
         # fails (e.g. one bad custom_id, 2026-10-02) leaves every upload in place; without
         # this a re-submit re-downloads and re-uploads the whole range for nothing.
         file_id = recent_uploads.get(f"{pdf_id}.pdf")
+        page_count = None   # TULLE_READER_FIXES: only known when we hold the bytes (not on a reused upload)
         if file_id:
             yield from emit("    Reusing PDF uploaded in the last 24h — no download")
         else:
@@ -2700,6 +2721,8 @@ def run_extraction_batch(
                 continue
 
             file_id, up_err = _upload_pdf_file(client, pdf_bytes, f"{pdf_id}.pdf")
+            if reader_fixes.enabled():
+                page_count = reader_fixes.pdf_page_count(pdf_bytes)
             if not file_id:
                 yield from emit(f"    Upload failed: {up_err} — skipping")
                 _update_pdf_status(xano_id, "failed", error=f"files-api upload failed: {up_err}")
@@ -2711,7 +2734,7 @@ def run_extraction_batch(
         row_category = batch_categories.get(pdf_id, CAT_VENUE)
         if row_category in PROMPT_BY_CATEGORY or merged:
             reqs = _build_merged_batch_request(file_id, pdf_id, vendor_id, venue_name,
-                                               category=row_category)
+                                               category=row_category, page_count=page_count)
         else:
             reqs = _build_batch_requests(file_id, pdf_id, vendor_id, venue_name)
         all_requests.extend(reqs)
@@ -3153,6 +3176,13 @@ def process_batch_results(batch_id: str, pdf_map: dict, wait_secs: int = 30):
                                 "status": "FAILED", "reason": reason, "cost_usd": row_cost})
             continue
 
+        if reader_fixes.enabled():
+            # TULLE_READER_FIXES: currency / hourly / duplicate-fee fixes, in place, after the
+            # blank-row guard so a suppressed price can never turn a real row into "blank".
+            if isinstance(pricing_data, dict):
+                pricing_data = [pricing_data]
+            for _a in reader_fixes.apply(summary_data, pricing_data):
+                yield from emit(f"    reader-fix: {_a}")
         ok_s, fail_s = _post_summary(summary_data, classif_data, timestamp)
         ok_p = fail_p = 0
         if pricing_data:
@@ -3783,6 +3813,7 @@ def run_extraction(
         yield from emit(f"  ✓  Downloaded ({len(pdf_bytes)//1024}KB)")
 
         pdf_b64 = base64.standard_b64encode(pdf_bytes).decode("utf-8")
+        _rf_pdf_text = reader_fixes.pdf_text(pdf_bytes) if reader_fixes.enabled() else ""  # TULLE_READER_FIXES
         b64_mb = len(pdf_b64) / 1024 / 1024
         if b64_mb > 50:
             msg = "PDF too large (>50MB base64)"
@@ -4020,6 +4051,11 @@ def run_extraction(
                 time.sleep(2)
             continue
 
+        if reader_fixes.enabled():
+            if isinstance(pricing, dict):
+                pricing = [pricing]
+            for _a in reader_fixes.apply(summary, pricing, _rf_pdf_text):
+                yield from emit(f"  reader-fix: {_a}")
         yield from emit(f"  📤 Posting summary ({len(summary)} row(s))...")
         s_ok, s_fail = _post_summary(summary, classification, timestamp)
         yield from emit(f"  {'✓' if s_fail == 0 else '⚠'}  {s_ok} posted, {s_fail} failed")
