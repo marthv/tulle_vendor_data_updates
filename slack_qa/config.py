@@ -331,6 +331,15 @@ def merge_price_retry() -> bool:       # MERGE_PRICE_RETRY=1: a card whose price
     return _flag("MERGE_PRICE_RETRY", False)
 
 
+# --- auto-merge of the bot's own scan pairs (owner 2026-11-29: "autonomy must increase"; default OFF) ---
+def merge_auto() -> bool:              # MERGE_AUTO=1: a pair found by the scheduled scan that passes EVERY strict rule, has a price check of exactly
+    return _flag("MERGE_AUTO", False)  # "ok" (no alert) and a clean PDF check is applied without a click, through the same checked queue.
+
+
+def merge_auto_daily_cap() -> int:     # at most this many auto-merges per UTC day (default 10); 0 = none
+    return max(0, int(_f("MERGE_AUTO_DAILY_CAP", 10)))
+
+
 # When merges must not start (PILOT_RUNBOOK.md): :10-:20 past every hour (hourly sync) and 09:30-10:00 UTC (nightly rebuild).
 # "HH:MM-HH:MM" or "*:MM-*:MM" (every hour), comma-separated, UTC, end exclusive. MERGE_QUIET_WINDOWS=off = none.
 QUIET_DEFAULT = "*:10-*:20=the hourly sync,07:50-08:20=the early-morning job,09:30-10:00=the nightly rebuild"

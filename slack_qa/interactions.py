@@ -93,6 +93,7 @@ class Interactions:
         self._verifying_local: set = set()             # cards this process is checking right now (a stored note with no entry here = a restart mid-check)
         self._inflight: set = set()                    # cards the pump has taken off the queue and is working on (pre-check window)
         self._recover_lock = threading.Lock()
+        self._timing: dict = {}                        # card id -> phase seconds of the merge in flight (merge_timing.py)
         self._capture = threading.local()              # a queued run collects what it would have told the approver
         self._mute = threading.local()                 # a merge list approves hundreds of cards: their ephemeral notes are kept, not sent
         self.list_proposer = list_proposer             # Bot._propose_merge: how a merge list makes a card (merge_lists.py)
@@ -557,6 +558,7 @@ class Interactions:
                 return f"queued:{pos}:busy"
         if p["kind"] == "merge" and res.get("ok") and not res.get("dry_run"):
             res = dict(res, text=_took(res.get("text"), t0))
+            self._timing.setdefault(p["id"], {})["apply_s"] = round(time.monotonic() - t0, 1)
         if res.get("partial"):
             to = "partial"
         elif res.get("unknown"):
@@ -572,7 +574,9 @@ class Interactions:
         self._refresh(p)
         if checked:
             if to == "applied" and not res.get("dry_run"):
-                if not self._verify_after(p, chan, thread):
+                ok_after = self._verify_after(p, chan, thread)
+                self._save_timing(p["id"])
+                if not ok_after:
                     return "approved:applied:unverified"
             elif to in ("partial", "unknown", "failed"):      # anything but applied-and-passed stops the queue (QA 11-28 #1)
                 self._release(p)
@@ -742,12 +746,28 @@ class Interactions:
 
     def _check(self, which: str, p) -> dict:
         """before / after of the independent checker for this card. Anything that goes wrong is "couldn't check", never a pass."""
+        t0 = time.monotonic()
         try:
-            return getattr(self._checker_obj(), which)("queue", p["id"], p.get("payload") or {}) or \
-                {"ok": False, "cant": True, "text": "couldn't check (no answer)"}
+            res = getattr(self._checker_obj(), which)("queue", p["id"], p.get("payload") or {}) or {"ok": False, "cant": True, "text": "couldn't check (no answer)"}
+            if isinstance(res, dict):
+                self._timing.setdefault(p["id"], {})[f"{which}_s"] = round(time.monotonic() - t0, 1)      # wall time incl. process start
+                if isinstance(res.get("timing"), dict) or isinstance(res.get("drain"), dict):
+                    self._timing[p["id"]][f"{which}_detail"] = {"timing": res.get("timing"), "drain": res.get("drain")}
+            return res
         except Exception as e:  # noqa: BLE001
             log.exception("queue %s-check failed", which)
             return {"ok": False, "cant": True, "text": f"couldn't check ({type(e).__name__})"}
+
+    def _save_timing(self, pid: str) -> None:
+        """Store this merge's phase seconds (before / apply / after) so the speed of fast mode is a measured number."""
+        t = self._timing.pop(pid, None)
+        if not t:
+            return
+        try:
+            import merge_timing
+            merge_timing.record(self.store, pid, fast=config.merge_check_fast(), **t)
+        except Exception:  # noqa: BLE001 - a timing record must never stop a merge
+            log.warning("merge timing not stored")
 
     def _in_active_list(self, pid: str) -> bool:
         """True when this card is the in-flight item of the merge list that is running now."""

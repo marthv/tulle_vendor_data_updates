@@ -31,6 +31,13 @@ LIST_Q = re.compile(r"\bmerge[\s-]*lists?\b[^?.!]*\b(status|progress|up to|at|do
                     r"\bwhere\b[^?.!]*\bmerge[\s-]*list\b|\bhow far\b[^?.!]*\b(merge|list)", re.I)
 
 
+NEEDS_Q = re.compile(r"\bneeds?\s+a\s+person\b|\bneed(?:s|ing)?\s+(?:a\s+)?(?:human|someone|attention)\b|\bwaiting\s+for\s+a\s+person\b", re.I)
+
+
+def is_needs_person_question(question: str) -> bool:
+    return bool(NEEDS_Q.search(re.sub(r"<[^>]+>", " ", str(question or ""))))
+
+
 def is_stats_question(question: str) -> bool:
     q = re.sub(r"<[^>]+>", " ", str(question or ""))
     return bool(COUNT_Q.search(q) or LIST_Q.search(q))
@@ -183,5 +190,12 @@ class MergeStats:
                 lines.append(t)
             if not rs["runs"]:
                 lines.append("No merge list has run on this server yet." + ("".join(f"\n{v}" for v in rs["done"].values())[:600]))
+        try:
+            import merge_timing
+            tl = merge_timing.line(self.store) if want_count else ""
+            if tl:
+                lines.append(tl)
+        except Exception:  # noqa: BLE001 - a timing line must never break the numbers
+            pass
         lines.append(f"_Numbers read {stamp}; cached up to {int(self.ttl // 60)} min._")
         return "\n".join(lines)

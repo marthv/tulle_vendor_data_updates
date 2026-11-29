@@ -364,7 +364,11 @@ def node(code, var):
 
 def fn54(vid, t36, t37, t10, t11row):
     own = lambda rows, c: [r for r in rows if r.get(c) == vid]
-    return node(lambdas(54)[0], dict(vid=vid, t36=own(t36, 'VENDOR_ID'), t37=own(t37, 'Vendor_ID'), pdfs=own(t10, 'Vendor_ID'), existing=[],
+    # fn54's variant merge and label ties depend on the ORDER of the rows it is handed. Live, Xano hands it table 36 newest-id-first
+    # (measured 2026-11-29: .claude/joined_rooms_2026-11-29/dryrun.md, 59 of 60 venues; and Aldworth V5343, where oldest-first dropped
+    # the room manorandgrounds that the live rebuild keeps). The old checker handed it oldest-first and falsely paused that merge.
+    t36_live = sorted(own(t36, 'VENDOR_ID'), key=lambda r: -r['id'])
+    return node(lambdas(54)[0], dict(vid=vid, t36=t36_live, t37=own(t37, 'Vendor_ID'), pdfs=own(t10, 'Vendor_ID'), existing=[],
                                      vendor_rows=[t11row]))['rows']
 
 
@@ -515,8 +519,16 @@ same_ident = ident.same_id            # Place_ID / Address compared for merge sa
 num = lambda r, c: (r.get(c) or 0)
 
 
+WHEN_FORMATS = ('%m/%d/%Y, %I:%M:%S %p', '%m/%d/%Y %I:%M:%S %p', '%m/%d/%Y, %H:%M:%S', '%m/%d/%Y %H:%M:%S', '%m/%d/%Y %H:%M', '%m/%d/%Y',
+                '%B %d, %Y at %I:%M %p', '%B %d, %Y at %I:%M:%S %p', '%b %d, %Y at %I:%M %p', '%B %d, %Y', '%b %d, %Y',
+                '%Y-%m-%dT%H:%M:%S.%fZ', '%Y-%m-%dT%H:%M:%SZ', '%Y-%m-%d')
+
+
 def when(s):
-    for f in ('%m/%d/%Y, %I:%M:%S %p', '%m/%d/%Y %H:%M:%S', '%m/%d/%Y', '%Y-%m-%dT%H:%M:%S.%fZ', '%Y-%m-%dT%H:%M:%SZ', '%Y-%m-%d'):
+    """A table-11 date as a datetime. 2026-11-29: also Airtable's long form "February 5, 2025 at 4:44 PM" (the checker could not read it,
+    so it predicted the wrong 'earliest' Time_of_Submission and falsely paused Calamigos V7970->V492 and Canyonwood V17953->V517).
+    Same formats as dedupe.parse_when, which mirrors ep578."""
+    for f in WHEN_FORMATS:
         try:
             return datetime.datetime.strptime((s or '').strip(), f)
         except ValueError:
@@ -561,9 +573,12 @@ def expect_t11(S, Ls):
     e['Collection'] = uniq([x for r in allr for x in (r.get('Collection') or [])])
     e['Flags'] = uniq([x for r in allr for x in toks(r.get('Flags'))])
     e['Max_Capacity_Seated'] = max(num(r, 'Max_Capacity_Seated') for r in allr)
-    ts = [(when(r.get('Time_of_Submission')), r.get('Time_of_Submission')) for r in allr]
-    good = [x for x in ts if x[0]]
-    e['Time_of_Submission'] = [v for d, v in good if d == min(g[0] for g in good)] if good else [S.get('Time_of_Submission')]
+    present = [r.get('Time_of_Submission') for r in allr if r.get('Time_of_Submission') not in (None, '', 0)]
+    ts = [(when(v), v) for v in present]
+    if ts and all(d for d, _ in ts):                     # every date readable: the earliest (ties: any of the equal ones)
+        e['Time_of_Submission'] = [v for d, v in ts if d == min(g[0] for g in ts)]
+    else:                                                # one is unreadable: ep578 and dedupe.counter_plan keep the survivor's value
+        e['Time_of_Submission'] = [S.get('Time_of_Submission')]
     sl = [r['scrape_last_attempted_at'] for r in allr if r.get('scrape_last_attempted_at')]
     e['scrape_last_attempted_at'] = max(sl) if sl else S.get('scrape_last_attempted_at')
     vis = [str(r.get('Validated_Data')) for r in Ls]
@@ -1190,7 +1205,9 @@ def after_check(B, secs, fast, quiet, put, J, hide, exact):
             raise CantRun('rebuilds were still running when the time was up')
         A = snapshot(B['S'], B['L'], B, par=par)
         put('after.json', A)
+        tv = time.time()
         out = _report(verify_applied(B, A, hide, J, get_clicks(B, A), exact), 'after the merge')
+        tr['snapshot_s'], tr['verify_s'] = A.get('secs'), round(time.time() - tv, 1)      # where the time of this look went (2026-11-29)
         out['watched'] = bool(J)
         return out
     if not fast:
@@ -1239,6 +1256,7 @@ def main(argv):
             return out
         globals()['search'] = counted
         return watch(ld(x.of), p(name), x.secs)
+    t_main = time.time()
     try:
         if x.cmd == 'before':
             B = snapshot(x.a[0], x.a[1:], par=x.fast)
@@ -1269,6 +1287,8 @@ def main(argv):
     except Exception as e:  # noqa: BLE001 - "couldn't check" is its own answer, never a pass
         put(os.path.basename(x.o), dict(ok=False, cant=True, text=f"couldn't check ({type(e).__name__}: {str(e)[:200]})"))
         return 3
+    out['timing'] = dict(out.get('timing') or {}, total_s=round(time.time() - t_main, 1), fast=bool(x.fast),
+                         **({'snapshot_s': B.get('secs')} if x.cmd == 'before' else {}))
     put(os.path.basename(x.o), out)
     return 0 if out['ok'] else 1
 

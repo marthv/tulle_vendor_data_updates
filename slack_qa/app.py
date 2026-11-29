@@ -58,13 +58,24 @@ async def lifespan(_app):
                 get_interactions().lists.kick()    # a merge list (MERGE_LISTS=1): carries on after a restart / a Resume / a quiet window
             except Exception:  # noqa: BLE001
                 log.exception("merge list failed")
+            try:
+                import merge_auto
+                merge_auto.AutoMerger(get_interactions()).refresh()      # today's automatic-merge message follows queued items to done
+            except Exception:  # noqa: BLE001
+                log.exception("auto-merge refresh failed")
             stop_sweep.wait(60)
     if os.environ.get("QA_SWEEP_ON_START", "1").strip().lower() not in ("0", "false", "no", "off"):
         get_bot()                                  # one store per process: built here, not in a race
         threading.Thread(target=sweeper, name="sweep", daemon=True).start()
     if config.scheduler_enabled():
         from scheduler import Scheduler
-        _scheduler = Scheduler(get_bot())
+        bot0 = get_bot()
+
+        def _auto(pids, chan, thread):                 # MERGE_AUTO=1 (default off): runs in its own thread, a pass can take many minutes
+            import merge_auto
+            threading.Thread(target=lambda: merge_auto.AutoMerger(get_interactions()).run(pids, chan, thread), name="merge-auto", daemon=True).start()
+        bot0.auto_merge = _auto
+        _scheduler = Scheduler(bot0)
         _scheduler.start()
         log.info("scheduler started")
     yield

@@ -229,6 +229,51 @@ def result_text(run: dict, link_for=None) -> str:
     return t
 
 
+PLAIN_SKIP = {PRICE_CHANGES: "the price couples see would change, so a person should look",
+              PRICE_UNKNOWN: "the price could not be checked",
+              "already merged": "already merged, nothing to do", "missing": "one of the listings is not in the database any more",
+              "hidden": "one of the listings is hidden from couples", "chained": "one listing was already merged into another",
+              "a card is already open": "a merge card for this pair is already open",
+              "refused by the merge rules": "the merge rules refused it (see its card)"}
+NO_ACTION = ("already merged", "chained")          # nothing for a person to do
+
+
+def plain_skip(item: dict) -> str:
+    r = str(item.get("reason") or "")
+    if r.startswith(BEFORE_FAIL):
+        import plain_msgs as pm
+        why = r[len(BEFORE_FAIL):].strip(" ()")
+        return "the check before the merge did not pass" + (f" ({pm.before_fail_reason(why)})" if why else "")
+    return PLAIN_SKIP.get(r) or r or "skipped"
+
+
+def needs_person_text(run: dict, link_for=None, name_for=None, limit: int = 40) -> str:
+    """ONE message: every skipped pair that a person has to decide, with its plain reason and a link to its card (owner 2026-11-29).
+    Pairs that need nothing (already merged) are only counted. '' = no list ran; a clear 'nothing needs a person' otherwise."""
+    items = [i for i in (run or {}).get("items") or [] if i.get("status") == "skipped"]
+    todo = [i for i in items if str(i.get("reason") or "") not in NO_ACTION]
+    quiet = len(items) - len(todo)
+    head = f"*Merge list {run.get('name')}: {len(todo)} pair{'s' if len(todo) != 1 else ''} need{'' if len(todo) != 1 else 's'} a person*"
+    if not todo:
+        return f"Merge list {run.get('name')}: nothing needs a person." + (f" ({quiet} already merged.)" if quiet else "")
+    lines = []
+    for i in todo[:limit]:
+        try:
+            link = str(link_for(i) or "") if link_for else ""
+        except Exception:  # noqa: BLE001
+            link = "(card not found)"
+        nm = ""
+        try:
+            nm = str(name_for(i) or "") if name_for else ""
+        except Exception:  # noqa: BLE001
+            nm = ""
+        lines.append(f"\u2022 {nm or i.get('survivor')} ({i.get('survivor')} with {', '.join(i.get('losers') or [])}): {plain_skip(i)}"
+                     + (f" {link}" if link else ""))
+    more = f"\nand {len(todo) - limit} more." if len(todo) > limit else ""
+    tail = f"\n{quiet} more were already merged and need nothing." if quiet else ""
+    return head + "\n" + "\n".join(lines) + more + tail
+
+
 class ListRunner:
     """Runs the one active list through the owning Interactions' own approve path. `lookup(vids) -> {vid: live row}` and
     the card maker (`it.list_proposer`, Bot._propose_merge) are injectable for tests."""
@@ -474,11 +519,25 @@ class ListRunner:
         done[run["name"]] = text
         self.it.store.set_meta(DONE_KEY, done)
         try:
+            if any(i.get("status") == "skipped" and str(i.get("reason") or "") not in NO_ACTION for i in run["items"]):
+                self.it.slack.post_message(run["channel"], self.needs_person(run), thread_ts=run["thread"])      # one message, every skipped pair
             self.it.slack.post_message(run["channel"], text, thread_ts=run["thread"])
             t, b = card_blocks(load_list(run["name"]), None, "finished")
             self.it.slack.update_message(run["channel"], run["thread"], t, b)
         except Exception:  # noqa: BLE001 - the stored result is the record
             log.exception("merge list: finish note not posted")
+
+    def needs_person(self, run: dict | None = None) -> str:
+        """The needs-a-person message for the active (or last) run."""
+        run = run or self.it.store.meta(RUN_KEY)
+        if not isinstance(run, dict) or not run.get("items"):
+            return "No merge list has run on this server yet."
+        import plain_msgs as pm
+
+        def nm(i):
+            p = self.it.store.get(i.get("card") or "") if i.get("card") else None
+            return pm.venue_name(p, i.get("survivor") or "") if p else ""
+        return needs_person_text(run, self._card_link_for, nm)
 
     def _card_link_for(self, item: dict) -> str:
         import plain_msgs as pm

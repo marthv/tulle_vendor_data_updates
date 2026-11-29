@@ -59,7 +59,13 @@ def run_dedupe(bot, now: datetime | None = None, mode: str | None = None, max_ca
         f"{res['groups']} possible groups in total). Each card says what would move and why; nothing changes until "
         f"someone approves it.\n_Tulle Bot (automated)._"), sanitize=True)
     thread = head.get("ts") if head.get("ok") else None
-    ok = sum(1 for p in props if post_proposal(bot.slack, bot.store, channel, p, thread_ts=thread).get("ok"))
+    posted = [p["id"] for p in props if post_proposal(bot.slack, bot.store, channel, p, thread_ts=thread).get("ok")]
+    ok = len(posted)
+    if posted and config.merge_auto() and getattr(bot, "auto_merge", None):
+        try:                                           # MERGE_AUTO=1: the pairs that pass every strict rule are merged by the queue, no click
+            bot.auto_merge(posted, channel, thread)
+        except Exception:  # noqa: BLE001 - the cards are already up for a person
+            log.exception("auto-merge pass failed")
     return f"dedupe:{mode}:{ok}/{len(props)}"
 
 

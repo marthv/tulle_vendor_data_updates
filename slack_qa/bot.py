@@ -400,12 +400,32 @@ class Bot:
         res = self.slack.post_blocks(channel, text, blocks, thread_ts=reply_ts)
         return "mergelist:posted" if res.get("ok") else f"mergelist:post-failed:{res.get('error')}"
 
+    def interactions_lists_needs_person(self) -> str:
+        """Read-only: built from the stored run; no model, nothing written."""
+        import merge_lists as ml
+        import plain_msgs as pm
+        run = self.store.meta(ml.RUN_KEY)
+        if not isinstance(run, dict) or not run.get("items"):
+            return "No merge list has run on this server yet, so nothing is waiting for a person."
+
+        def link(i):
+            p = self.store.get(i.get("card") or "") if i.get("card") else None
+            return pm.card_link(self.store.with_thread(p), pm.venue_name(p, i.get("survivor") or "")) if p else "(card not found)"
+
+        def name(i):
+            p = self.store.get(i.get("card") or "") if i.get("card") else None
+            return pm.venue_name(p, i.get("survivor") or "") if p else ""
+        return ml.needs_person_text(run, link, name)
+
     def merge_stats(self, question: str, ev: dict) -> str | None:
         """'how many merges so far?' / 'what did the list skip and why?' / 'where is the merge list up to?' -> answered from the
         merge history (Xano t72, read-only, cached a few minutes) and the list's stored run, with the time of the data. No model,
         nothing written. None = not a merge-numbers question."""
         import merge_stats as ms
         q = MENTION.sub("", question or "").strip()
+        if ms.is_needs_person_question(q):             # "what needs a person": every skipped pair, plain reason, card link (owner 2026-11-29)
+            self.post(ev["channel"], self.interactions_lists_needs_person(), ev.get("thread_ts") or ev.get("ts"), footer=False)
+            return "mergelist:needs-person"
         if not ms.is_stats_question(q):
             return None
         if getattr(self, "_mstats", None) is None:
