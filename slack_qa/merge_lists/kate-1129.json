@@ -1,0 +1,1330 @@
+{
+ "name": "kate-1129",
+ "source": "Kate Dupe IDs tab, strict check + Opus QA 2026-11-29 (tier 1: PDFs checked)",
+ "merges": [
+  {
+   "group": 3,
+   "survivor": "V49",
+   "losers": [
+    "V5586"
+   ]
+  },
+  {
+   "group": 7,
+   "survivor": "V5343",
+   "losers": [
+    "V85"
+   ]
+  },
+  {
+   "group": 10,
+   "survivor": "V105",
+   "losers": [
+    "V13433"
+   ]
+  },
+  {
+   "group": 11,
+   "survivor": "V111",
+   "losers": [
+    "V17994"
+   ]
+  },
+  {
+   "group": 19,
+   "survivor": "V184",
+   "losers": [
+    "V16726"
+   ]
+  },
+  {
+   "group": 25,
+   "survivor": "V7891",
+   "losers": [
+    "V277"
+   ]
+  },
+  {
+   "group": 30,
+   "survivor": "V309",
+   "losers": [
+    "V13508"
+   ]
+  },
+  {
+   "group": 34,
+   "survivor": "V344",
+   "losers": [
+    "V16992"
+   ]
+  },
+  {
+   "group": 43,
+   "survivor": "V415",
+   "losers": [
+    "V6697"
+   ]
+  },
+  {
+   "group": 45,
+   "survivor": "V426",
+   "losers": [
+    "V9400"
+   ]
+  },
+  {
+   "group": 46,
+   "survivor": "V452",
+   "losers": [
+    "V7951"
+   ]
+  },
+  {
+   "group": 48,
+   "survivor": "V492",
+   "losers": [
+    "V7970"
+   ]
+  },
+  {
+   "group": 53,
+   "survivor": "V517",
+   "losers": [
+    "V17953"
+   ]
+  },
+  {
+   "group": 55,
+   "survivor": "V3047",
+   "losers": [
+    "V524"
+   ]
+  },
+  {
+   "group": 59,
+   "survivor": "V569",
+   "losers": [
+    "V6366"
+   ]
+  },
+  {
+   "group": 60,
+   "survivor": "V578",
+   "losers": [
+    "V16609"
+   ]
+  },
+  {
+   "group": 62,
+   "survivor": "V4179",
+   "losers": [
+    "V599"
+   ]
+  },
+  {
+   "group": 64,
+   "survivor": "V618",
+   "losers": [
+    "V11173"
+   ]
+  },
+  {
+   "group": 66,
+   "survivor": "V628",
+   "losers": [
+    "V8010"
+   ]
+  },
+  {
+   "group": 71,
+   "survivor": "V675",
+   "losers": [
+    "V4950"
+   ]
+  },
+  {
+   "group": 73,
+   "survivor": "V694",
+   "losers": [
+    "V17561"
+   ]
+  },
+  {
+   "group": 82,
+   "survivor": "V774",
+   "losers": [
+    "V5218"
+   ]
+  },
+  {
+   "group": 87,
+   "survivor": "V817",
+   "losers": [
+    "V8062"
+   ]
+  },
+  {
+   "group": 92,
+   "survivor": "V5418",
+   "losers": [
+    "V881"
+   ]
+  },
+  {
+   "group": 94,
+   "survivor": "V888",
+   "losers": [
+    "V5419"
+   ]
+  },
+  {
+   "group": 97,
+   "survivor": "V912",
+   "losers": [
+    "V8098"
+   ]
+  },
+  {
+   "group": 106,
+   "survivor": "V989",
+   "losers": [
+    "V8889"
+   ]
+  },
+  {
+   "group": 109,
+   "survivor": "V1005",
+   "losers": [
+    "V8134"
+   ]
+  },
+  {
+   "group": 112,
+   "survivor": "V1041",
+   "losers": [
+    "V16717"
+   ]
+  },
+  {
+   "group": 138,
+   "survivor": "V1216",
+   "losers": [
+    "V8213"
+   ]
+  },
+  {
+   "group": 149,
+   "survivor": "V1303",
+   "losers": [
+    "V13871"
+   ]
+  },
+  {
+   "group": 156,
+   "survivor": "V1360",
+   "losers": [
+    "V17950"
+   ]
+  },
+  {
+   "group": 158,
+   "survivor": "V1362",
+   "losers": [
+    "V10347"
+   ]
+  },
+  {
+   "group": 166,
+   "survivor": "V1462",
+   "losers": [
+    "V4345"
+   ]
+  },
+  {
+   "group": 169,
+   "survivor": "V1484",
+   "losers": [
+    "V9758"
+   ]
+  },
+  {
+   "group": 174,
+   "survivor": "V1513",
+   "losers": [
+    "V13928"
+   ]
+  },
+  {
+   "group": 175,
+   "survivor": "V1518",
+   "losers": [
+    "V15617"
+   ]
+  },
+  {
+   "group": 179,
+   "survivor": "V1545",
+   "losers": [
+    "V13940"
+   ]
+  },
+  {
+   "group": 184,
+   "survivor": "V4380",
+   "losers": [
+    "V1643"
+   ]
+  },
+  {
+   "group": 196,
+   "survivor": "V1722",
+   "losers": [
+    "V5797"
+   ]
+  },
+  {
+   "group": 198,
+   "survivor": "V8371",
+   "losers": [
+    "V1744"
+   ]
+  },
+  {
+   "group": 204,
+   "survivor": "V4383",
+   "losers": [
+    "V1790"
+   ]
+  },
+  {
+   "group": 209,
+   "survivor": "V1821",
+   "losers": [
+    "V5490"
+   ]
+  },
+  {
+   "group": 210,
+   "survivor": "V1824",
+   "losers": [
+    "V12173"
+   ]
+  },
+  {
+   "group": 213,
+   "survivor": "V1836",
+   "losers": [
+    "V5808"
+   ]
+  },
+  {
+   "group": 215,
+   "survivor": "V1856",
+   "losers": [
+    "V9858"
+   ]
+  },
+  {
+   "group": 228,
+   "survivor": "V2015",
+   "losers": [
+    "V9929"
+   ]
+  },
+  {
+   "group": 231,
+   "survivor": "V3091",
+   "losers": [
+    "V2045"
+   ]
+  },
+  {
+   "group": 241,
+   "survivor": "V12432",
+   "losers": [
+    "V2140"
+   ]
+  },
+  {
+   "group": 247,
+   "survivor": "V2187",
+   "losers": [
+    "V14239"
+   ]
+  },
+  {
+   "group": 250,
+   "survivor": "V2229",
+   "losers": [
+    "V17702"
+   ]
+  },
+  {
+   "group": 254,
+   "survivor": "V2251",
+   "losers": [
+    "V17956"
+   ]
+  },
+  {
+   "group": 255,
+   "survivor": "V2270",
+   "losers": [
+    "V14259"
+   ]
+  },
+  {
+   "group": 259,
+   "survivor": "V2289",
+   "losers": [
+    "V17093"
+   ]
+  },
+  {
+   "group": 267,
+   "survivor": "V2344",
+   "losers": [
+    "V4107"
+   ]
+  },
+  {
+   "group": 280,
+   "survivor": "V2425",
+   "losers": [
+    "V17029"
+   ]
+  },
+  {
+   "group": 285,
+   "survivor": "V2492",
+   "losers": [
+    "V16499"
+   ]
+  },
+  {
+   "group": 289,
+   "survivor": "V2502",
+   "losers": [
+    "V17704"
+   ]
+  },
+  {
+   "group": 295,
+   "survivor": "V2578",
+   "losers": [
+    "V8672"
+   ]
+  },
+  {
+   "group": 296,
+   "survivor": "V14374",
+   "losers": [
+    "V2588"
+   ]
+  },
+  {
+   "group": 302,
+   "survivor": "V2616",
+   "losers": [
+    "V7374"
+   ]
+  },
+  {
+   "group": 306,
+   "survivor": "V2633",
+   "losers": [
+    "V10155"
+   ]
+  },
+  {
+   "group": 310,
+   "survivor": "V5633",
+   "losers": [
+    "V2651"
+   ]
+  },
+  {
+   "group": 321,
+   "survivor": "V2724",
+   "losers": [
+    "V5562"
+   ]
+  },
+  {
+   "group": 328,
+   "survivor": "V12836",
+   "losers": [
+    "V2802"
+   ]
+  },
+  {
+   "group": 329,
+   "survivor": "V4387",
+   "losers": [
+    "V2804"
+   ]
+  },
+  {
+   "group": 334,
+   "survivor": "V2867",
+   "losers": [
+    "V18064"
+   ]
+  },
+  {
+   "group": 335,
+   "survivor": "V4388",
+   "losers": [
+    "V2893"
+   ]
+  },
+  {
+   "group": 340,
+   "survivor": "V2937",
+   "losers": [
+    "V8810"
+   ]
+  },
+  {
+   "group": 346,
+   "survivor": "V3001",
+   "losers": [
+    "V17489"
+   ]
+  },
+  {
+   "group": 347,
+   "survivor": "V3003",
+   "losers": [
+    "V4391"
+   ]
+  },
+  {
+   "group": 363,
+   "survivor": "V3195",
+   "losers": [
+    "V4136"
+   ]
+  },
+  {
+   "group": 364,
+   "survivor": "V3208",
+   "losers": [
+    "V8910"
+   ]
+  },
+  {
+   "group": 367,
+   "survivor": "V5613",
+   "losers": [
+    "V3282"
+   ]
+  },
+  {
+   "group": 390,
+   "survivor": "V3539",
+   "losers": [
+    "V9039"
+   ]
+  },
+  {
+   "group": 391,
+   "survivor": "V3543",
+   "losers": [
+    "V13122"
+   ]
+  },
+  {
+   "group": 393,
+   "survivor": "V5176",
+   "losers": [
+    "V3560"
+   ]
+  },
+  {
+   "group": 424,
+   "survivor": "V3821",
+   "losers": [
+    "V6772"
+   ]
+  },
+  {
+   "group": 425,
+   "survivor": "V3824",
+   "losers": [
+    "V16827"
+   ]
+  },
+  {
+   "group": 431,
+   "survivor": "V5966",
+   "losers": [
+    "V3870"
+   ]
+  },
+  {
+   "group": 434,
+   "survivor": "V3899",
+   "losers": [
+    "V13278"
+   ]
+  },
+  {
+   "group": 439,
+   "survivor": "V3944",
+   "losers": [
+    "V5680"
+   ]
+  },
+  {
+   "group": 443,
+   "survivor": "V3988",
+   "losers": [
+    "V9209"
+   ]
+  },
+  {
+   "group": 446,
+   "survivor": "V4000",
+   "losers": [
+    "V17495"
+   ]
+  },
+  {
+   "group": 450,
+   "survivor": "V4025",
+   "losers": [
+    "V9218"
+   ]
+  },
+  {
+   "group": 453,
+   "survivor": "V4066",
+   "losers": [
+    "V4797"
+   ]
+  },
+  {
+   "group": 454,
+   "survivor": "V4068",
+   "losers": [
+    "V13352"
+   ]
+  },
+  {
+   "group": 458,
+   "survivor": "V4127",
+   "losers": [
+    "V9178"
+   ]
+  },
+  {
+   "group": 459,
+   "survivor": "V4130",
+   "losers": [
+    "V10077"
+   ]
+  },
+  {
+   "group": 462,
+   "survivor": "V4227",
+   "losers": [
+    "V4155"
+   ]
+  },
+  {
+   "group": 467,
+   "survivor": "V4221",
+   "losers": [
+    "V5499"
+   ]
+  },
+  {
+   "group": 473,
+   "survivor": "V4335",
+   "losers": [
+    "V4339"
+   ]
+  },
+  {
+   "group": 474,
+   "survivor": "V4336",
+   "losers": [
+    "V4340"
+   ]
+  },
+  {
+   "group": 479,
+   "survivor": "V4355",
+   "losers": [
+    "V4768"
+   ]
+  },
+  {
+   "group": 495,
+   "survivor": "V4662",
+   "losers": [
+    "V16614"
+   ]
+  },
+  {
+   "group": 498,
+   "survivor": "V6747",
+   "losers": [
+    "V4679"
+   ]
+  },
+  {
+   "group": 502,
+   "survivor": "V10198",
+   "losers": [
+    "V4712"
+   ]
+  },
+  {
+   "group": 503,
+   "survivor": "V4716",
+   "losers": [
+    "V6704"
+   ]
+  },
+  {
+   "group": 506,
+   "survivor": "V4740",
+   "losers": [
+    "V7241"
+   ]
+  },
+  {
+   "group": 510,
+   "survivor": "V5621",
+   "losers": [
+    "V4774"
+   ]
+  },
+  {
+   "group": 517,
+   "survivor": "V7046",
+   "losers": [
+    "V4867"
+   ]
+  },
+  {
+   "group": 519,
+   "survivor": "V4870",
+   "losers": [
+    "V16744"
+   ]
+  },
+  {
+   "group": 521,
+   "survivor": "V9394",
+   "losers": [
+    "V4878"
+   ]
+  },
+  {
+   "group": 528,
+   "survivor": "V5020",
+   "losers": [
+    "V16876"
+   ]
+  },
+  {
+   "group": 529,
+   "survivor": "V5038",
+   "losers": [
+    "V8313"
+   ]
+  },
+  {
+   "group": 531,
+   "survivor": "V16720",
+   "losers": [
+    "V5083"
+   ]
+  },
+  {
+   "group": 533,
+   "survivor": "V5118",
+   "losers": [
+    "V7375"
+   ]
+  },
+  {
+   "group": 539,
+   "survivor": "V5229",
+   "losers": [
+    "V5230"
+   ]
+  },
+  {
+   "group": 544,
+   "survivor": "V5372",
+   "losers": [
+    "V13527"
+   ]
+  },
+  {
+   "group": 548,
+   "survivor": "V5478",
+   "losers": [
+    "V6903"
+   ]
+  },
+  {
+   "group": 561,
+   "survivor": "V5758",
+   "losers": [
+    "V5951"
+   ]
+  },
+  {
+   "group": 562,
+   "survivor": "V5773",
+   "losers": [
+    "V16575"
+   ]
+  },
+  {
+   "group": 563,
+   "survivor": "V5860",
+   "losers": [
+    "V5861"
+   ]
+  },
+  {
+   "group": 564,
+   "survivor": "V14436",
+   "losers": [
+    "V5888"
+   ]
+  },
+  {
+   "group": 565,
+   "survivor": "V6034",
+   "losers": [
+    "V16779"
+   ]
+  },
+  {
+   "group": 575,
+   "survivor": "V6435",
+   "losers": [
+    "V16535"
+   ]
+  },
+  {
+   "group": 576,
+   "survivor": "V6440",
+   "losers": [
+    "V16530"
+   ]
+  },
+  {
+   "group": 589,
+   "survivor": "V6786",
+   "losers": [
+    "V9656"
+   ]
+  },
+  {
+   "group": 590,
+   "survivor": "V6794",
+   "losers": [
+    "V13877"
+   ]
+  },
+  {
+   "group": 591,
+   "survivor": "V6795",
+   "losers": [
+    "V8840"
+   ]
+  },
+  {
+   "group": 594,
+   "survivor": "V6813",
+   "losers": [
+    "V8404"
+   ]
+  },
+  {
+   "group": 595,
+   "survivor": "V6817",
+   "losers": [
+    "V12216"
+   ]
+  },
+  {
+   "group": 596,
+   "survivor": "V6818",
+   "losers": [
+    "V12610"
+   ]
+  },
+  {
+   "group": 597,
+   "survivor": "V7060",
+   "losers": [
+    "V6841"
+   ]
+  },
+  {
+   "group": 600,
+   "survivor": "V8905",
+   "losers": [
+    "V6978"
+   ]
+  },
+  {
+   "group": 606,
+   "survivor": "V7040",
+   "losers": [
+    "V7149"
+   ]
+  },
+  {
+   "group": 609,
+   "survivor": "V16551",
+   "losers": [
+    "V7072"
+   ]
+  },
+  {
+   "group": 610,
+   "survivor": "V7086",
+   "losers": [
+    "V8625"
+   ]
+  },
+  {
+   "group": 614,
+   "survivor": "V7140",
+   "losers": [
+    "V16537"
+   ]
+  },
+  {
+   "group": 630,
+   "survivor": "V7447",
+   "losers": [
+    "V12937"
+   ]
+  },
+  {
+   "group": 631,
+   "survivor": "V7461",
+   "losers": [
+    "V12726"
+   ]
+  },
+  {
+   "group": 633,
+   "survivor": "V7472",
+   "losers": [
+    "V9650"
+   ]
+  },
+  {
+   "group": 634,
+   "survivor": "V7478",
+   "losers": [
+    "V9370"
+   ]
+  },
+  {
+   "group": 635,
+   "survivor": "V7480",
+   "losers": [
+    "V8100"
+   ]
+  },
+  {
+   "group": 636,
+   "survivor": "V7483",
+   "losers": [
+    "V11236"
+   ]
+  },
+  {
+   "group": 637,
+   "survivor": "V7497",
+   "losers": [
+    "V13037"
+   ]
+  },
+  {
+   "group": 639,
+   "survivor": "V7509",
+   "losers": [
+    "V11783"
+   ]
+  },
+  {
+   "group": 640,
+   "survivor": "V7511",
+   "losers": [
+    "V8014"
+   ]
+  },
+  {
+   "group": 644,
+   "survivor": "V7580",
+   "losers": [
+    "V17974"
+   ]
+  },
+  {
+   "group": 645,
+   "survivor": "V9136",
+   "losers": [
+    "V7596"
+   ]
+  },
+  {
+   "group": 646,
+   "survivor": "V8612",
+   "losers": [
+    "V7608"
+   ]
+  },
+  {
+   "group": 650,
+   "survivor": "V7708",
+   "losers": [
+    "V16731"
+   ]
+  },
+  {
+   "group": 659,
+   "survivor": "V7912",
+   "losers": [
+    "V10931"
+   ]
+  },
+  {
+   "group": 661,
+   "survivor": "V9398",
+   "losers": [
+    "V7939"
+   ]
+  },
+  {
+   "group": 665,
+   "survivor": "V8002",
+   "losers": [
+    "V9452"
+   ]
+  },
+  {
+   "group": 666,
+   "survivor": "V8009",
+   "losers": [
+    "V9462"
+   ]
+  },
+  {
+   "group": 667,
+   "survivor": "V8036",
+   "losers": [
+    "V9486"
+   ]
+  },
+  {
+   "group": 668,
+   "survivor": "V8055",
+   "losers": [
+    "V9509"
+   ]
+  },
+  {
+   "group": 671,
+   "survivor": "V8086",
+   "losers": [
+    "V9539"
+   ]
+  },
+  {
+   "group": 675,
+   "survivor": "V12178",
+   "losers": [
+    "V8130"
+   ]
+  },
+  {
+   "group": 677,
+   "survivor": "V8173",
+   "losers": [
+    "V9614"
+   ]
+  },
+  {
+   "group": 683,
+   "survivor": "V9726",
+   "losers": [
+    "V8279"
+   ]
+  },
+  {
+   "group": 686,
+   "survivor": "V9806",
+   "losers": [
+    "V8353"
+   ]
+  },
+  {
+   "group": 687,
+   "survivor": "V9809",
+   "losers": [
+    "V8358"
+   ]
+  },
+  {
+   "group": 691,
+   "survivor": "V9830",
+   "losers": [
+    "V8381"
+   ]
+  },
+  {
+   "group": 692,
+   "survivor": "V8391",
+   "losers": [
+    "V12163"
+   ]
+  },
+  {
+   "group": 693,
+   "survivor": "V8430",
+   "losers": [
+    "V9877"
+   ]
+  },
+  {
+   "group": 694,
+   "survivor": "V8432",
+   "losers": [
+    "V9879"
+   ]
+  },
+  {
+   "group": 696,
+   "survivor": "V8452",
+   "losers": [
+    "V9898"
+   ]
+  },
+  {
+   "group": 699,
+   "survivor": "V8461",
+   "losers": [
+    "V9905"
+   ]
+  },
+  {
+   "group": 701,
+   "survivor": "V9931",
+   "losers": [
+    "V8476"
+   ]
+  },
+  {
+   "group": 705,
+   "survivor": "V8522",
+   "losers": [
+    "V12409"
+   ]
+  },
+  {
+   "group": 707,
+   "survivor": "V8577",
+   "losers": [
+    "V10034"
+   ]
+  },
+  {
+   "group": 708,
+   "survivor": "V8597",
+   "losers": [
+    "V14295"
+   ]
+  },
+  {
+   "group": 711,
+   "survivor": "V8619",
+   "losers": [
+    "V14316"
+   ]
+  },
+  {
+   "group": 714,
+   "survivor": "V8724",
+   "losers": [
+    "V14440"
+   ]
+  },
+  {
+   "group": 717,
+   "survivor": "V8759",
+   "losers": [
+    "V10208"
+   ]
+  },
+  {
+   "group": 718,
+   "survivor": "V12846",
+   "losers": [
+    "V8769"
+   ]
+  },
+  {
+   "group": 729,
+   "survivor": "V9010",
+   "losers": [
+    "V13086"
+   ]
+  },
+  {
+   "group": 737,
+   "survivor": "V10508",
+   "losers": [
+    "V9163",
+    "V6363"
+   ]
+  },
+  {
+   "group": 745,
+   "survivor": "V9782",
+   "losers": [
+    "V13959"
+   ]
+  },
+  {
+   "group": 751,
+   "survivor": "V10059",
+   "losers": [
+    "V12543"
+   ]
+  },
+  {
+   "group": 752,
+   "survivor": "V10189",
+   "losers": [
+    "V17500"
+   ]
+  },
+  {
+   "group": 754,
+   "survivor": "V10334",
+   "losers": [
+    "V14545"
+   ]
+  },
+  {
+   "group": 755,
+   "survivor": "V10343",
+   "losers": [
+    "V13016"
+   ]
+  },
+  {
+   "group": 762,
+   "survivor": "V10641",
+   "losers": [
+    "V13419"
+   ]
+  },
+  {
+   "group": 780,
+   "survivor": "V11823",
+   "losers": [
+    "V13902"
+   ]
+  },
+  {
+   "group": 787,
+   "survivor": "V12754",
+   "losers": [
+    "V16507"
+   ]
+  },
+  {
+   "group": 789,
+   "survivor": "V12816",
+   "losers": [
+    "V14457"
+   ]
+  },
+  {
+   "group": 797,
+   "survivor": "V13146",
+   "losers": [
+    "V17688"
+   ]
+  },
+  {
+   "group": 800,
+   "survivor": "V13369",
+   "losers": [
+    "V17696"
+   ]
+  },
+  {
+   "group": 802,
+   "survivor": "V13451",
+   "losers": [
+    "V17958"
+   ]
+  },
+  {
+   "group": 807,
+   "survivor": "V13789",
+   "losers": [
+    "V17482"
+   ]
+  },
+  {
+   "group": 809,
+   "survivor": "V13868",
+   "losers": [
+    "V17589"
+   ]
+  },
+  {
+   "group": 811,
+   "survivor": "V14576",
+   "losers": [
+    "V17499"
+   ]
+  },
+  {
+   "group": 813,
+   "survivor": "V14585",
+   "losers": [
+    "V16769"
+   ]
+  },
+  {
+   "group": 814,
+   "survivor": "V14607",
+   "losers": [
+    "V17496"
+   ]
+  },
+  {
+   "group": 854,
+   "survivor": "V16448",
+   "losers": [
+    "V16939"
+   ]
+  },
+  {
+   "group": 863,
+   "survivor": "V16724",
+   "losers": [
+    "V16723"
+   ]
+  }
+ ]
+}

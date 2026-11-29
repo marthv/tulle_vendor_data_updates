@@ -202,6 +202,9 @@ class Bot:
         out = self.pdf_list(question, ev)
         if out is not None:
             return out
+        out = self.merge_list_request(question, ev)
+        if out is not None:
+            return out
         out = self.merge_request(question, ev)
         if out is not None:
             return out
@@ -354,6 +357,45 @@ class Bot:
             cold = True
         return ("Loading the vendor list (about 3 minutes the first time after a restart, instant after that)..."
                 if cold else "Checking the listings...")
+
+    # --- reviewed merge lists (owner 2026-11-29): "merge list kate-1129" ----------------------------------------------
+    def merge_list_request(self, question: str, ev: dict) -> str | None:
+        """One summary card with an Approve list button (approvers only). None = not this command, or MERGE_LISTS is off
+        (then the command does not exist and falls through to the normal paths)."""
+        import merge_lists as ml
+        if not config.merge_lists():
+            return None
+        name = ml.parse_command(MENTION.sub("", question).strip())
+        if name is None:
+            return None
+        channel = ev["channel"]
+        reply_ts = ev.get("thread_ts") or ev.get("ts")
+
+        def say(text):
+            self.post(channel, text, reply_ts, footer=False)
+        if ev.get("user") not in config.approvers():
+            say("Only approvers can start a merge list.")
+            return "mergelist:denied"
+        from interactions import list_unready
+        why = list_unready()
+        if why:
+            say(why)
+            return "mergelist:not-ready"
+        try:
+            lst = ml.load_list(name)
+        except ml.ListError as e:
+            say(str(e))
+            return "mergelist:unknown"
+        done = None
+        try:
+            from xano_ro import ReadOnlyXano
+            ids = [v for m in lst["merges"] for v in [m["survivor"]] + m["losers"]]
+            done = ml.count_done(lst, ml.live_rows(self.xano if getattr(self.xano, "enabled", False) else ReadOnlyXano(cache_ttl=0), ids))
+        except Exception:  # noqa: BLE001 - the card still posts; it says the count is unknown
+            log.warning("merge list: could not count what is already merged")
+        text, blocks = ml.card_blocks(lst, done)
+        res = self.slack.post_blocks(channel, text, blocks, thread_ts=reply_ts)
+        return "mergelist:posted" if res.get("ok") else f"mergelist:post-failed:{res.get('error')}"
 
     # --- merges by name / ID, and "find duplicates of X" (owner 2026-11-22) ---------------------------------------
     def merge_request(self, question: str, ev: dict) -> str | None:

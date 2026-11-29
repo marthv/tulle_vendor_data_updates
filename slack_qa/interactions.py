@@ -24,7 +24,7 @@ from proposals import Store
 log = logging.getLogger("slack_qa.interactions")
 ACTIONS = (cards.ACTION_APPROVE, cards.ACTION_REJECT, cards.ACTION_UNDO, cards.ACTION_RECHECK, cards.ACTION_DETAILS,
            cards.ACTION_PDF_HIDE, cards.ACTION_PDF_KEEP, cards.ACTION_PDF_RECHECK, cards.ACTION_PRICE_RECHECK,
-           cards.ACTION_SWAP, cards.ACTION_ALLOW, cards.ACTION_QUEUE_CANCEL, cards.ACTION_QUEUE_RESUME)
+           cards.ACTION_SWAP, cards.ACTION_ALLOW, cards.ACTION_QUEUE_CANCEL, cards.ACTION_QUEUE_RESUME, cards.ACTION_LIST_APPROVE)
 
 
 def _took(text, t0: float) -> str:
@@ -78,7 +78,8 @@ def _status_fns():
 
 class Interactions:
     def __init__(self, slack=None, store: Store | None = None, apply_fns: dict | None = None,
-                 status_fns: dict | None = None, sweep: bool = True, xano=None, checker=None):
+                 status_fns: dict | None = None, sweep: bool = True, xano=None, checker=None, list_proposer=None,
+                 list_lookup=None):
         if slack is None:
             from slack_api import Slack
             slack = Slack()
@@ -93,9 +94,20 @@ class Interactions:
         self._inflight: set = set()                    # cards the pump has taken off the queue and is working on (pre-check window)
         self._recover_lock = threading.Lock()
         self._capture = threading.local()              # a queued run collects what it would have told the approver
+        self._mute = threading.local()                 # a merge list approves hundreds of cards: their ephemeral notes are kept, not sent
+        self.list_proposer = list_proposer             # Bot._propose_merge: how a merge list makes a card (merge_lists.py)
+        self._lists = None
+        self._list_lookup = list_lookup
         self.clock = lambda: datetime.now(timezone.utc)
         if sweep:
             self.sweep()
+
+    @property
+    def lists(self):
+        if self._lists is None:
+            import merge_lists
+            self._lists = merge_lists.ListRunner(self, lookup=self._list_lookup)
+        return self._lists
 
     def sweep(self) -> list[str]:
         """Cards left applying / undoing by a restart become 'unknown' (Re-check). app.py runs this in the background at
@@ -147,6 +159,8 @@ class Interactions:
             return "denied:not-approver"
         if aid == cards.ACTION_QUEUE_RESUME:
             return self._resume(user, chan, thread)
+        if aid == cards.ACTION_LIST_APPROVE:
+            return self._list_approve(pid, user, chan, msg_ts, thread)
         p = self.store.get(pid)
         if not p:
             self._ephemeral(chan, user, "I can't find that proposal any more.", thread)
@@ -774,6 +788,7 @@ class Interactions:
         self._ephemeral(chan, user, "Queue resumed.", thread)
         self._refresh_queue()
         self.pump()
+        self.lists.kick()                  # a merge list that stopped here carries on with its next item
         return "queue:resumed"
 
     def _cancel(self, p, user, chan, thread) -> str:
@@ -841,6 +856,9 @@ class Interactions:
         runs = self.store.meta("merge_queue_run") or []
         if not runs or self.store.meta("merge_queue_paused"):
             return
+        if self.lists.active():            # a merge list runs one card at a time and says its own progress and result
+            self.store.set_meta("merge_queue_run", [])
+            return
         self.store.set_meta("merge_queue_run", [])
         merged = sum(1 for r in runs if r["out"] == "approved:applied")
         dry = sum(1 for r in runs if r["out"] == "approved:dry_run")
@@ -852,6 +870,36 @@ class Interactions:
         chan = runs[-1].get("channel")
         if chan:
             self.slack.post_message(chan, f"Merge queue finished: {', '.join(parts)}.", sanitize=True)
+
+    # --- merge lists (owner 2026-11-29) ----------------------------------------------------------------------------
+    def _list_approve(self, name, user, chan, msg_ts, thread) -> str:
+        """'Approve list' (approvers only: handle() has checked). Starts the list; every merge then goes through _approve."""
+        import merge_lists as ml
+        if not config.merge_lists():
+            self._ephemeral(chan, user, "Merge lists are switched off.", thread)
+            return "list:off"
+        why = list_unready()
+        if why:
+            self._ephemeral(chan, user, why, thread)
+            return "list:not-ready"
+        try:
+            lst = ml.load_list(name)
+        except ml.ListError as e:
+            self._ephemeral(chan, user, str(e), thread)
+            return "list:unknown"
+        run, why = self.lists.start(lst, user, chan, msg_ts or thread)
+        if run is None:
+            self._ephemeral(chan, user, why, thread)
+            return "list:busy"
+        try:
+            t, b = ml.card_blocks(lst, None, "approved", user)
+            if msg_ts:
+                self.slack.update_message(chan, msg_ts, t, b)
+        except Exception:  # noqa: BLE001
+            log.exception("list card not updated")
+        log.info("merge list %s approved by %s", lst["name"], user)
+        self.lists.kick()
+        return "list:approved"
 
     def _details(self, pid, user, chan, msg_ts, thread) -> str:
         p = self.store.get(pid)
@@ -871,6 +919,8 @@ class Interactions:
         said = getattr(self._capture, "said", None)
         if said is not None:               # a queued run: the reason goes on the card (the approver may be gone)
             said.append(text)
+        if getattr(self._mute, "on", False):
+            return                         # a merge list click: the reason is kept on the list item and in the pause note
         if chan:
             self.slack.post_ephemeral(chan, user, text, thread_ts=thread)
 
@@ -906,3 +956,14 @@ def post_proposal(slack, store: Store, channel: str, p: dict, thread_ts: str | N
     else:
         store.transition(p["id"], {"pending"}, "post_failed", "bot", result_text=str(res.get("error")))
     return res
+
+
+def list_unready() -> str:
+    """'' or why a merge list may not run now: it only ever uses the checked queue path, never a weaker one."""
+    if not config.merge_queue():
+        return "Merge lists need the merge queue (MERGE_QUEUE=1)."
+    if not config.merge_queue_verify():
+        return "Merge lists need the after-merge check (MERGE_QUEUE_VERIFY) switched on, so a bad merge can stop the list."
+    if config.merge_dry_run():
+        return "Merges are still in dry run, so a list would not move anything. Nothing was queued."
+    return ""

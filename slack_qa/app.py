@@ -54,6 +54,10 @@ async def lifespan(_app):
                 get_interactions().pump()          # the merge approval queue: resumes after a restart / a quiet window
             except Exception:  # noqa: BLE001
                 log.exception("merge queue failed")
+            try:
+                get_interactions().lists.kick()    # a merge list (MERGE_LISTS=1): carries on after a restart / a Resume / a quiet window
+            except Exception:  # noqa: BLE001
+                log.exception("merge list failed")
             stop_sweep.wait(60)
     if os.environ.get("QA_SWEEP_ON_START", "1").strip().lower() not in ("0", "false", "no", "off"):
         get_bot()                                  # one store per process: built here, not in a race
@@ -101,7 +105,7 @@ def get_interactions():
     if _interactions is None:
         from interactions import Interactions
         b = get_bot()
-        _interactions = Interactions(slack=b.slack, store=b.store, sweep=False)     # the lifespan thread sweeps
+        _interactions = Interactions(slack=b.slack, store=b.store, sweep=False, list_proposer=getattr(b, "_propose_merge", None))     # the lifespan thread sweeps
     return _interactions
 
 

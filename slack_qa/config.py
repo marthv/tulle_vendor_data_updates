@@ -304,6 +304,10 @@ def merge_queue() -> bool:             # MERGE_QUEUE unset/0 (default, owner-app
     return _flag("MERGE_QUEUE", False)  # refused by ep578 as before (no queue). MERGE_QUEUE=1 switches the queue on.
 
 
+def merge_lists() -> bool:             # MERGE_LISTS=1 (default OFF, owner-approved 2026-11-29): "@Tulle Bot merge list <name>" exists. Off = the
+    return _flag("MERGE_LISTS", False)  # command is unknown. Needs MERGE_QUEUE=1 and MERGE_QUEUE_VERIFY on: a list never skips the safety path.
+
+
 def merge_queue_verify() -> bool:      # MERGE_QUEUE_VERIFY=0: queued merges are not checked after they apply (tests / emergencies only)
     return _flag("MERGE_QUEUE_VERIFY", True)
 
