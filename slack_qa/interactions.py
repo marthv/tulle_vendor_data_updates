@@ -856,7 +856,7 @@ class Interactions:
         runs = self.store.meta("merge_queue_run") or []
         if not runs or self.store.meta("merge_queue_paused"):
             return
-        if self.lists.active():            # a merge list runs one card at a time and says its own progress and result
+        if config.merge_lists() and self.lists.active():            # a merge list runs one card at a time and says its own progress and result
             self.store.set_meta("merge_queue_run", [])
             return
         self.store.set_meta("merge_queue_run", [])

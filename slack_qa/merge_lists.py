@@ -29,6 +29,9 @@ MAX_LOSERS = 3                      # ep578 takes at most 3 duplicates per kept 
 COMMAND = re.compile(r"^\s*merge\s+list\s+(\S+?)\s*[.!?]*\s*$", re.I)
 RUN_KEY = "merge_list_run"          # store meta: the one active run
 DONE_KEY = "merge_list_done"        # store meta: {name: one-line result} of finished runs
+PRICE_CHANGES = "needs a person: price changes"
+PRICE_UNKNOWN = "needs a person: price could not be checked"
+PRICE_REASONS = (PRICE_CHANGES, PRICE_UNKNOWN)
 MAX_TRIES = 3                       # live reads that fail this many times in a row pause the list
 
 
@@ -154,7 +157,9 @@ def card_blocks(lst: dict, done: int | None, state: str = "", user: str = "") ->
             f"{donetxt}\nSource: {src}\n"
             "Each merge runs one at a time through the same checks as a single card (live rules, PDF check, price check, "
             "before and after checks), and the whole list stops at the first one that does not pass. Pairs already merged, "
-            "missing, hidden or chained are skipped with a note. Every merge gets its own card, with its own Undo.")
+            "missing, hidden or chained are skipped with a note. *A merge whose price check is an alert, failed or could not "
+            "be worked out is never merged by this list: it is skipped and marked \"needs a person\", its card stays open "
+            "for someone to decide, and the list carries on with the next pair.* Every merge gets its own card, with its own Undo.")
     blocks = [cards._section(text)]
     if state == "approved":
         blocks.append(cards._context(f":white_check_mark: Approved by <@{user}>. Progress is in the thread."))
@@ -165,7 +170,7 @@ def card_blocks(lst: dict, done: int | None, state: str = "", user: str = "") ->
             cards.ACTION_LIST_APPROVE, name, "Approve list", "primary",
             confirm={"title": {"type": "plain_text", "text": f"Approve list {name}?"[:100]},
                      "text": {"type": "plain_text", "text": f"This queues {total} merges, one at a time, each checked before and "
-                                                             "after. It stops at the first problem."[:300]},
+                                                             "after. It stops at the first problem. Any pair whose price changes (or can't be checked) is skipped, not merged."[:300]},
                      "confirm": {"type": "plain_text", "text": "Approve list"},
                      "deny": {"type": "plain_text", "text": "Not yet"}})]})
     return f"Merge list {name}: {total} merges. Approve to queue them.", blocks
@@ -181,7 +186,13 @@ def result_text(run: dict) -> str:
     c = Counter(i["status"] for i in run["items"])
     why = Counter(i.get("reason") or "other" for i in run["items"] if i["status"] == "skipped")
     skipped = f"{c['skipped']} skipped" + (f" ({', '.join(f'{n} {r}' for r, n in why.most_common())})" if why else "")
-    return f"Merge list {run['name']} finished: {c['merged']} merged, {skipped}, {c['paused']} paused."
+    t = f"Merge list {run['name']} finished: {c['merged']} merged, {skipped}, {c['paused']} paused."
+    held = [i for i in run["items"] if i["status"] == "skipped" and str(i.get("reason") or "") in PRICE_REASONS]
+    if held:
+        shown = "; ".join(f"{i['survivor']} ({i['reason'].replace('needs a person: ', '')})" for i in held[:60])
+        more = f"; and {len(held) - 60} more" if len(held) > 60 else ""
+        t += f"\nNeeds a person, not merged ({len(held)}): {shown}{more}. Their merge cards are still open."
+    return t
 
 
 class ListRunner:
@@ -329,8 +340,13 @@ class ListRunner:
         it._mute.on = True                            # the approver is not sent 189 ephemeral notes; reasons are kept on the item
         it._capture.said = []
         try:
-            it._price(p["id"], user, chan, thread)
-            p = it.store.get(p["id"])
+            priced = it._price(p["id"], user, chan, thread)
+            p = it.store.get(p["id"]) or p
+            held = self.price_hold(priced, p)
+            if held:                                   # owner 2026-11-29: a price-changing merge never goes through a list
+                item.update(status="skipped", reason=held, why=self.price_why(p)[:300], out=str(priced))
+                self._save(run)
+                return
             item["approved"] = True                   # stored before the click: a restart after this never re-clicks blindly
             self._save(run, progress=False)
             out = it._approve(p, user, chan, thread, "")
@@ -342,6 +358,25 @@ class ListRunner:
         item["why"] = " ".join(dict.fromkeys(str(s).strip() for s in said if str(s).strip()))[:300] or item.get("why", "")
         self._save(run, progress=False)
 
+    @staticmethod
+    def price_hold(priced: str, p: dict) -> str:
+        """'' = the price check is a clean pass; else the reason this item is NOT merged by a list. Only status 'ok' with no
+        alert counts as clean: an alert, a failure, 'can't compute', a missing answer or a superseded one are all held."""
+        pr = (p.get("payload") or {}).get("price")
+        if not isinstance(pr, dict) or str(priced) not in ("price:ok", "price:alert"):
+            return PRICE_UNKNOWN
+        if pr.get("status") != "ok" or pr.get("cant") or pr.get("transient"):
+            return PRICE_UNKNOWN
+        if pr.get("alert") or priced == "price:alert":
+            return PRICE_CHANGES
+        return ""
+
+    @staticmethod
+    def price_why(p: dict) -> str:
+        pr = (p.get("payload") or {}).get("price")
+        t = str((pr or {}).get("confirm_text") or "") if isinstance(pr, dict) else ""
+        return t or "The price check gave no usable answer."
+
     def _settle(self, run: dict, item: dict) -> str:
         """The item in flight: wait while its card is queued or running; applied = merged; anything else = a problem."""
         p = self.it.store.get(item.get("card") or "")
@@ -351,6 +386,8 @@ class ListRunner:
         st = p.get("status")
         if st in ("queued", "applying", "undoing"):
             return "wait"
+        if p.get("checking") or p["id"] in self.it._inflight or p["id"] in self.it._verifying_local:
+            return "wait"                          # another thread has taken it off the queue and is in its pre-check (QA 11-29 #2)
         if st == "applied":
             pause = self.it.store.meta("merge_queue_paused") or {}
             if pause and pause.get("card") == p["id"]:                         # applied, but its after-check stopped the queue

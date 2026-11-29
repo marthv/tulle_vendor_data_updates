@@ -53,7 +53,7 @@ def L(live, tmp_path, monkeypatch):                                          # n
     d.mkdir()
     monkeypatch.setattr(ml, "LIST_DIR", d)
     w = type("W", (), {})()
-    w.dir, w.rows, w.made = d, {}, []
+    w.dir, w.rows, w.made, w.prices = d, {}, [], {}
     w.write = lambda data: (d / f"{data['name']}.json").write_text(json.dumps(data), encoding="utf-8")
     w.store, w.slack, w.ep, w.chk = Store(), RecSlack(), Failing(), FakeChecker()
 
@@ -72,7 +72,12 @@ def L(live, tmp_path, monkeypatch):                                          # n
                                        list_proposer=proposer, checker=w.chk,
                                        list_lookup=rows_fn or (lambda vids: {v: w.rows[v] for v in vids if v in w.rows}))
         it.lists.async_kick = False
-        it._price = lambda *a, **k: "price:ok"           # the price and gates are the existing suites' job; the list calls them as a click does
+        def price(pid, *a, **k):                         # the price maths is the existing suites' job; here it is a planted answer per survivor
+            sv = store.get(pid)["payload"]["survivor"]
+            ans = dict({"status": "ok", "alert": False, "cant": False}, **w.prices.get(sv, {}))
+            store.set_price(pid, ans)
+            return "price:" + ("alert" if ans.get("alert") else "ok")
+        it._price = price
         return it
     w.build = build
     w.it = build()
@@ -397,3 +402,74 @@ def test_a_restart_that_cut_off_a_merge_pauses_the_list_it_never_resends(L):
     assert len(L.ep.calls) == sent                                        # nothing was re-sent
     assert [i["status"] for i in st.meta(ml.RUN_KEY)["items"]] == ["merged", "paused", "todo"]
     assert st.meta("merge_queue_paused")
+
+
+# --- owner 2026-11-29: a price-changing merge never goes through a list --------------------------------------------------
+def test_an_alert_item_is_skipped_and_the_next_clean_item_merges(L):
+    l = lst(n=3)
+    L.all_rows(l)
+    L.prices = {"V20": {"alert": True, "confirm_text": "Price alert: the price changes 14%. Merge anyway?"}}
+    ts = L.post_card(l)
+    L.approve(ts, "t-list")
+    assert L.ep.payloads == ["V10", "V30"]                                    # V20 never reached Xano; V30 still merged
+    st = [(i["status"], i.get("reason")) for i in L.run()["items"]]
+    assert st == [("merged", None), ("skipped", ml.PRICE_CHANGES), ("merged", None)]
+    assert not L.store.meta("merge_queue_paused")                             # a skip is not a pause
+    assert [c for c in L.store.all() if c["payload"]["survivor"] == "V20"][0]["status"] == "pending"   # card left open for a person
+    last = L.texts()[-1]
+    assert last.startswith("Merge list t-list finished: 2 merged, 1 skipped (1 needs a person: price changes), 0 paused.")
+    assert "Needs a person, not merged (1): V20 (price changes)" in last
+
+
+@pytest.mark.parametrize("ans", [
+    {"status": "failed", "alert": True, "cant": True},
+    {"cant": True},
+    {"transient": True},
+    {"status": "computing"},
+])
+def test_failed_or_cant_compute_prices_are_skipped_as_could_not_be_checked(L, ans):
+    l = lst(n=2)
+    L.all_rows(l)
+    L.prices = {"V10": ans}
+    ts = L.post_card(l)
+    L.approve(ts, "t-list")
+    assert L.ep.payloads == ["V20"]
+    assert [(i["status"], i.get("reason")) for i in L.run()["items"]] == [("skipped", ml.PRICE_UNKNOWN), ("merged", None)]
+    assert "V10 (price could not be checked)" in L.texts()[-1]
+
+
+def test_no_price_answer_at_all_is_not_a_pass(L):
+    l = lst(n=2)
+    L.all_rows(l)
+    L.it._price = lambda *a, **k: "price:superseded"
+    ts = L.post_card(l)
+    L.approve(ts, "t-list")
+    assert L.ep.calls == [] and [i["reason"] for i in L.run()["items"]] == [ml.PRICE_UNKNOWN] * 2
+
+
+def test_the_list_card_states_the_price_rule_up_front():
+    t, b = ml.card_blocks(lst(), 0)
+    assert "price check is an alert" in str(b) and "never merged by this list" in str(b)
+
+
+# --- QA 11-29 #2: a card in another thread's pre-check is not a failure -------------------------------------------------
+@pytest.mark.parametrize("how", ["checking", "inflight", "verifying"])
+def test_settle_waits_while_the_card_is_in_another_threads_precheck(L, how):
+    l = lst(n=1)
+    L.all_rows(l)
+    ts = L.post_card(l)
+    run, _ = L.it.lists.start(l, OWNER, CH, ts)
+    item = run["items"][0]
+    L.it.lists._start_item = lambda *a, **k: "next"
+    item.update(status="active", approved=True)
+    cid = L.store.create("merge", "tx", "w", "why", "n", {"survivor": "V10", "losers": ["V11"], "counts": {}}, key="kx",
+                         plain={"headline": "h", "why": "w", "happens": "z."})["id"]
+    item["card"] = cid
+    if how == "checking":
+        L.store._data["proposals"][cid]["checking"] = {"at": "now", "entry": {}}
+    elif how == "inflight":
+        L.it._inflight.add(cid)
+    else:
+        L.it._verifying_local.add(cid)
+    assert L.it.lists._settle(run, item) == "wait"
+    assert item["status"] == "active" and not L.store.meta("merge_queue_paused")
