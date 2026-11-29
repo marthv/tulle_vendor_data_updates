@@ -131,7 +131,7 @@ def _price(A, sv, **ans):
 def test_a_price_alert_is_merged_only_when_every_headline_change_is_under_ten_percent(A, monkeypatch, head, applied):
     on(monkeypatch)
     ids = make_cards(A, 1)
-    _price(A, "V10", alert=True, kinds=["room"], headline=head, confirm_text="Note: x. Continue with the merge?")
+    _price(A, "V10", alert=True, kinds=["opening price"], headline=head, confirm_text="Note: x. Continue with the merge?")
     A.auto().run(ids, CH)
     assert (A.ep.payloads == ["V10"]) is applied
     assert A.store.get(ids[0])["status"] == ("applied" if applied else "pending")
@@ -272,3 +272,18 @@ def test_an_automatic_approval_reads_as_merged_automatically_not_a_person():
     assert "<@" not in cards.outcome_line({"status": "applying", "decided_by": cards.AUTO_USER})
     u = cards.outcome_line({"status": "undone", "decided_by": cards.AUTO_USER, "undo_by": "U2", "result_text": "ok"})
     assert "undone by <@U2>" in u and "first merged automatically by Tulle Bot (passed every check)" in u
+
+
+def test_qa_fix_empty_headline_and_other_kinds_are_held(monkeypatch):
+    """QA 11-29: an alert with no headline numbers, or any alert kind besides the headline price, stays a card."""
+    import merge_auto, merge_lists as ml
+    def card(kinds, head):
+        return {"payload": {"price": {"kinds": kinds, "headline": head}}}
+    monkeypatch.setattr(ml.ListRunner, "price_hold", staticmethod(lambda priced, p: ml.PRICE_CHANGES))
+    if True:
+        assert merge_auto.price_ok("price:alert", card(["search filter"], [])) != ""
+        assert merge_auto.price_ok("price:alert", card(["opening price"], [])) != ""
+        assert merge_auto.price_ok("price:alert", card(["room"], [0.0])) != ""
+        assert merge_auto.price_ok("price:alert", card(["own figures or estimate"], [0.0])) != ""
+        assert merge_auto.price_ok("price:alert", card(["opening price"], [5.0])) == ""
+        assert merge_auto.price_ok("price:alert", card(["opening price"], [10.0])) != ""

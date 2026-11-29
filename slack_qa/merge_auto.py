@@ -31,6 +31,9 @@ _DAY_LOCK = threading.RLock()       # EVERY read-modify-write of DAY_KEY happens
 _MSG_LOCK = threading.RLock()       # one summary draw at a time (it makes Slack calls; the day lock is never held across them)
 # price kinds that are never "under 10%" whatever the numbers say: not computable, a price that appears/disappears, a hand rule that stops applying
 NEVER_KINDS = {"can't compute", "price shown or not", "hand-reviewed rule"}
+# Owner 2026-11-29 (QA auto-finish point 2): only a small change to the HEADLINE price may auto-merge. Any other alert kind
+# (room, opening room, own figures or estimate, guest count, search filter, ...) stays a card for a person.
+ALLOWED_KINDS = {"opening price"}
 
 
 def pdf_clean(pl: dict) -> str:
@@ -64,6 +67,11 @@ def price_ok(priced: str, p: dict) -> str:
         return "the price check shows an alert and does not say how big the headline change is"
     if NEVER_KINDS & set(kinds):
         return "the price check shows an alert that is not a small headline change (" + ", ".join(sorted(NEVER_KINDS & set(kinds))) + ")"
+    other = set(kinds) - ALLOWED_KINDS
+    if other:
+        return "the price check shows a change couples would notice besides the headline price (" + ", ".join(sorted(other)) + ")"
+    if not head:
+        return "the price check shows an alert but no headline numbers"     # QA 11-29 fix 1: an empty list must never pass
     lim = config.merge_auto_max_price_pct()
     for h in head:
         if h is None or abs(float(h)) >= lim:
