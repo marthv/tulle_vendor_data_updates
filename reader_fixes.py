@@ -27,6 +27,8 @@ import json
 import os
 import re
 
+import reader_r2
+
 EXTRAS_FLAG = "TULLE_READER_EXTRAS"
 HOURLY_FLAG = "TULLE_READER_FIXES_HOURLY"
 TOKENS_FLAG = "TULLE_READER_FIXES_TOKENS"
@@ -60,6 +62,11 @@ def extras_enabled():
     return _flag(EXTRAS_FLAG)
 
 
+def ceiling_enabled():
+    """The output ceiling is scaled when TOKENS is on, or when QUOTES is on (quotes add output)."""
+    return tokens_enabled() or reader_r2.quotes_enabled()
+
+
 def enabled():
     """True when ANY switch is on (used only to decide whether to call apply())."""
     return hourly_enabled() or tokens_enabled() or currency_enabled() or included_fee_enabled()
@@ -77,10 +84,12 @@ NONSTREAM_SDK_LIMIT = 21333
 LONG_CALL_TIMEOUT_S = 900.0
 
 
-def scaled_max_tokens(page_count, base=BASE_MAX_TOKENS):
+def scaled_max_tokens(page_count, base=BASE_MAX_TOKENS, pricing=False):
     """Flag off -> `base`, always. Flag on -> clamp(base, 2000*pages, 48000);
-    unknown or invalid page count -> 32,000. Never below `base`."""
-    if not tokens_enabled():
+    unknown or invalid page count -> 32,000. Never below `base`.
+    `pricing=True` (the venue pricing steps only) also scales when TULLE_READER_QUOTES is on,
+    because quotes add output; package (photography/entertainment) calls follow TOKENS only."""
+    if not (ceiling_enabled() if pricing else tokens_enabled()):
         return base
     try:
         n = int(page_count)
@@ -94,7 +103,7 @@ def scaled_max_tokens(page_count, base=BASE_MAX_TOKENS):
 def call_timeout_for(max_tokens):
     """Explicit timeout only when the flag is on and the ceiling would trip the SDK's
     non-streaming guard; None otherwise (the call is then made exactly as today)."""
-    if tokens_enabled() and (max_tokens or 0) > NONSTREAM_SDK_LIMIT:
+    if ceiling_enabled() and (max_tokens or 0) > NONSTREAM_SDK_LIMIT:
         return LONG_CALL_TIMEOUT_S
     return None
 
@@ -177,11 +186,16 @@ def apply_prompt_additions(summary_prompt, pricing_prompt, pricing_prompt_direct
         marker = "Return this JSON for VENUES"
         if marker in sp:
             sp = sp.replace(marker, _CURRENCY_RULE + marker, 1)
-    if extras_enabled() and _EXTRAS_ANCHOR in sp:
+    # TULLE_READER_EXTRAS_SEPARATE: the extras are asked in their own call, so the summary
+    # prompt stays byte-identical to origin/main even if TULLE_READER_EXTRAS is also set.
+    if extras_enabled() and not reader_r2.extras_separate_enabled() and _EXTRAS_ANCHOR in sp:
         sp = sp.replace(_EXTRAS_ANCHOR, _EXTRAS_FIELD + _EXTRAS_ANCHOR, 1)
         marker = "Return this JSON for VENUES"
         if marker in sp:
             sp = sp.replace(marker, _EXTRAS_RULE + marker, 1)
+    if reader_r2.quotes_enabled():
+        pp = reader_r2.add_quotes_rule(pp)
+        pd = reader_r2.add_quotes_rule(pd)
     if hourly_enabled():
         pp = pp.replace(_HOURLY_OLD, _HOURLY_NEW, 1)
         pd = pd.replace(_HOURLY_OLD, _HOURLY_NEW, 1)
