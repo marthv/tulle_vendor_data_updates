@@ -818,6 +818,11 @@ class Interactions:
 
     def _resume(self, user, chan, thread) -> str:
         if not self.store.meta("merge_queue_paused"):
+            n = self.lists.release_paused_items(user) if getattr(self, "lists", None) else 0
+            if n:
+                out = self.lists.resume()
+                self._ephemeral(chan, user, f"Picked the merge list up again ({n} paused pair{'s' if n != 1 else ''} re-checked at its turn).", thread)
+                return "list:released"
             self._ephemeral(chan, user, "The queue is not paused.", thread)
             return "noop:not-paused"
         was = self.store.meta("merge_queue_paused") or {}
@@ -936,6 +941,12 @@ class Interactions:
             self._ephemeral(chan, user, str(e), thread)
             return "list:unknown"
         cur = self.lists.active()
+        if cur and cur.get("name") == lst["name"] and self.lists.is_paused(cur) and not self.store.meta("merge_queue_paused"):
+            n = self.lists.release_paused_items(user)    # a pair stuck 'paused' inside the list (owner 2026-11-29): re-check it and carry on
+            self.lists.resume()
+            self._ephemeral(chan, user, f"That list was stuck on {n} paused pair{'s' if n != 1 else ''}; I've picked it up again "
+                                        "(the pair is re-checked against the live listings at its turn).", thread)
+            return "list:released"
         if cur and cur.get("name") == lst["name"] and not self.lists.is_paused(cur):
             out = self.lists.resume()                  # a list stuck in "running" after a restart: carry on instead of "busy"
             self._ephemeral(chan, user, "That list is already running; I've picked it up again." if out == "resumed" else

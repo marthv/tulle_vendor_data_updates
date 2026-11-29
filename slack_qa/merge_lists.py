@@ -364,6 +364,23 @@ class ListRunner:
         self.kick()
         return "resumed"
 
+    def release_paused_items(self, user: str = "") -> int:
+        """Owner 2026-11-29: a pair left 'paused' inside the list (e.g. in flight when the bot restarted) blocked the list even when the
+        queue itself was not paused, and neither Resume nor re-sending the list command cleared it. An approver's Resume / list command
+        now puts such pairs back to 'todo': at their turn step() re-reads the live listings, so a pair that did merge is skipped as
+        already merged and one that did not goes through every check again. Returns how many were released."""
+        run = self.active()
+        if not run or self.it.store.meta("merge_queue_paused"):
+            return 0
+        n = 0
+        for i in run.get("items", []):
+            if i.get("status") == "paused":
+                i.update(status="todo", tries=0, released_by=user, released_at=self.it.clock().isoformat(timespec="seconds"))
+                n += 1
+        if n:
+            self._save(run)
+        return n
+
     def resume_after_restart(self) -> str:
         """Once, at start-up AFTER the warm-up (app.py): a list that was running when the bot restarted carries on by itself;
         a list that was paused stays paused until an approver presses Resume."""

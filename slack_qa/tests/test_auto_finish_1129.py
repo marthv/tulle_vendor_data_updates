@@ -287,3 +287,35 @@ def test_qa_fix_empty_headline_and_other_kinds_are_held(monkeypatch):
         assert merge_auto.price_ok("price:alert", card(["own figures or estimate"], [0.0])) != ""
         assert merge_auto.price_ok("price:alert", card(["opening price"], [5.0])) == ""
         assert merge_auto.price_ok("price:alert", card(["opening price"], [10.0])) != ""
+
+
+def test_a_pair_stuck_paused_inside_the_list_is_released_by_resume():
+    """Owner 2026-11-29: queue not paused, one list item 'paused' -> the list sat still. release_paused_items puts it back to todo."""
+    import merge_lists as ml
+
+    class Store:
+        def __init__(self):
+            self.m = {ml.RUN_KEY: {"name": "k", "channel": "C", "thread": "1.1", "progress_ts": None,
+                                   "items": [{"i": 1, "status": "merged"}, {"i": 2, "status": "paused"}, {"i": 3, "status": "todo"}]}}
+        def meta(self, k):
+            return self.m.get(k)
+        def set_meta(self, k, v):
+            self.m[k] = v
+
+    class Slack:
+        def post_message(self, *a, **k):
+            return {"ts": "2.2"}
+        def update_message(self, *a, **k):
+            return {"ok": True}
+
+    import datetime as dt
+    class It:
+        store, slack = Store(), Slack()
+        clock = staticmethod(lambda: dt.datetime(2026, 11, 29, tzinfo=dt.timezone.utc))
+    r = ml.ListRunner.__new__(ml.ListRunner)
+    r.it = It
+    assert r.release_paused_items("U1") == 1
+    assert [i["status"] for i in It.store.m[ml.RUN_KEY]["items"]] == ["merged", "todo", "todo"]
+    It.store.m["merge_queue_paused"] = {"card": "x"}
+    It.store.m[ml.RUN_KEY]["items"][1]["status"] = "paused"
+    assert r.release_paused_items("U1") == 0           # a real queue pause still needs the queue Resume
