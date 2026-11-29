@@ -1,8 +1,13 @@
 """
 reader_fixes.py - deterministic post-processing for four known reader errors.
 
-ALL behind one flag, TULLE_READER_FIXES. With it unset (the default) nothing in
-extract_core.py changes: every hook calls `enabled()` first and returns immediately.
+Three independent switches, all default OFF (round 3, QA2):
+  TULLE_READER_FIXES_HOURLY    hourly rentals as "Per hour" (+ the "Per hour" prompt line)
+  TULLE_READER_FIXES_TOKENS    output ceiling scaled to page count (+ long-call timeout)
+  TULLE_READER_FIXES_CURRENCY  non-USD suppression (+ the currency prompt field)
+  TULLE_READER_FIXES_INCLUDED_FEE  (own switch, off) fee included in the minimum
+With every switch unset nothing in extract_core.py changes: every hook checks its switch
+first and returns immediately.
 
 The four errors (evidence: .claude/v3_dryrun_2026-11-28/grade.md and grade_v4.md):
 
@@ -21,11 +26,36 @@ Everything here is pure (no network, no model calls) so it is testable on stored
 import os
 import re
 
-FLAG = "TULLE_READER_FIXES"
+HOURLY_FLAG = "TULLE_READER_FIXES_HOURLY"
+TOKENS_FLAG = "TULLE_READER_FIXES_TOKENS"
+CURRENCY_FLAG = "TULLE_READER_FIXES_CURRENCY"
+INCLUDED_FEE_FLAG = "TULLE_READER_FIXES_INCLUDED_FEE"
+_ON = ("1", "true", "yes", "on")
+
+
+def _flag(name):
+    return os.environ.get(name, "").strip().lower() in _ON
+
+
+def hourly_enabled():
+    return _flag(HOURLY_FLAG)
+
+
+def tokens_enabled():
+    return _flag(TOKENS_FLAG)
+
+
+def currency_enabled():
+    return _flag(CURRENCY_FLAG)
+
+
+def included_fee_enabled():
+    return _flag(INCLUDED_FEE_FLAG)
 
 
 def enabled():
-    return os.environ.get(FLAG, "").strip().lower() in ("1", "true", "yes", "on")
+    """True when ANY switch is on (used only to decide whether to call apply())."""
+    return hourly_enabled() or tokens_enabled() or currency_enabled() or included_fee_enabled()
 
 
 # ── 4. output ceiling scaled to page count ───────────────────────────────────
@@ -43,7 +73,7 @@ LONG_CALL_TIMEOUT_S = 900.0
 def scaled_max_tokens(page_count, base=BASE_MAX_TOKENS):
     """Flag off -> `base`, always. Flag on -> clamp(base, 2000*pages, 48000);
     unknown or invalid page count -> 32,000. Never below `base`."""
-    if not enabled():
+    if not tokens_enabled():
         return base
     try:
         n = int(page_count)
@@ -57,7 +87,7 @@ def scaled_max_tokens(page_count, base=BASE_MAX_TOKENS):
 def call_timeout_for(max_tokens):
     """Explicit timeout only when the flag is on and the ceiling would trip the SDK's
     non-streaming guard; None otherwise (the call is then made exactly as today)."""
-    if enabled() and (max_tokens or 0) > NONSTREAM_SDK_LIMIT:
+    if tokens_enabled() and (max_tokens or 0) > NONSTREAM_SDK_LIMIT:
         return LONG_CALL_TIMEOUT_S
     return None
 
@@ -92,12 +122,13 @@ def pdf_text(pdf_bytes, max_chars=200000):
 # ── prompt additions (flag on only; flag off leaves every prompt byte-identical) ──
 
 _CURRENCY_FIELD_OLD = '"contact_information":{"value":"","confidence":"high"},"confidentiality_risk"'
-_CURRENCY_FIELD_NEW = ('"currency":{"value":"USD","confidence":"high"},'
+_CURRENCY_FIELD_NEW = ('"currency":{"value":"","confidence":"high"},'
                        '"contact_information":{"value":"","confidence":"high"},"confidentiality_risk"')
 _CURRENCY_RULE = (
-    "- Currency: the ISO code the prices are printed in (\"USD\", \"EUR\", \"GBP\", \"AUD\", "
-    "\"CAD\", \"MXN\"). \"USD\" unless the document shows another currency (an explicit "
-    "code, a non-$ symbol, a non-US address or website, or a non-English price sheet). "
+    "- Currency: leave empty for US dollars. Give an ISO code (\"EUR\", \"GBP\", \"AUD\", "
+    "\"CAD\", \"MXN\") only when the prices are printed with another currency's code or "
+    "symbol (\u20ac, \u00a3, EUR, MXN, pesos), or the venue is in Australia, Canada or New "
+    "Zealand and prices are in $. A $ price at a resort in Mexico or the Caribbean is USD. "
     "Never convert amounts.\n\n"
 )
 _HOURLY_OLD = '- Venue_Fee_Type: "Flat" or "Per Person"'
@@ -109,16 +140,15 @@ _HOURLY_NEW = ('- Venue_Fee_Type: "Flat", "Per Person" or "Per hour". Use "Per h
 def apply_prompt_additions(summary_prompt, pricing_prompt, pricing_prompt_direct):
     """Returns the three prompts with the minimal flag-on additions. Flag off returns them
     unchanged (same objects)."""
-    if not enabled():
-        return summary_prompt, pricing_prompt, pricing_prompt_direct
-    sp = summary_prompt
-    if _CURRENCY_FIELD_OLD in sp:
+    sp, pp, pd = summary_prompt, pricing_prompt, pricing_prompt_direct
+    if currency_enabled() and _CURRENCY_FIELD_OLD in sp:
         sp = sp.replace(_CURRENCY_FIELD_OLD, _CURRENCY_FIELD_NEW, 1)
         marker = "Return this JSON for VENUES"
         if marker in sp:
             sp = sp.replace(marker, _CURRENCY_RULE + marker, 1)
-    pp = pricing_prompt.replace(_HOURLY_OLD, _HOURLY_NEW, 1)
-    pd = pricing_prompt_direct.replace(_HOURLY_OLD, _HOURLY_NEW, 1)
+    if hourly_enabled():
+        pp = pp.replace(_HOURLY_OLD, _HOURLY_NEW, 1)
+        pd = pd.replace(_HOURLY_OLD, _HOURLY_NEW, 1)
     return sp, pp, pd
 
 
@@ -153,12 +183,14 @@ _CODE_ALT = "|".join(_CODES)
 # A code only counts when it is ATTACHED to a price: "EUR 5,500", "AUD$25,190", "4.000 EUR".
 # A bare "CAD" / "Euro-style service" in running text is not evidence of anything.
 _CODE_PRICE_RE = re.compile(
-    r"(?<![A-Za-z])(" + _CODE_ALT + r")\s?\$?\s?\d|\d\s?(" + _CODE_ALT + r")(?![A-Za-z])")
+    r"(?<![A-Za-z])(" + _CODE_ALT + r")\s{0,3}\$?\s{0,3}\d|\d\s{0,3}(" + _CODE_ALT + r")(?![A-Za-z])")
 _USD_RE = re.compile(r"(?<![A-Za-z])USD(?![A-Za-z])|US\$|U\.S\. dollars?", re.I)
 _SYMBOL_PRICE_RES = (
-    (re.compile(r"€\s?\d|\d\s?€"), "EUR"),
-    (re.compile(r"£\s?\d|\d\s?£"), "GBP"),
+    (re.compile(r"€\s{0,3}\d|\d\s{0,3}€"), "EUR"),
+    (re.compile(r"£\s{0,3}\d|\d\s{0,3}£"), "GBP"),
 )
+# A bare "$" price ("$5,000", "$ 5,000") that is not US$ / AUD$ / CAD$ etc. Non-USD markers must outnumber these.
+_BARE_DOLLAR_RE = re.compile(r"(?<![A-Za-z])\$\s{0,3}\d")
 # The venue's OWN website (labelled "Website:"), in the header of the PDF text only. Never an email
 # address (a florist partner's @petals.co.uk is not the venue) and never the reply text.
 _TLD_RULES = (
@@ -178,22 +210,28 @@ def _marker_counts(blob):
     return counts
 
 
+def _bare_dollars(blob):
+    return len(_BARE_DOLLAR_RE.findall(blob))
+
+
 def detect_currency(texts, pdf_text_value=""):
-    """texts: iterable of reply strings; pdf_text_value: text of the PDF if available.
+    """texts: iterable of reply strings (the reply's own "currency" field must NOT be included);
+    pdf_text_value: text of the PDF if available.
     Returns (code, evidence). code is None when nothing non-USD is found or the
     evidence is ambiguous. Deliberately conservative: a miss leaves today's behaviour,
     a false hit blanks a USD price, so explicit evidence is required: a currency symbol or
-    ISO code attached to a price, or the venue's own .com.au/.co.uk/.co.nz website in the
-    PDF header with no USD anywhere."""
+    ISO code attached to a price that outnumbers BOTH bare "$" prices and "USD" mentions, or the
+    venue's own .com.au/.co.uk/.co.nz website in the PDF header with no USD anywhere."""
     reply = "\n".join(t for t in texts if t)
     blob = reply + "\n" + (pdf_text_value or "")
     if not blob.strip():
         return None, ""
     counts = _marker_counts(blob)
     usd = len(_USD_RE.findall(blob))
+    bare = _bare_dollars(blob)
     best = max(counts, key=lambda c: counts[c])
-    if counts[best] > 0 and counts[best] > usd:
-        return best, f"{best} marker attached to prices x{counts[best]} (USD x{usd})"
+    if counts[best] > 0 and counts[best] > usd and counts[best] > bare:
+        return best, f"{best} marker attached to prices x{counts[best]} (USD x{usd}, bare $ x{bare})"
     head = (pdf_text_value or "")[:_HEADER_CHARS]
     for rx, code in _TLD_RULES:
         if usd == 0 and rx.search(head):
@@ -202,18 +240,21 @@ def detect_currency(texts, pdf_text_value=""):
 
 
 def stated_currency_supported(code, texts, pdf_text_value=""):
-    """Cross-check for a reply-stated non-USD currency. With the PDF text in hand it needs a
-    marker for that code (or the website domain) and no USD at least as common; without PDF
-    text (batch path) it is accepted only when the reply never mentions USD."""
+    """Cross-check for a reply-stated non-USD currency. The reply's word is never enough alone:
+    with the PDF text in hand it needs markers for that code that outnumber USD and bare "$"
+    (or the website domain); without PDF text it needs the reply itself to show a symbol or
+    code for that currency attached to a price, outnumbering bare "$" prices and USD."""
     reply = "\n".join(t for t in texts if t)
-    if not (pdf_text_value or "").strip():
-        return not _USD_RE.search(reply)
-    blob = reply + "\n" + pdf_text_value
+    blob = reply + "\n" + (pdf_text_value or "")
     usd = len(_USD_RE.findall(blob))
-    if _marker_counts(blob).get(code, 0) > usd:
+    bare = _bare_dollars(blob)
+    n = _marker_counts(blob).get(code, 0)
+    if n > 0 and n > usd and n > bare:
         return True
-    c2, _ = detect_currency(texts, pdf_text_value)
-    return c2 == code
+    if (pdf_text_value or "").strip():
+        c2, _ = detect_currency(texts, pdf_text_value)
+        return c2 == code
+    return False
 
 
 _SUMMARY_PRICE_KEYS = (
@@ -256,18 +297,36 @@ def _amount_patterns(amount):
     return pats
 
 
-_EXTRA_BEFORE = re.compile(r"(?:extra|additional|add'?l|overtime|over-time|extended|each\s+extra)", re.I)
+# Overage / surcharge wording BEFORE the rate ("Site Fee increases by $1,500 per hour",
+# "arrival earlier than 8:00 am ... is $300/hour", "overtime charges of $300/hour").
+_EXTRA_BEFORE = re.compile(
+    r"(?:extra|additional|add'?l|overtime|over-time|extended|surcharge|beyond|exceed\w*"
+    r"|increas\w*\s+(?:by|to)|(?:earlier|later)\s+than|prior\s+to|late\s+(?:fee|charge|check)"
+    r"|early\s+(?:fee|charge|arrival)|each\s+extra)", re.I)
+# Wording AFTER the rate in the same sentence ("$400.00 per hour over", "$30/hour after 4 hours",
+# "$750 PER HOUR (... IF DECIDED DAY OF EVENT)").
+_EXTRA_AFTER = re.compile(
+    r"^[\s)(,:\-]{0,4}(?:over|after|beyond|thereafter|past|extra|additional|overtime"
+    r"|if\s+(?:decided|booked|requested|added))\b", re.I)
+_SENT_END = re.compile(r"\.(?:\s|$)|;|\n")
 
 
 def _is_hourly_fee(fee, text):
-    """True when the text prices `fee` by the hour ($1,200/hour, $450 per hour). An overage
-    rate ("Extra hour: $1,000 an hour", "overtime $500/hr") does not make an equal FLAT fee hourly."""
+    """True when the text prices `fee` by the hour ($1,200/hour, $450 per hour). An overage or
+    surcharge rate ("Extra hour: $1,000 an hour", "overtime $500/hr", "$400 per hour over",
+    "increases by $1,500 per hour") does not make an equal FLAT fee hourly."""
     if fee <= 0 or not text:
         return False
     for p in _amount_patterns(fee):
         for m in re.finditer(r"\$?\s?(?<![\d,.])" + p + _HOUR_AFTER, text, re.I):
-            before = text[max(0, m.start() - 25):m.start()]
+            before = text[max(0, m.start() - 45):m.start()]
+            parts = _SENT_END.split(before)
+            before = parts[-1] if parts else before
             if _EXTRA_BEFORE.search(before):
+                continue
+            after = text[m.end():m.end() + 30]
+            after = _SENT_END.split(after)[0]
+            if _EXTRA_AFTER.search(after):
                 continue
             return True
     return False
@@ -283,11 +342,6 @@ _INCLUDES_RES = (
 
 
 _NEGATION = re.compile(r"\b(?:not|never|no|excludes?|excluding|without|except)\b|n't", re.I)
-INCLUDED_FEE_FLAG = "TULLE_READER_FIXES_INCLUDED_FEE"
-
-
-def included_fee_enabled():
-    return enabled() and os.environ.get(INCLUDED_FEE_FLAG, "").strip().lower() in ("1", "true", "yes", "on")
 
 
 def minimum_includes_fee(text):
@@ -308,8 +362,10 @@ def _grid_text(row):
 
 
 def _fix_grid_rows(rows, audit):
-    """Mutates flat t37-style dict rows in place. Returns the set of hourly amounts."""
+    """Mutates flat t37-style dict rows in place. Returns the set of hourly amounts.
+    Hourly handling needs TULLE_READER_FIXES_HOURLY; the included-fee rule its own switch."""
     hourly_amounts = {}   # space name (lower) -> set of hourly amounts
+    do_hourly = hourly_enabled()
     for row in rows or []:
         if not isinstance(row, dict):
             continue
@@ -317,7 +373,7 @@ def _fix_grid_rows(rows, audit):
         fee = _num(row.get("Venue_Fee"))
         # 2. hourly rentals
         t = str(row.get("Venue_Fee_Type", "") or "").strip().lower()
-        if fee > 0 and (t.startswith("per hour") or t == "hourly" or _is_hourly_fee(fee, text)):
+        if do_hourly and fee > 0 and (t.startswith("per hour") or t == "hourly" or _is_hourly_fee(fee, text)):
             if t != "per hour":
                 row["Venue_Fee_Type"] = "Per hour"
                 audit.append(("hourly", row.get("Venue_Space_Name", ""), fee))
@@ -341,13 +397,15 @@ def _fix_summary_entry(e, hourly_amounts, audit):
     fees = {k: _num(_val(e, k)) for k in ("venue_fee_high_sat", "venue_fee_low_sat")}
     # 2. hourly: t36 has no fee-type column, so a venue fee that is really an hourly rate
     # is blanked here and the rate kept in the text; the "Per hour" row in t37 is the record.
+    if not hourly_enabled():
+        hourly_amounts = {}
     spaces = {x.strip().lower() for x in space.split("|") if x.strip()}
     mine = set()
     for sp_name, amts in hourly_amounts.items():
         if sp_name in spaces:
             mine |= amts
     hourly_hits = [k for k, v in fees.items() if v > 0 and v in mine]
-    if not hourly_hits:
+    if not hourly_hits and hourly_enabled():
         hourly_hits = [k for k, v in fees.items() if v > 0 and _is_hourly_fee(v, desc)]
     if hourly_hits:
         shown = sorted({int(fees[k]) for k in hourly_hits})
@@ -396,39 +454,73 @@ def _suppress_non_usd(summary_entries, grid_rows, code, evidence, audit):
     audit.append(("non_usd", code, evidence))
 
 
-def apply(summary_entries, grid_rows, pdf_text_value=""):
+def apply(summary_entries, grid_rows, pdf_text_value="", pdf_currency=None):
     """Entry point used by extract_core. Mutates `summary_entries` (list of {value,confidence}
     dicts) and `grid_rows` (list of flat dicts) in place and returns an audit list.
-    Flag off: returns [] and touches nothing."""
+    All switches off: returns [] and touches nothing.
+
+    pdf_currency (batch path): {"code": "EUR" or "", ...} worked out from the PDF bytes at
+    submit time, or None when unknown (reused upload, recovery ingest, image-only PDF). When
+    known it decides the currency; the reply's own words never override it."""
     audit = []
     if not enabled():
         return audit
     summary_entries = [e for e in (summary_entries or []) if isinstance(e, dict)]
     grid_rows = [r for r in (grid_rows or []) if isinstance(r, dict)]
 
-    texts = []
-    for e in summary_entries:
-        for k, v in e.items():
-            vv = v.get("value", "") if isinstance(v, dict) else v
-            if isinstance(vv, str):
-                texts.append(vv)
-    for r in grid_rows:
-        for v in r.values():
-            if isinstance(v, str):
-                texts.append(v)
-    # a reply-stated currency field wins when it is a real non-USD code
-    stated = ""
-    for e in summary_entries:
-        c = _val(e, "currency").strip().upper()
-        if c and c != "USD" and stated_currency_supported(c, texts, pdf_text_value):
-            stated = c
-            break
-    code, evidence = (stated, "reply currency field") if stated else detect_currency(texts, pdf_text_value)
-    if code and code != "USD":
-        _suppress_non_usd(summary_entries, grid_rows, code, evidence, audit)
-        return audit
+    if currency_enabled():
+        texts = []
+        for e in summary_entries:
+            for k, v in e.items():
+                if k == "currency":      # the reply's own currency field is NOT evidence of USD
+                    continue
+                vv = v.get("value", "") if isinstance(v, dict) else v
+                if isinstance(vv, str):
+                    texts.append(vv)
+        for r in grid_rows:
+            for v in r.values():
+                if isinstance(v, str):
+                    texts.append(v)
+        code, evidence = None, ""
+        if (pdf_text_value or "").strip():
+            stated = ""
+            for e in summary_entries:
+                c = _val(e, "currency").strip().upper()
+                if c and c != "USD" and stated_currency_supported(c, texts, pdf_text_value):
+                    stated = c
+                    break
+            code, evidence = (stated, "reply currency field") if stated else detect_currency(texts, pdf_text_value)
+        elif isinstance(pdf_currency, dict):
+            code = (pdf_currency.get("code") or "").strip().upper() or None
+            evidence = pdf_currency.get("evidence", "") or "PDF text at submit"
+        else:
+            # no PDF evidence at all: a stated non-USD currency needs a symbol/code next to a price
+            stated = ""
+            for e in summary_entries:
+                c = _val(e, "currency").strip().upper()
+                if c and c != "USD" and stated_currency_supported(c, texts, ""):
+                    stated = c
+                    break
+            code, evidence = (stated, "reply currency field with symbol/code next to a price") if stated \
+                else detect_currency(texts, "")
+        if code and code != "USD":
+            _suppress_non_usd(summary_entries, grid_rows, code, evidence, audit)
+            return audit
 
     hourly = _fix_grid_rows(grid_rows, audit)
     for e in summary_entries:
         _fix_summary_entry(e, hourly, audit)
     return audit
+
+
+def submit_currency(pdf_bytes):
+    """Batch path, at submit time (PDF bytes in hand): the currency from the PDF text, as a small
+    dict to carry in pdf_map, or None when the text cannot be read (image-only) so ingest falls
+    back to the reply-only rule. Needs TULLE_READER_FIXES_CURRENCY."""
+    if not currency_enabled():
+        return None
+    text = pdf_text(pdf_bytes)
+    if not text.strip():
+        return None
+    code, evidence = detect_currency([], text)
+    return {"code": code or "", "evidence": evidence}

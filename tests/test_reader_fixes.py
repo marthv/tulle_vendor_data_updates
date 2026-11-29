@@ -20,14 +20,19 @@ CASES = json.load(open(os.path.join(os.path.dirname(__file__), "fixtures",
                                     "reader_fixes_cases.json"), encoding="utf-8"))
 
 
+FLAGS = ("TULLE_READER_FIXES_HOURLY", "TULLE_READER_FIXES_TOKENS", "TULLE_READER_FIXES_CURRENCY")
+
+
 @pytest.fixture
 def on(monkeypatch):
-    monkeypatch.setenv("TULLE_READER_FIXES", "1")
+    for f in FLAGS:
+        monkeypatch.setenv(f, "1")
 
 
 @pytest.fixture
 def off(monkeypatch):
-    monkeypatch.delenv("TULLE_READER_FIXES", raising=False)
+    for f in FLAGS + ("TULLE_READER_FIXES_INCLUDED_FEE", "TULLE_READER_FIXES"):
+        monkeypatch.delenv(f, raising=False)
 
 
 def entries(case):
@@ -305,10 +310,11 @@ def test_timeout_only_above_sdk_nonstream_limit(on):
 # ── wiring in extract_core ───────────────────────────────────────────────────
 
 def _core(monkeypatch, flag):
-    if flag:
-        monkeypatch.setenv("TULLE_READER_FIXES", "1")
-    else:
-        monkeypatch.delenv("TULLE_READER_FIXES", raising=False)
+    for f in FLAGS:
+        if flag:
+            monkeypatch.setenv(f, "1")
+        else:
+            monkeypatch.delenv(f, raising=False)
     import extract_core
     return importlib.reload(extract_core)
 
@@ -322,7 +328,9 @@ def test_prompts_identical_when_off_and_changed_when_on(monkeypatch):
     core_on = _core(monkeypatch, True)
     try:
         assert '"Per hour"' in core_on.PRICING_PROMPT_DIRECT and '"Per hour"' in core_on.MERGED_PROMPT
-        assert '"currency":{"value":"USD"' in core_on.SUMMARY_PROMPT
+        assert '"currency":{"value":""' in core_on.SUMMARY_PROMPT
+        assert "non-US address" not in core_on.SUMMARY_PROMPT
+        assert "Mexico or the Caribbean is USD" in core_on.SUMMARY_PROMPT
         assert core_on.MERGED_PROMPT != off_prompts[3]
     finally:
         core_off = _core(monkeypatch, False)
@@ -380,3 +388,154 @@ def test_call_passes_timeout_only_when_flag_on_and_large(monkeypatch):
         assert "timeout" not in c.kwargs
     finally:
         _core(monkeypatch, False)
+
+
+# ── round 3 (QA2): currency evidence, batch path, split switches, overtime wording ──
+
+def _ent(**kw):
+    base = {"venue_space": "Ballroom", "venue_fee_high_sat": "8000", "per_person_fb_high_sat": "856",
+            "additional_fees_description": "", "currency": ""}
+    base.update(kw)
+    return [{k: {"value": v, "confidence": "high"} for k, v in base.items()}]
+
+
+def test_replys_own_currency_field_is_not_usd_evidence(on):
+    # P5539: reader says USD on every entry, PDF prints euros
+    ents = [e[0] for e in (_ent(currency="USD") for _ in range(15))]
+    audit = RF.apply(ents, [], "Menu 1 120\u20ac + VAT. Villa Medicea di Lilliano")
+    assert [a for a in audit if a[0] == "non_usd"], audit
+    assert ents[0]["venue_fee_high_sat"]["value"] == ""
+
+
+def test_up_to_three_spaces_between_number_and_symbol(on):
+    ents = _ent()
+    txt = "160  \u20ac per person. 2.300  \u20ac venue. deposit of 5.500   \u20ac"
+    assert [a for a in RF.apply(ents, [], txt) if a[0] == "non_usd"]
+    ents2 = _ent()
+    assert not RF.apply(ents2, [], "160     \u20ac per person")   # 5 spaces: not attached
+
+
+def test_non_usd_markers_must_outnumber_bare_dollar_prices(on):
+    few_euro = "Venue \u20ac500 and \u20ac600. Packages $1,000 $2,000 $3,000 $4,000 $5,000 $6,000"
+    assert RF.detect_currency([], few_euro) == (None, "")
+    many_euro = "Menu \u20ac120 \u20ac130 \u20ac140 \u20ac150 and a $50 fee"
+    assert RF.detect_currency([], many_euro)[0] == "EUR"
+    assert RF.detect_currency([], "AUD$25,190 AUD$4,000 only")[0] == "AUD"
+
+
+def test_prompt_template_has_no_prefilled_usd_and_no_address_rule(on):
+    assert RF._CURRENCY_FIELD_NEW.startswith('"currency":{"value":""')
+    assert "non-US address" not in RF._CURRENCY_RULE
+    assert "Mexico or the Caribbean is USD" in RF._CURRENCY_RULE
+
+
+def test_batch_reply_says_mxn_but_pdf_prices_are_dollars_is_not_blanked(on):
+    # P2216 canary: "$" prices at a Mexican resort, reader wrongly says MXN
+    ents = _ent(currency="MXN", additional_fees_description="Chapel $8,000. Soiree $856 per person")
+    before = copy.deepcopy(ents)
+    # (a) unknown PDF (reused upload / recovery): reply has no symbol or code next to a price
+    assert RF.apply(ents, [], "") == [] and ents == before
+    # (b) PDF read at submit time: no foreign marker -> code ""
+    assert RF.apply(ents, [], "", pdf_currency={"code": "", "evidence": ""}) == [] and ents == before
+
+
+def test_batch_known_pdf_currency_decides(on):
+    ents = _ent()
+    audit = RF.apply(ents, [], "", pdf_currency={"code": "EUR", "evidence": "x"})
+    assert audit and audit[0][0] == "non_usd" and ents[0]["venue_fee_high_sat"]["value"] == ""
+    assert ents[0]["currency"]["value"] == "EUR"
+
+
+def test_batch_unknown_pdf_stated_currency_needs_symbol_next_to_price(on):
+    ents = _ent(currency="EUR", additional_fees_description="Hire EUR 5,500 and EUR 6,000")
+    assert [a for a in RF.apply(ents, [], "") if a[0] == "non_usd"]
+    ents = _ent(currency="EUR", additional_fees_description="Hire 5,500 euros all in")
+    assert RF.apply(ents, [], "") == []
+
+
+def test_submit_currency_reads_pdf_text_and_needs_switch(monkeypatch, on):
+    monkeypatch.setattr(RF, "pdf_text", lambda b: "Menu \u20ac125 \u20ac130 \u20ac140")
+    assert RF.submit_currency(b"x")["code"] == "EUR"
+    monkeypatch.setattr(RF, "pdf_text", lambda b: "Chapel $8,000 and $856 per person")
+    assert RF.submit_currency(b"x")["code"] == ""
+    monkeypatch.setattr(RF, "pdf_text", lambda b: "")          # image-only: unknown
+    assert RF.submit_currency(b"x") is None
+    monkeypatch.delenv("TULLE_READER_FIXES_CURRENCY")
+    monkeypatch.setattr(RF, "pdf_text", lambda b: "\u20ac125 \u20ac130 \u20ac140")
+    assert RF.submit_currency(b"x") is None
+
+
+def test_pdf_map_carries_pdf_currency():
+    src = open(os.path.join(os.path.dirname(os.path.dirname(os.path.abspath(__file__))),
+                            "extract_core.py"), encoding="utf-8").read()
+    assert 'pdf_map[pdf_id]["pdf_currency"] = pdf_currency' in src
+    assert 'pdf_currency=meta.get("pdf_currency")' in src
+
+
+def _apply_p7973_and_p5730(monkeypatch, **flags):
+    for f in FLAGS:
+        monkeypatch.delenv(f, raising=False)
+    for f, v in flags.items():
+        monkeypatch.setenv(f, v)
+    ents7, rows7 = entries("P7973"), grid("P7973")
+    RF.apply(ents7, rows7, CASES["P7973"]["pdf_text_excerpt"])
+    ents5, rows5 = entries("P5730"), grid("P5730")
+    RF.apply(ents5, rows5, CASES["P5730"]["pdf_text_excerpt"])
+    return ents7, rows7, ents5, rows5
+
+
+def test_hourly_switch_alone(monkeypatch):
+    e7, r7, e5, r5 = _apply_p7973_and_p5730(monkeypatch, TULLE_READER_FIXES_HOURLY="1")
+    assert any(r.get("Venue_Fee_Type") == "Per hour" for r in r7)
+    assert e5[0].get("currency", {}).get("value", "") != "EUR"
+
+
+def test_currency_switch_alone(monkeypatch):
+    e7, r7, e5, r5 = _apply_p7973_and_p5730(monkeypatch, TULLE_READER_FIXES_CURRENCY="1")
+    assert not any(r.get("Venue_Fee_Type") == "Per hour" for r in r7)
+    assert val(e5[0], "currency") == "EUR"
+
+
+def test_tokens_switch_alone_changes_no_rows_and_no_prompts(monkeypatch):
+    e7, r7, e5, r5 = _apply_p7973_and_p5730(monkeypatch, TULLE_READER_FIXES_TOKENS="1")
+    assert not any(r.get("Venue_Fee_Type") == "Per hour" for r in r7)
+    assert e5[0].get("currency", {}).get("value", "") != "EUR"
+    assert RF.scaled_max_tokens(14, 16000) >= 22900
+    sp, pp, pd = RF.apply_prompt_additions("S", "P", "D")
+    assert (sp, pp, pd) == ("S", "P", "D")
+
+
+def test_each_switch_off_leaves_its_own_behaviour_alone(monkeypatch):
+    for f in FLAGS:
+        monkeypatch.delenv(f, raising=False)
+    assert RF.scaled_max_tokens(14, 16000) == 16000 and RF.call_timeout_for(48000) is None
+    monkeypatch.setenv("TULLE_READER_FIXES_HOURLY", "1")
+    assert RF.scaled_max_tokens(14, 16000) == 16000          # hourly alone does not touch tokens
+    assert RF.apply(entries("P5730"), grid("P5730"), CASES["P5730"]["pdf_text_excerpt"]) is not None
+
+
+def test_old_single_flag_no_longer_turns_anything_on(monkeypatch, off):
+    monkeypatch.setenv("TULLE_READER_FIXES", "1")
+    assert not RF.enabled()
+    assert RF.scaled_max_tokens(14, 16000) == 16000
+
+
+OVERTIME_PHRASES = [
+    ("Site Fee increases by $1,500 per hour", 1500),                      # P212
+    ("Guests are charged $400.00 per hour over the contracted time", 400),  # P12176
+    ("Vendor arrival earlier than 8:00 am is $300/hour", 300),             # P618
+    ("$750 PER HOUR ($1,000 PER HOUR IF DECIDED DAY OF EVENT)", 1000),     # P8300
+    ("Personal items must be removed by 11:00 pm to avoid overtime charges of $300/hour", 300),
+    ("Additional $30/hour after 4 hours", 30),
+]
+
+
+@pytest.mark.parametrize("text,fee", OVERTIME_PHRASES)
+def test_overtime_phrases_are_not_hourly(text, fee):
+    assert RF._is_hourly_fee(fee, text) is False
+
+
+def test_real_hourly_still_hourly():
+    p = "available 12:00 PM to 4:00 PM at $500 per hour. After 4:00 PM, the rate is $1,200 per hour"
+    assert RF._is_hourly_fee(500, p) and RF._is_hourly_fee(1200, p)
+    assert RF._is_hourly_fee(450, "Rental: $450/hr, 4 hour minimum")

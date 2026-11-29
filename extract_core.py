@@ -1137,7 +1137,7 @@ def _extract_packages(client, pdf_b64, pdf_id, vendor_id, vendor_name, category,
         # used, not as reserved).
         max_tokens=(reader_fixes.scaled_max_tokens(
             reader_fixes.pdf_page_count(base64.b64decode(pdf_b64)), _PACKAGE_MAX_TOKENS)
-            if reader_fixes.enabled() else _PACKAGE_MAX_TOKENS)
+            if reader_fixes.tokens_enabled() else _PACKAGE_MAX_TOKENS)
     )
     entries, extra_note = _build_package_entries(
         parsed, pdf_id, vendor_id, vendor_name, category, service_type_hint)
@@ -1805,7 +1805,7 @@ def _post_summary(entries, classification, timestamp):
             "last_extracted_at":                                       timestamp[:10],
         }
         _fix_fb_min_type(payload)
-        if reader_fixes.enabled() and v("currency") and v("currency").upper() != "USD":
+        if reader_fixes.currency_enabled() and v("currency") and v("currency").upper() != "USD":
             payload["Currency"] = v("currency").upper()   # t36 has a Currency column; non-USD only
         if _post_row(summary_endpoint, payload):
             ok += 1
@@ -2694,7 +2694,8 @@ def run_extraction_batch(
         # fails (e.g. one bad custom_id, 2026-10-02) leaves every upload in place; without
         # this a re-submit re-downloads and re-uploads the whole range for nothing.
         file_id = recent_uploads.get(f"{pdf_id}.pdf")
-        page_count = None   # TULLE_READER_FIXES: only known when we hold the bytes (not on a reused upload)
+        page_count = None   # TULLE_READER_FIXES_TOKENS: only known when we hold the bytes (not on a reused upload)
+        pdf_currency = None  # TULLE_READER_FIXES_CURRENCY: same; unknown -> ingest uses the reply-only rule
         if file_id:
             yield from emit("    Reusing PDF uploaded in the last 24h — no download")
         else:
@@ -2721,8 +2722,9 @@ def run_extraction_batch(
                 continue
 
             file_id, up_err = _upload_pdf_file(client, pdf_bytes, f"{pdf_id}.pdf")
-            if reader_fixes.enabled():
+            if reader_fixes.tokens_enabled():
                 page_count = reader_fixes.pdf_page_count(pdf_bytes)
+            pdf_currency = reader_fixes.submit_currency(pdf_bytes)   # None unless CURRENCY switch on + text readable
             if not file_id:
                 yield from emit(f"    Upload failed: {up_err} — skipping")
                 _update_pdf_status(xano_id, "failed", error=f"files-api upload failed: {up_err}")
@@ -2741,6 +2743,8 @@ def run_extraction_batch(
         pdf_map[pdf_id] = {"vendor_id": vendor_id, "venue_name": venue_name,
                            "xano_id": xano_id, "timestamp": timestamp,
                            "category": row_category}
+        if pdf_currency is not None:
+            pdf_map[pdf_id]["pdf_currency"] = pdf_currency
 
     if not all_requests:
         yield from emit("No valid PDFs to submit.")
@@ -3181,7 +3185,7 @@ def process_batch_results(batch_id: str, pdf_map: dict, wait_secs: int = 30):
             # blank-row guard so a suppressed price can never turn a real row into "blank".
             if isinstance(pricing_data, dict):
                 pricing_data = [pricing_data]
-            for _a in reader_fixes.apply(summary_data, pricing_data):
+            for _a in reader_fixes.apply(summary_data, pricing_data, pdf_currency=meta.get("pdf_currency")):
                 yield from emit(f"    reader-fix: {_a}")
         ok_s, fail_s = _post_summary(summary_data, classif_data, timestamp)
         ok_p = fail_p = 0
@@ -3813,7 +3817,7 @@ def run_extraction(
         yield from emit(f"  ✓  Downloaded ({len(pdf_bytes)//1024}KB)")
 
         pdf_b64 = base64.standard_b64encode(pdf_bytes).decode("utf-8")
-        _rf_pdf_text = reader_fixes.pdf_text(pdf_bytes) if reader_fixes.enabled() else ""  # TULLE_READER_FIXES
+        _rf_pdf_text = reader_fixes.pdf_text(pdf_bytes) if reader_fixes.currency_enabled() else ""  # TULLE_READER_FIXES_CURRENCY
         b64_mb = len(pdf_b64) / 1024 / 1024
         if b64_mb > 50:
             msg = "PDF too large (>50MB base64)"
