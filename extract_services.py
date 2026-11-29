@@ -22,6 +22,7 @@ Env: ANTHROPIC_API_KEY, GOOGLE_SERVICE_ACCOUNT_JSON (only for PDFs not already i
 import base64
 import json
 import os
+import reader_fixes
 import re
 import sys
 import time
@@ -251,7 +252,7 @@ def run_one(client, cat, model, pdf_bytes, row):
     if msg.stop_reason in ("refusal", "max_tokens"):
         return {**out, "status": "failed", "error": f"stop_reason={msg.stop_reason}"}
     try:
-        parsed = json.loads(_text(msg))
+        parsed = reader_fixes.parse_model_json(_text(msg))
     except Exception:
         return {**out, "status": "failed", "error": "json parse failed"}
     status = "wrong_category" if parsed.get("vendor_type") == "other" else "ok"
@@ -385,7 +386,7 @@ def fetch_batch(batch_id, pdf_map):
             out[pid] = {**oc, "status": "failed", "error": f"stop_reason={msg.stop_reason}"}
             continue
         try:
-            parsed = json.loads(_text(msg))
+            parsed = reader_fixes.parse_model_json(_text(msg))
         except Exception:
             out[pid] = {**oc, "status": "failed", "error": "json parse failed"}
             continue

@@ -23,9 +23,13 @@ The four errors (evidence: .claude/v3_dryrun_2026-11-28/grade.md and grade_v4.md
 
 Everything here is pure (no network, no model calls) so it is testable on stored rows.
 """
+import json
 import os
 import re
 
+import reader_r2
+
+EXTRAS_FLAG = "TULLE_READER_EXTRAS"
 HOURLY_FLAG = "TULLE_READER_FIXES_HOURLY"
 TOKENS_FLAG = "TULLE_READER_FIXES_TOKENS"
 CURRENCY_FLAG = "TULLE_READER_FIXES_CURRENCY"
@@ -53,6 +57,16 @@ def included_fee_enabled():
     return _flag(INCLUDED_FEE_FLAG)
 
 
+def extras_enabled():
+    """TULLE_READER_EXTRAS (default off): extra summary-pass fields stored as extra_facts."""
+    return _flag(EXTRAS_FLAG)
+
+
+def ceiling_enabled():
+    """The output ceiling is scaled when TOKENS is on, or when QUOTES is on (quotes add output)."""
+    return tokens_enabled() or reader_r2.quotes_enabled()
+
+
 def enabled():
     """True when ANY switch is on (used only to decide whether to call apply())."""
     return hourly_enabled() or tokens_enabled() or currency_enabled() or included_fee_enabled()
@@ -70,10 +84,12 @@ NONSTREAM_SDK_LIMIT = 21333
 LONG_CALL_TIMEOUT_S = 900.0
 
 
-def scaled_max_tokens(page_count, base=BASE_MAX_TOKENS):
+def scaled_max_tokens(page_count, base=BASE_MAX_TOKENS, pricing=False):
     """Flag off -> `base`, always. Flag on -> clamp(base, 2000*pages, 48000);
-    unknown or invalid page count -> 32,000. Never below `base`."""
-    if not tokens_enabled():
+    unknown or invalid page count -> 32,000. Never below `base`.
+    `pricing=True` (the venue pricing steps only) also scales when TULLE_READER_QUOTES is on,
+    because quotes add output; package (photography/entertainment) calls follow TOKENS only."""
+    if not (ceiling_enabled() if pricing else tokens_enabled()):
         return base
     try:
         n = int(page_count)
@@ -87,7 +103,7 @@ def scaled_max_tokens(page_count, base=BASE_MAX_TOKENS):
 def call_timeout_for(max_tokens):
     """Explicit timeout only when the flag is on and the ceiling would trip the SDK's
     non-streaming guard; None otherwise (the call is then made exactly as today)."""
-    if tokens_enabled() and (max_tokens or 0) > NONSTREAM_SDK_LIMIT:
+    if ceiling_enabled() and (max_tokens or 0) > NONSTREAM_SDK_LIMIT:
         return LONG_CALL_TIMEOUT_S
     return None
 
@@ -137,6 +153,30 @@ _HOURLY_NEW = ('- Venue_Fee_Type: "Flat", "Per Person" or "Per hour". Use "Per h
                'Venue_Fee, never as Flat or Per Person.')
 
 
+_EXTRAS_ANCHOR = '"confidentiality_risk":{"value":"no"'
+_EXTRAS_FIELD = (
+    '"extra_facts":{"outside_caterer_allowed":{"value":"unknown","condition":"","source_quote":""},'
+    '"lodging_on_site":{"value":"unknown","rooms":"","source_quote":""},'
+    '"end_time":"","hours_included":"",'
+    '"deposit":{"amount":"","percent":"","terms":""},'
+    '"price_lines":[{"name":"","price":"","unit":"","per_person":false}]},')
+_EXTRAS_RULE = (
+    "- extra_facts (extra details; same PDF, no extra work). Rules: NEVER invent. Leave a "
+    "field blank (or \"unknown\") when the PDF does not state it. For every yes/no, copy the "
+    "exact source text into source_quote; with no quote the answer is \"unknown\".\n"
+    "  * outside_caterer_allowed: \"yes\", \"no\" or \"unknown\"; condition = a short "
+    "condition if stated (e.g. \"with buyout fee\", \"approved list only\").\n"
+    "  * lodging_on_site: \"yes\", \"no\" or \"unknown\"; rooms = number of guest rooms if "
+    "stated.\n"
+    "  * end_time and hours_included: music/event end time and hours of rental included, as "
+    "written.\n"
+    "  * deposit: amount in dollars OR percent, plus the payment terms as written.\n"
+    "  * price_lines: up to 40 short lines for menu, bar, add-on and package items that show "
+    "a price: name, price (number, no symbol), unit (e.g. \"per person\", \"each\", "
+    "\"per hour\", \"flat\"), per_person (true/false). Skip anything without a price.\n\n"
+)
+
+
 def apply_prompt_additions(summary_prompt, pricing_prompt, pricing_prompt_direct):
     """Returns the three prompts with the minimal flag-on additions. Flag off returns them
     unchanged (same objects)."""
@@ -146,6 +186,13 @@ def apply_prompt_additions(summary_prompt, pricing_prompt, pricing_prompt_direct
         marker = "Return this JSON for VENUES"
         if marker in sp:
             sp = sp.replace(marker, _CURRENCY_RULE + marker, 1)
+    # TULLE_READER_EXTRAS_SEPARATE: the extras are asked in their own call, so the summary
+    # prompt stays byte-identical to origin/main even if TULLE_READER_EXTRAS is also set.
+    if extras_enabled() and not reader_r2.extras_separate_enabled() and _EXTRAS_ANCHOR in sp:
+        sp = sp.replace(_EXTRAS_ANCHOR, _EXTRAS_FIELD + _EXTRAS_ANCHOR, 1)
+        marker = "Return this JSON for VENUES"
+        if marker in sp:
+            sp = sp.replace(marker, _EXTRAS_RULE + marker, 1)
     if hourly_enabled():
         pp = pp.replace(_HOURLY_OLD, _HOURLY_NEW, 1)
         pd = pd.replace(_HOURLY_OLD, _HOURLY_NEW, 1)
@@ -524,3 +571,110 @@ def submit_currency(pdf_bytes):
         return None
     code, evidence = detect_currency([], text)
     return {"code": code or "", "evidence": evidence}
+
+
+# ── model-reply JSON parsing (always on; strict parse first, so valid JSON is unchanged) ──
+
+def parse_model_json(text):
+    """Parse a model reply that should be one JSON value. Strict json.loads first (after
+    stripping ``` fences). If that fails because the reply has prose before or after the
+    JSON, decode the first JSON object/array found inside it. Raises json.JSONDecodeError
+    when there is none, so existing retry/except paths behave exactly as before."""
+    clean = re.sub(r'```json|```', '', text or '').strip()
+    try:
+        return json.loads(clean)
+    except json.JSONDecodeError as first:
+        dec = json.JSONDecoder()
+        for m in re.finditer(r'[\{\[]', clean):
+            try:
+                val, _end = dec.raw_decode(clean, m.start())
+            except json.JSONDecodeError:
+                continue
+            if isinstance(val, (dict, list)) and val:
+                return val
+        raise first
+
+
+# ── extra_facts (flag TULLE_READER_EXTRAS) ───────────────────────────────────
+
+_YN = ("yes", "no", "unknown")
+MAX_PRICE_LINES = 40
+_MAX_STR = 300
+
+
+def _s(v, n=_MAX_STR):
+    if isinstance(v, dict):
+        v = v.get("value", "")
+    return ("" if v is None else str(v)).strip()[:n]
+
+
+def _n(v):
+    if isinstance(v, dict):
+        v = v.get("value", "")
+    if isinstance(v, bool) or v is None:
+        return None
+    if isinstance(v, (int, float)):
+        return v
+    t = re.sub(r"[,$\s]", "", str(v))
+    try:
+        return float(t) if "." in t else int(t)
+    except ValueError:
+        return None
+
+
+def _yn(obj, extra_key):
+    """{value, <extra_key>, source_quote}: a yes/no without a source quote becomes unknown."""
+    obj = obj if isinstance(obj, dict) else {}
+    v = _s(obj.get("value")).lower()
+    if v not in _YN:
+        v = "unknown"
+    quote = _s(obj.get("source_quote"), 500)
+    if v in ("yes", "no") and not quote:
+        v = "unknown"
+    out = {"value": v, "source_quote": quote if v != "unknown" else ""}
+    if extra_key == "rooms":
+        out["rooms"] = _n(obj.get("rooms"))
+    else:
+        out["condition"] = _s(obj.get("condition")) if v != "unknown" else ""
+    return out
+
+
+def validate_extra_facts(raw):
+    """Clean one model-supplied extra_facts object. Returns a dict in the stored shape, or
+    None when nothing usable was stated (so no empty object is stored). Never invents:
+    unstated fields stay blank/None, unquoted yes/no become unknown."""
+    if not isinstance(raw, dict):
+        return None
+    dep = raw.get("deposit") if isinstance(raw.get("deposit"), dict) else {}
+    pct = _n(dep.get("percent"))
+    if pct is not None and not (0 < pct <= 100):
+        pct = None
+    amt = _n(dep.get("amount"))
+    if amt is not None and amt <= 0:
+        amt = None
+    lines = []
+    pl = raw.get("price_lines")
+    for it in (pl if isinstance(pl, list) else [])[:MAX_PRICE_LINES]:
+        if not isinstance(it, dict):
+            continue
+        name, price = _s(it.get("name"), 120), _n(it.get("price"))
+        if not name or price is None or price <= 0:
+            continue
+        pp = it.get("per_person")
+        if isinstance(pp, str):
+            pp = pp.strip().lower() in ("true", "yes", "1")
+        lines.append({"name": name, "price": price, "unit": _s(it.get("unit"), 40),
+                      "per_person": bool(pp)})
+    out = {
+        "outside_caterer_allowed": _yn(raw.get("outside_caterer_allowed"), "condition"),
+        "lodging_on_site": _yn(raw.get("lodging_on_site"), "rooms"),
+        "end_time": _s(raw.get("end_time"), 60),
+        "hours_included": _s(raw.get("hours_included"), 60),
+        "deposit": {"amount": amt, "percent": pct, "terms": _s(dep.get("terms"), 400)},
+        "price_lines": lines,
+    }
+    has = (out["outside_caterer_allowed"]["value"] != "unknown"
+           or out["lodging_on_site"]["value"] != "unknown"
+           or out["end_time"] or out["hours_included"] or amt is not None or pct is not None
+           or out["deposit"]["terms"] or lines)
+    return out if has else None

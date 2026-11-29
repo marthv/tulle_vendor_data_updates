@@ -40,6 +40,7 @@ CLI (see main()):
 
 import io
 import json
+import reader_fixes
 import os
 import re
 import sys
@@ -684,7 +685,7 @@ def parse_result(result, pdf_map):
                              "error": f"stop_reason={stop}"}
     text = response_text(msg)
     try:
-        parsed = json.loads(re.sub(r'```json|```', '', text or '').strip())
+        parsed = reader_fixes.parse_model_json(text)
     except Exception:
         return pdf_id, job, {"status": "failed", "usage": usage, "rows": {},
                              "error": "json parse failed"}

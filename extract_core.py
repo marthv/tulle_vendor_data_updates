@@ -28,6 +28,8 @@ from googleapiclient.http import MediaIoBaseDownload
 import io
 
 import reader_fixes  # TULLE_READER_FIXES (default off): deterministic post-processing
+import reader_r3  # TULLE_READER_VERIFY / _ROOMS_PLUS (default off)
+import reader_r2  # TULLE_READER_EXTRAS_SEPARATE / _QUOTES / _IMAGE_WRAP (default off)
 
 # Job progress tracking helper
 def _post_extraction_progress(job_type: str = "extraction", current_pdf: str = "", ok: int = 0,
@@ -841,6 +843,8 @@ PROMPT_BY_CATEGORY = {
 # is byte-identical to before.
 SUMMARY_PROMPT, PRICING_PROMPT, PRICING_PROMPT_DIRECT = reader_fixes.apply_prompt_additions(
     SUMMARY_PROMPT, PRICING_PROMPT, PRICING_PROMPT_DIRECT)
+# TULLE_READER_ROOMS_PLUS (separate flag, default off): one room per entry, no "|" joining.
+SUMMARY_PROMPT = reader_r3.apply_rooms_plus(SUMMARY_PROMPT)
 
 _MERGE_INTRO = (
     "You will perform THREE extraction tasks on the SAME wedding-venue PDF, reading "
@@ -908,6 +912,13 @@ def download_pdf(url, drive_service):
         if len(data) < 1000:
             return None, f"File too small ({len(data)} bytes)"
         if data[:4] != b'%PDF':
+            if reader_r2.image_wrap_enabled() and reader_r2.image_kind(data):
+                # TULLE_READER_IMAGE_WRAP: JPG/PNG/HEIC (magic bytes) -> one-page PDF so the
+                # same pipeline applies. Unreadable -> the failure reason, never a guess.
+                wrapped, werr = reader_r2.wrap_images_to_pdf(data)
+                if wrapped is None:
+                    return None, "Image submission could not be read: " + werr
+                return wrapped, None
             return None, "Not a valid PDF"
         return data, None
     except Exception as e:
@@ -1011,9 +1022,13 @@ def _call_claude_messages(client, content_blocks, system_prompt, max_tokens=6000
                 "cache_read":   cache_read,
                 "cache_create": cache_create,
             }
+            if reader_fixes.ceiling_enabled() and getattr(msg, "stop_reason", None) == "max_tokens":
+                # Reply cut off at the ceiling: a retry at the same ceiling is cut off again
+                # (and billed again), so stop now and say why.
+                return None, f"output cut off at max_tokens={max_tokens}", usage_dict
             raw   = msg.content[0].text.strip()
             clean = re.sub(r'```json|```', '', raw).strip()
-            return json.loads(clean), cache_note, usage_dict
+            return reader_fixes.parse_model_json(clean), cache_note, usage_dict
         except json.JSONDecodeError as e:
             # Empty/garbled response — often transient; retry a couple times.
             last_err = f"JSON parse error: {e}"
@@ -1284,6 +1299,19 @@ def _extract_grid_structure(client, pdf_b64, venue_name):
     return parsed, note, usage
 
 
+def _pricing_step_max_tokens(pdf_b64):
+    """The pricing step has always used a fixed 8,000 output tokens (about 25,000 characters),
+    which is NOT covered by the old TOKENS switch: a long grid is cut mid-string. With TOKENS
+    or QUOTES on, scale it by page count like the merged call. Flags off: 8000, as before."""
+    if not reader_fixes.ceiling_enabled():
+        return 8000
+    try:
+        pages = reader_fixes.pdf_page_count(base64.b64decode(pdf_b64))
+    except Exception:
+        pages = None
+    return reader_fixes.scaled_max_tokens(pages, 8000, pricing=True)
+
+
 def _extract_pricing_grid(client, pdf_b64, pdf_id, venue_name, structure):
     structure_context = ""
     if structure:
@@ -1291,7 +1319,7 @@ def _extract_pricing_grid(client, pdf_b64, pdf_id, venue_name, structure):
     parsed, note, usage = call_claude(
         client, pdf_b64, PRICING_PROMPT,
         f'Extract all pricing. Venue="{venue_name}", PDF_ID="{pdf_id}".{structure_context}Return only the JSON array.',
-        max_tokens=8000
+        max_tokens=_pricing_step_max_tokens(pdf_b64)
     )
     if parsed and isinstance(parsed, dict):
         parsed = [parsed]
@@ -1740,7 +1768,135 @@ def _blank_row_reason(entries, category):
             "extracted content — only pipeline-stamped identifiers. Not written.")
 
 
+# ── ROUND 2 (2026-11-29): separate extras call, price-quote check ────────────
+
+def _extract_extras_separate(client, pdf_b64, venue_name, pdf_text):
+    """TULLE_READER_EXTRAS_SEPARATE: one small call AFTER the pricing steps, so the summary and
+    pricing passes cannot change. Returns (facts_or_None, note, usage, dropped).
+    Caching: the document block carries cache_control like every other pass, but Anthropic's
+    cache key starts with the system prompt, and this call has its own system prompt, so the
+    PDF is NOT expected to be a cache hit here (UNVERIFIED; the note shows hit/miss)."""
+    parsed, note, usage = call_claude(
+        client, pdf_b64, reader_r2.EXTRAS_SYSTEM,
+        reader_r2.EXTRAS_USER.format(name=venue_name), max_tokens=3500)
+    if not isinstance(parsed, dict):
+        return None, note, usage, []
+    facts, dropped = reader_r2.validate_extras_v2(parsed, pdf_text)
+    return facts, note, usage, dropped
+
+
+def _attach_extra_facts(summary_entries, facts):
+    """PDF-level facts go on every summary row (same as the in-prompt path would give)."""
+    if not facts:
+        return
+    for e in summary_entries:
+        if isinstance(e, dict):
+            e["extra_facts"] = facts
+            e["_extra_facts_final"] = True
+
+
+def _log_flagged_prices(pdf_id, venue_name, flagged):
+    """Flagged prices go to the run log (caller emits lines) and, when
+    TULLE_FLAGGED_PRICES_LOG is set, one JSON line each to that file for a person."""
+    path = os.environ.get("TULLE_FLAGGED_PRICES_LOG", "").strip()
+    if not path or not flagged:
+        return
+    try:
+        with open(path, "a", encoding="utf-8") as fh:
+            for it in flagged:
+                fh.write(json.dumps({"pdf_id": pdf_id, "venue": venue_name, **it}) + "\n")
+    except Exception:
+        pass
+
+
+def _run_verify_step(client, pdf_bytes, pdf_b64, pdf_id, venue_name, summary, pricing):
+    """TULLE_READER_VERIFY: the one separate step after pricing (see reader_r3). Returns
+    (log_lines, out, usage). Never raises for a model/parse problem: an unusable reply leaves a
+    loud UNVERIFIED flag and stores nothing as verified. CreditExhausted propagates."""
+    usage_box = {}
+
+    def _call(system, user_text, max_tokens):
+        parsed, note, usage = call_claude(client, pdf_b64, system, user_text, max_tokens=max_tokens)
+        usage_box.update(usage or {})
+        return parsed, note, usage
+
+    out = reader_r3.run_verify(_call, PRICING_PROMPT, venue_name, summary, pricing, pdf_bytes)
+    lines = []
+    for a in out["audit"]:
+        lines.append("verify: " + a)
+    n_ok = sum(1 for r in out["results"].values() if r.get("status") == "verified")
+    n_ocr = sum(1 for r in out["results"].values() if r.get("status") == "ocr")
+    n_self = sum(1 for r in out["results"].values() if r.get("mode") == "self-reported")
+    lines.append("verify: %d figure(s) asked, %d verified in the text layer, %d verified by local OCR, "
+                 "%d unverified (%d of them only self-reported by the model); every value KEPT as stored%s"
+                 % (len(out["figures"]), n_ok, n_ocr, len(out["flagged"]), n_self, out["note"]))
+    for f in out["flagged"]:
+        lines.append("  unverified, kept, for a person to check: %s / %s = %s (%s)"
+                     % (f.get("where", ""), f["field"], f["value"], f["reason"]))
+    _log_flagged_prices(pdf_id, venue_name, out["flagged"])
+    for d in out["dropped"]:
+        lines.append("  extras: %s -> unknown (%s)" % (d["field"], d["why"]))
+    return lines, out, usage_box
+
+
+_COLUMN_PROBE = {}
+
+
+def _endpoint_has_column(endpoint, column, env_override):
+    """One cached read of one row: True only if that row carries the key. env_override =1/0
+    forces it. Any error or empty table -> False (the column is simply not written)."""
+    ov = os.environ.get(env_override, "").strip().lower()
+    if ov in ("1", "true", "yes", "on"):
+        return True
+    if ov in ("0", "false", "no", "off"):
+        return False
+    key = (endpoint, column)
+    if key in _COLUMN_PROBE:
+        return _COLUMN_PROBE[key]
+    found = False
+    try:
+        r = requests.get(endpoint, params={"page": 1, "per_page": 1,
+                                           "secret": XANO_MACHINE_SECRET}, timeout=20)
+        r.raise_for_status()
+        d = r.json()
+        rows = d if isinstance(d, list) else (d.get("items") or d.get("data") or d.get("result") or [])
+        found = bool(rows) and isinstance(rows[0], dict) and column in rows[0]
+    except Exception:
+        found = False
+    _COLUMN_PROBE[key] = found
+    return found
+
+
 # ── XANO POST ─────────────────────────────────────────────────────────────────
+
+_EXTRA_FACTS_COL = {}
+
+
+def _t36_has_extra_facts_column(endpoint):
+    """Feature check for the optional JSON column extra_facts on table 36, so deploying
+    before the schema change is harmless. TULLE_T36_EXTRA_FACTS=1/0 overrides. Otherwise
+    ONE read of one row (cached per process): True only if that row has the key. Any
+    error or an empty table -> False (extra_facts is simply not written)."""
+    ov = os.environ.get("TULLE_T36_EXTRA_FACTS", "").strip().lower()
+    if ov in ("1", "true", "yes", "on"):
+        return True
+    if ov in ("0", "false", "no", "off"):
+        return False
+    if endpoint in _EXTRA_FACTS_COL:
+        return _EXTRA_FACTS_COL[endpoint]
+    found = False
+    try:
+        r = requests.get(endpoint, params={"page": 1, "per_page": 1,
+                                           "secret": XANO_MACHINE_SECRET}, timeout=20)
+        r.raise_for_status()
+        d = r.json()
+        rows = d if isinstance(d, list) else (d.get("items") or d.get("data") or d.get("result") or [])
+        found = bool(rows) and isinstance(rows[0], dict) and "extra_facts" in rows[0]
+    except Exception:
+        found = False
+    _EXTRA_FACTS_COL[endpoint] = found
+    return found
+
 
 def _post_summary(entries, classification, timestamp):
     summary_endpoint = os.environ["XANO_SUMMARY_ENDPOINT"]
@@ -1805,6 +1961,16 @@ def _post_summary(entries, classification, timestamp):
             "last_extracted_at":                                       timestamp[:10],
         }
         _fix_fb_min_type(payload)
+        if ((reader_fixes.extras_enabled() or reader_r2.extras_separate_enabled())
+                and _t36_has_extra_facts_column(summary_endpoint)):
+            if e.get("_extra_facts_final"):
+                _ef = e.get("extra_facts")      # already checked against the PDF text
+            elif reader_r2.extras_separate_enabled():
+                _ef = None                      # separate mode never stores an unchecked object
+            else:
+                _ef = reader_fixes.validate_extra_facts(e.get("extra_facts"))
+            if _ef:
+                payload["extra_facts"] = _ef
         if reader_fixes.currency_enabled() and v("currency") and v("currency").upper() != "USD":
             payload["Currency"] = v("currency").upper()   # t36 has a Currency column; non-USD only
         if _post_row(summary_endpoint, payload):
@@ -2114,6 +2280,9 @@ def _post_pricing_grid(rows, pdf_id, vendor_id, venue_name, timestamp):
             "Notes":                       r("Notes"),
             "last_extracted_at":           timestamp,
         }
+        if (reader_r3.verify_enabled() and row.get("Flagged_Prices")
+                and _endpoint_has_column(pricing_endpoint, "Flagged_Prices", "TULLE_T37_FLAGGED")):
+            payload["Flagged_Prices"] = reader_r2.flagged_to_text(row["Flagged_Prices"])
         if _post_row(pricing_endpoint, payload):
             ok += 1
         else:
@@ -2383,7 +2552,7 @@ def _parse_batch_text(text):
     if not text:
         return None
     try:
-        return json.loads(re.sub(r'```json|```', '', text.strip()).strip())
+        return reader_fixes.parse_model_json(text)
     except Exception:
         return None
 
@@ -2428,7 +2597,22 @@ def _recent_uploads(client, max_age_hours=24):
 _CUSTOM_ID_SAFE = re.compile(r'^[a-zA-Z0-9_-]{1,60}$')
 
 
-def _build_batch_requests(file_id, pdf_id, vendor_id, venue_name):
+def _build_extras_batch_request(file_id, pdf_id, venue_name):
+    """TULLE_READER_EXTRAS_SEPARATE: the extras as their OWN request (custom_id __x), so the
+    summary/pricing requests are untouched. Same Files-API document as the other requests."""
+    return {
+        "custom_id": f"{pdf_id}__x",
+        "params": {
+            "model": _MODEL_SONNET, "max_tokens": 3500, "system": reader_r2.EXTRAS_SYSTEM,
+            "messages": [{"role": "user", "content": [
+                {"type": "document", "source": {"type": "file", "file_id": file_id}},
+                {"type": "text", "text": reader_r2.EXTRAS_USER.format(name=venue_name)},
+            ]}],
+        },
+    }
+
+
+def _build_batch_requests(file_id, pdf_id, vendor_id, venue_name, page_count=None):
     """Return 3 batch request dicts for one PDF: Pass 1 (summary/Sonnet), Pass 3
     (pricing/Sonnet), Pass 4 (classification/Haiku).
 
@@ -2456,7 +2640,8 @@ def _build_batch_requests(file_id, pdf_id, vendor_id, venue_name):
         {
             "custom_id": f"{pdf_id}__p3",
             "params": {
-                "model": _MODEL_SONNET, "max_tokens": 8000, "system": PRICING_PROMPT_DIRECT,
+                "model": _MODEL_SONNET, "max_tokens": reader_fixes.scaled_max_tokens(page_count, 8000, pricing=True),
+                "system": PRICING_PROMPT_DIRECT,
                 "messages": [{"role": "user", "content": [
                     doc_block,
                     {"type": "text", "text": (
@@ -2516,7 +2701,7 @@ def _build_merged_batch_request(file_id, pdf_id, vendor_id, venue_name,
             # Headroom for all three sections (pricing alone can need ~8k) so the
             # combined JSON isn't truncated. Unused tokens aren't billed.
             "model": _MODEL_SONNET,
-            "max_tokens": reader_fixes.scaled_max_tokens(page_count, 16000),
+            "max_tokens": reader_fixes.scaled_max_tokens(page_count, 16000, pricing=True),
             "system": MERGED_PROMPT,
             "messages": [{"role": "user", "content": [
                 {"type": "document", "source": {"type": "file", "file_id": file_id}},
@@ -2722,7 +2907,7 @@ def run_extraction_batch(
                 continue
 
             file_id, up_err = _upload_pdf_file(client, pdf_bytes, f"{pdf_id}.pdf")
-            if reader_fixes.tokens_enabled():
+            if reader_fixes.ceiling_enabled():
                 page_count = reader_fixes.pdf_page_count(pdf_bytes)
             pdf_currency = reader_fixes.submit_currency(pdf_bytes)   # None unless CURRENCY switch on + text readable
             if not file_id:
@@ -2738,13 +2923,18 @@ def run_extraction_batch(
             reqs = _build_merged_batch_request(file_id, pdf_id, vendor_id, venue_name,
                                                category=row_category, page_count=page_count)
         else:
-            reqs = _build_batch_requests(file_id, pdf_id, vendor_id, venue_name)
+            reqs = _build_batch_requests(file_id, pdf_id, vendor_id, venue_name, page_count=page_count)
+        if (reader_r2.extras_separate_enabled() and not reader_r3.verify_enabled()
+                and row_category not in PROMPT_BY_CATEGORY):
+            reqs = list(reqs) + [_build_extras_batch_request(file_id, pdf_id, venue_name)]
         all_requests.extend(reqs)
         pdf_map[pdf_id] = {"vendor_id": vendor_id, "venue_name": venue_name,
                            "xano_id": xano_id, "timestamp": timestamp,
                            "category": row_category}
         if pdf_currency is not None:
             pdf_map[pdf_id]["pdf_currency"] = pdf_currency
+        if (reader_r2.extras_separate_enabled() or reader_r3.verify_enabled()) and pdf_link:
+            pdf_map[pdf_id]["pdf_link"] = pdf_link   # ingest re-reads the text layer to check extras quotes
 
     if not all_requests:
         yield from emit("No valid PDFs to submit.")
@@ -2954,6 +3144,38 @@ def list_recent_batches(limit: int = 20):
     return out
 
 
+_INGEST_DRIVE = {}
+
+
+def _ingest_pdf_bytes(meta):
+    """PDF bytes re-downloaded at ingest (None if it cannot be read)."""
+    link = (meta or {}).get("pdf_link")
+    if not link:
+        return None
+    try:
+        if "svc" not in _INGEST_DRIVE:
+            _INGEST_DRIVE["svc"] = get_drive_service()
+        data, _err = download_pdf(link, _INGEST_DRIVE["svc"])
+        return data or None
+    except Exception:
+        return None
+
+
+def _ingest_pdf_text(meta):
+    """Text layer of the PDF for the extras quote check at ingest ('' if it cannot be read:
+    then no extras yes/no can be verified and they all become unknown, never a guess)."""
+    link = (meta or {}).get("pdf_link")
+    if not link:
+        return ""
+    try:
+        if "svc" not in _INGEST_DRIVE:
+            _INGEST_DRIVE["svc"] = get_drive_service()
+        data, _err = download_pdf(link, _INGEST_DRIVE["svc"])
+        return reader_fixes.pdf_text(data) if data else ""
+    except Exception:
+        return ""
+
+
 def process_batch_results(batch_id: str, pdf_map: dict, wait_secs: int = 30):
     """Poll a submitted batch and post results to Xano when complete.
     Yields log strings; final item is the same contract as run_extraction:
@@ -3001,7 +3223,7 @@ def process_batch_results(batch_id: str, pdf_map: dict, wait_secs: int = 30):
 
     # Collect results grouped by pdf_id
     yield from emit("Batch complete — posting results to Xano...")
-    p1: dict = {}; p3: dict = {}; p4: dict = {}; pk: dict = {}; errors: dict = {}
+    p1: dict = {}; p3: dict = {}; p4: dict = {}; pk: dict = {}; px: dict = {}; errors: dict = {}
     # Per-PDF token usage, summed across whichever passes that PDF ran (m / k / p1+p3+p4).
     # Batch mode previously hardcoded extraction_cost_usd=0 on every write, so the whole
     # batch path reported $0 spend and the full-run cost could not be forecast.
@@ -3044,6 +3266,7 @@ def process_batch_results(batch_id: str, pdf_map: dict, wait_secs: int = 30):
             if pass_tag == "p1":   p1[pdf_id_key] = parsed
             elif pass_tag == "p3": p3[pdf_id_key] = parsed
             elif pass_tag == "p4": p4[pdf_id_key] = parsed
+            elif pass_tag == "x":  px[pdf_id_key] = parsed       # separate extras (own request)
             elif pass_tag == "m":
                 # Merged single-call response → split into the same p1/p3/p4 shapes
                 # so all downstream posting is identical to the 3-pass path.
@@ -3180,6 +3403,20 @@ def process_batch_results(batch_id: str, pdf_map: dict, wait_secs: int = 30):
                                 "status": "FAILED", "reason": reason, "cost_usd": row_cost})
             continue
 
+        if reader_r2.quotes_enabled() and pricing_data:
+            if isinstance(pricing_data, dict):
+                pricing_data = [pricing_data]
+            _flagged = reader_r2.check_price_quotes(pricing_data)
+            _log_flagged_prices(pdf_id, venue_name, _flagged)
+            for _f in _flagged:
+                yield from emit(f"    price flagged for a person, not stored: {_f['space']} / {_f['field']} = {_f['value']} ({_f['reason']})")
+        if (reader_r2.extras_separate_enabled() and not reader_r3.verify_enabled()
+                and px.get(pdf_id) is not None):
+            _facts, _edrop = reader_r2.validate_extras_v2(px.get(pdf_id), _ingest_pdf_text(meta))
+            _attach_extra_facts(summary_data, _facts)
+            for _d in _edrop:
+                yield from emit(f"    extras: {_d['field']} -> unknown ({_d['why']})")
+
         if reader_fixes.enabled():
             # TULLE_READER_FIXES: currency / hourly / duplicate-fee fixes, in place, after the
             # blank-row guard so a suppressed price can never turn a real row into "blank".
@@ -3187,6 +3424,24 @@ def process_batch_results(batch_id: str, pdf_map: dict, wait_secs: int = 30):
                 pricing_data = [pricing_data]
             for _a in reader_fixes.apply(summary_data, pricing_data, pdf_currency=meta.get("pdf_currency")):
                 yield from emit(f"    reader-fix: {_a}")
+        if reader_r3.verify_enabled():
+            if isinstance(pricing_data, dict):
+                pricing_data = [pricing_data]
+            _vb = _ingest_pdf_bytes(meta)
+            if not _vb:
+                yield from emit("    verify: PDF could not be re-read at ingest - figures UNVERIFIED, extras not stored")
+            else:
+                try:
+                    _vl, _vo, _vu = _run_verify_step(
+                        client, _vb, base64.standard_b64encode(_vb).decode(), pdf_id, venue_name,
+                        summary_data, pricing_data or [])
+                    for _l in _vl:
+                        yield from emit("    " + _l)
+                    _attach_extra_facts(summary_data, _vo["facts"])
+                except CreditExhausted:
+                    yield from emit("    verify skipped: credit balance too low - figures UNVERIFIED")
+                except Exception as _ve:
+                    yield from emit(f"    verify failed ({_ve}) - figures UNVERIFIED")
         ok_s, fail_s = _post_summary(summary_data, classif_data, timestamp)
         ok_p = fail_p = 0
         if pricing_data:
@@ -3988,9 +4243,13 @@ def run_extraction(
             yield from emit(f"  ⚠  Pricing grid with structure failed{note} — trying direct extraction...")
             # Fallback: attempt extraction without structure map using format-agnostic prompt
             try:
+                _fb_max = _pricing_step_max_tokens(pdf_b64)
+                _fb_kw = {}
+                if reader_fixes.call_timeout_for(_fb_max):
+                    _fb_kw["timeout"] = reader_fixes.call_timeout_for(_fb_max)
                 msg = client.messages.create(
                     model=_MODEL_SONNET,
-                    max_tokens=8000,
+                    max_tokens=_fb_max,
                     system=PRICING_PROMPT_DIRECT,
                     messages=[{"role": "user", "content": [
                         {
@@ -3999,7 +4258,8 @@ def run_extraction(
                             "cache_control": {"type": "ephemeral"}
                         },
                         {"type": "text", "text": f'Extract all pricing data from this venue PDF. Venue="{venue_name}", PDF_ID="{pdf_id}". Return only the JSON array.'}
-                    ]}]
+                    ]}],
+                    **_fb_kw
                 )
                 fb_usage = msg.usage
                 fb_usage_dict = {
@@ -4011,7 +4271,7 @@ def run_extraction(
                 _track(fb_usage_dict)
                 raw   = msg.content[0].text.strip()
                 clean = re.sub(r'```json|```', '', raw).strip()
-                pricing = json.loads(clean)
+                pricing = reader_fixes.parse_model_json(clean)
                 if isinstance(pricing, dict):
                     pricing = [pricing]
                 if pricing:
@@ -4024,6 +4284,17 @@ def run_extraction(
                 pricing = []
         else:
             yield from emit(f"  ✓  {len(pricing)} pricing rows{note}")
+
+        if reader_r2.quotes_enabled() and pricing:
+            # TULLE_READER_QUOTES: a price whose number is not in its own source quote is not stored.
+            if isinstance(pricing, dict):
+                pricing = [pricing]
+            _flagged = reader_r2.check_price_quotes(pricing)
+            _log_flagged_prices(pdf_id, venue_name, _flagged)
+            for _f in _flagged:
+                yield from emit(f"  🚩 price flagged for a person, not stored: {_f['space']} / {_f['field']} = {_f['value']} ({_f['reason']})")
+            if _flagged:
+                yield from emit(f"  🚩 {len(_flagged)} price(s) flagged of {len(pricing)} row(s)")
 
         # ── Pass 4: Classification ────────────────────────────────────────────
         yield from emit(f"  🤖 [4/4] Classifying offering + attributes + category...")
@@ -4040,6 +4311,24 @@ def run_extraction(
             yield from emit(f"  ✓  desc {len(desc_val)} chars · {n_prefs} preferred vendor(s)")
         else:
             yield from emit(f"  ⚠  Classification failed{note}")
+
+        # ── Extras (own small call, after the pricing steps) ──────────────────
+        if reader_r2.extras_separate_enabled() and not reader_r3.verify_enabled():
+            yield from emit(f"  🤖 [extras] separate call (outside caterer, lodging, indoor/outdoor, deposit, price lines)...")
+            try:
+                _facts, _enote, _eu, _edrop = _extract_extras_separate(
+                    client, pdf_b64, venue_name, reader_fixes.pdf_text(pdf_bytes))
+                _track(_eu)
+                _attach_extra_facts(summary, _facts)
+                for _d in _edrop:
+                    yield from emit(f"  extras: {_d['field']} -> unknown ({_d['why']})")
+                yield from emit(f"  ✓  extras {'kept' if _facts else 'none stated'}{_enote}")
+            except CreditExhausted:
+                # Not fatal for this PDF (its pricing is done): skip extras; the next paid
+                # call halts the run through the normal credit path.
+                yield from emit("  ⚠  extras skipped: credit balance too low — pricing unaffected")
+            except Exception as _ee:
+                yield from emit(f"  ⚠  extras call failed ({_ee}) — pricing unaffected")
 
         # ── Post to Xano ──────────────────────────────────────────────────────
         blank = _blank_row_reason(summary, CAT_VENUE)
@@ -4060,6 +4349,22 @@ def run_extraction(
                 pricing = [pricing]
             for _a in reader_fixes.apply(summary, pricing, _rf_pdf_text):
                 yield from emit(f"  reader-fix: {_a}")
+        if reader_r3.verify_enabled():
+            # TULLE_READER_VERIFY: one step after pricing (cached PDF): every stored figure gets a
+            # quote checked against the PDF; failures are flagged and withheld; extras come from here.
+            if isinstance(pricing, dict):
+                pricing = [pricing]
+            yield from emit(f"  🤖 [verify] source of every stored figure + extras (one call)...")
+            try:
+                _vl, _vo, _vu = _run_verify_step(client, pdf_bytes, pdf_b64, pdf_id, venue_name, summary, pricing or [])
+                _track(_vu)
+                for _l in _vl:
+                    yield from emit("  " + _l)
+                _attach_extra_facts(summary, _vo["facts"])
+            except CreditExhausted:
+                yield from emit("  ⚠  verify skipped: credit balance too low - figures UNVERIFIED")
+            except Exception as _ve:
+                yield from emit(f"  ⚠  verify failed ({_ve}) - figures UNVERIFIED")
         yield from emit(f"  📤 Posting summary ({len(summary)} row(s))...")
         s_ok, s_fail = _post_summary(summary, classification, timestamp)
         yield from emit(f"  {'✓' if s_fail == 0 else '⚠'}  {s_ok} posted, {s_fail} failed")
