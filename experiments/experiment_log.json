@@ -7354,6 +7354,17 @@
       ],
       "source": "weweb",
       "ref": "cacheVersion 1408; main-B-ms2tJR.js"
+    },
+    {
+      "date": "2026-11-29",
+      "what": "Partial-match name search live ~16:30 UTC: SEARCH_NAME_PREFIX=1 on Railway search-api (tulle-search ba8f396; a search word matches the START of any word in a venue name, e.g. Garden finds Gardens), after the 16:29 UTC sync wrote the new index field; ep119 cache_v 20 -> 21 at 16:31 UTC so 24h-cached exact-word answers are not reused. Planner keyword searches use ep119 too and now return more venues. Undo: SEARCH_NAME_PREFIX=0 then cache_v 22 (ep119 backup .claude/xano_backups/ep119_pre_cache_split_2026-11-29.xs). Owner-requested fix, not an experiment.",
+      "affects": [
+        "EXP-2026-11-onboarding-try-it",
+        "EXP-2026-11-search-box-fit",
+        "EXP-2026-11-mobile-filter-chips"
+      ],
+      "source": "Railway search-api env + Xano ep119",
+      "ref": "tulle-search ba8f396; .claude/ops_2026-11-25/search_flip_2026-11-29.md"
     }
   ]
 }
