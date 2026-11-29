@@ -5691,7 +5691,7 @@
       "id": "EXP-2026-11-onboarding-try-it",
       "category": "Onboarding",
       "name": "Onboarding: the Planner runs it, instead of two pop-ups and a tour",
-      "status": "planned",
+      "status": "live",
       "framework_version": 2,
       "owner": "Vivek",
       "launched_by": null,
@@ -5700,9 +5700,9 @@
         "onboarding"
       ],
       "bucket": "onboarding",
-      "in_rotation": false,
+      "in_rotation": true,
       "tldr": "New sign-ups answer Tulle in a chat pop-up, ask it one real question about a venue, instead of two question pop-ups and a tooltip tour. Question: do more open PDFs within a day and come back to the Planner, without fewer finishing?",
-      "what_changed": "BUILT, not live. Everyone who signs up (100%, owner 2026-11-23: sequential before/after, no 50/50) gets a pop-up over the app where the Planner asks stage, source (Other needs details), age, states (all 50 + DC + International + Not Sure), guests (25-500 by 25) and budget ($5K slider + typed, optional), shows three venues, takes one real question (uncounted, once per account, REC_ONBOARDING), then closes. No PDF step (owner 2026-11-24): opening a pricing PDF from a venue card is optional. 'Specific venue' search with a path when Tulle doesn't have it. Replaces both pop-ups and the Discovery tour. ww-planner-chat prop onboardingMode (off | on | preview). Referral step on at launch (owner 2026-11-24); ep270 already credits +3 at the friend's sign-up. Launch: at the production WeWeb publish that carries it, with REC_ONBOARDING=1 on rec-engine.",
+      "what_changed": "LIVE since the 2026-11-28 22:24 UTC publish. Everyone who signs up (100%, owner 2026-11-23: sequential before/after, no 50/50) gets a pop-up over the app where the Planner asks stage, source (Other needs details), age, states (all 50 + DC + International + Not Sure), guests (25-500 by 25) and budget ($5K slider + typed, optional), shows three venues, takes one real question (uncounted, once per account, REC_ONBOARDING), then closes. No PDF step (owner 2026-11-24): opening a pricing PDF from a venue card is optional. 'Specific venue' search with a path when Tulle doesn't have it. Replaces both pop-ups and the Discovery tour. ww-planner-chat prop onboardingMode (off | on | preview). Referral step on at launch (owner 2026-11-24); ep270 already credits +3 at the friend's sign-up. Launched at that production publish.",
       "surfaces": [
         "weweb:sign-up",
         "weweb:discovery",
@@ -5741,8 +5741,8 @@
           "2026-10-25",
           "2026-11-21"
         ],
-        "post_start": "2026-12-04T15:00Z",
-        "note": "100% of new sign-ups from the publish that carries it (owner 2026-11-23). SEQUENTIAL: looked at every Monday; before/after is evidence, not proof. PROVISIONAL post_start, reset to the real publish time."
+        "post_start": "2026-11-28T22:24:46Z",
+        "note": "100% of new sign-ups from the publish that carries it (owner 2026-11-23). SEQUENTIAL: looked at every Monday; before/after is evidence, not proof. post_start = the real publish time 2026-11-28 22:24:46 UTC. No split: 100% of new sign-ups, before = 10-25..11-21."
       },
       "decision_rule": {
         "ship_p": 0.9,
@@ -5750,13 +5750,13 @@
         "owner_bar_2026_11_25": "Owner-approved 2026-11-25 (the only bar): turn OFF if under 92% finish after 300 sign-ups (baseline 96.8%; finish = guests saved, Xano table 1, same definition before and after). KEEP if 1-PDF and 3-PDF opens within 1 day are not clearly below 63.9% / 27.7%, and paid within 7 days >= 1.5% (baseline 2.05%). [T0's interpretation, pending owner confirmation - not the owner's words: 'clearly below' = the upper end of the 95% interval of the after rate is below the baseline.]",
         "clearly_below_note": "T0's interpretation, pending owner confirmation: 'clearly below' means the upper end of the 95% interval of the after rate is below the baseline (63.9% for 1 PDF, 27.7% for 3 PDFs). Looked at every Monday; before/after is evidence, not proof."
       },
-      "start_date": null,
-      "planned_days": 28,
+      "start_date": "2026-11-28",
+      "planned_days": 14,
       "max_days": 42,
-      "review_date": "2027-01-08",
+      "review_date": "2026-12-12",
       "reporting": "manual",
       "rollback": "WeWeb: set onboardingMode to 'off' on the floating Planner and put the two open-popup actions back (old pop-up bbdfe17d is kept), publish. Server: REC_ONBOARDING=0. About 10 minutes plus the publish.",
-      "dates_note": "Start after EXP-2026-11-pi-card-restore (7 days) and the 12-03 read of pdf-limit-soft-redirect, in a publish of its own, or the before/after can't be told apart from them. Thanksgiving 11-26 and the late-December engagement season both move sign-ups: compare rates, not counts, and report phone and desktop apart.",
+      "dates_note": "Live 2026-11-28; review 2026-12-12 (14 days; the 300-sign-up finish check should be reachable in about 3-4 days at ~97 sign-ups/day, paid within 7 days needs the 7-day wait). Verified live 2026-11-29 15:48 UTC from tulletogether.app: main-B-ms2tJR.js and the page HTML Last-Modified Sat 2026-11-28 22:24:46 UTC (that is the publish time used here), page data cacheVersion 1408. Shipped in the SAME publish as Price Report v2, Compare, photo-first, the Assistant rename and the PDF-limit popup (owner accepted), so it cannot be read apart from them: see changes[] 2026-11-28. Thanksgiving 11-26 and the late-December season move sign-ups: compare rates, not counts, phone and desktop apart.",
       "results": [
         {
           "date": "2026-11-22",
@@ -5773,13 +5773,16 @@
         {
           "date": "2026-11-27",
           "note": "QA fix (independent QA 2026-11-27): one bar only, the owner's 2026-11-25 bar. Removed the old sequential keep rule (3+ PDFs above 27.7% and the second-price-sheet rule) and the co-primary pieces written for the removed forced-PDF step; hypothesis and primary rewritten. 'Clearly below' defined as the 95% interval upper end under the baseline - T0's interpretation, pending owner confirmation."
+        },
+        {
+          "date": "2026-11-29",
+          "note": "Marked live. Verified live 2026-11-29 15:48 UTC from tulletogether.app: main-B-ms2tJR.js and the page HTML Last-Modified Sat 2026-11-28 22:24:46 UTC (that is the publish time used here), page data cacheVersion 1408. Evidence: Discovery/Planner page data (dae212b5) floating Planner has an onboardingMode formula (PRODUCT_PAGES list, 'on' on product pages, else 'off'); lazy chunk wwElement-Dlc9jdwd.js contains the onboarding-finished event. UNVERIFIED: that the two old pop-ups (bbdfe17d) are gone from Sign Up v2 and Google Sign-In Return, that REC_ONBOARDING=1 on rec-engine, and the flow working end to end for a new sign-up."
         }
       ],
       "decision": "",
       "decided_on": null,
       "outcome": null,
       "spec_gaps": [
-        "post_start not set until the publish is verified live",
         "who answers 'not on Tulle' requests: nobody yet, so the flow makes no promise"
       ],
       "links": [
@@ -5793,7 +5796,7 @@
     {
       "id": "EXP-2026-11-search-box-fit",
       "category": "Search & Discovery",
-      "status": "planned",
+      "status": "live",
       "framework_version": 2,
       "owner": "Vivek",
       "launched_by": null,
@@ -5810,9 +5813,14 @@
         "ship_p": 0.9,
         "stop_p": 0.1
       },
-      "start_date": null,
+      "start_date": "2026-11-28",
       "reporting": "manual",
-      "results": [],
+      "results": [
+        {
+          "date": "2026-11-29",
+          "note": "Marked live. Verified live 2026-11-29 15:48 UTC from tulletogether.app: main-B-ms2tJR.js and the page HTML Last-Modified Sat 2026-11-28 22:24:46 UTC (that is the publish time used here), page data cacheVersion 1408. Evidence: Discovery page data (0d69d71b): the three search inputs (d00e176b, bebbdc79, 40eab76a) now have autocomplete false (were true in the 2026-11-22 backup), desktop input flex '1 1 0' (was '1 1 auto'), search container no longer sets flexWrap. UNVERIFIED: no wrapping and no browser suggestions in a real browser."
+        }
+      ],
       "decision": "",
       "decided_on": null,
       "outcome": null,
@@ -5827,7 +5835,7 @@
       ],
       "bucket": "search",
       "tldr": "Bug fix, not a feature: the desktop search box and dropdown stay on one line and the browser stops suggesting old text over our results. Question: does search keep being used as much?",
-      "what_changed": "Discovery search container no longer wraps; desktop input takes the free width; browser autocomplete off on the three search inputs (WeWeb editor 2026-11-22, live at the next publish).",
+      "what_changed": "Discovery search container no longer wraps; desktop input takes the free width; browser autocomplete off on the three search inputs (WeWeb editor 2026-11-22; LIVE since the 2026-11-28 22:24 UTC publish).",
       "surfaces": [
         "weweb:discovery"
       ],
@@ -5855,14 +5863,21 @@
           "2026-11-09",
           "2026-11-22"
         ],
-        "post_start": "2026-11-25T15:00Z",
-        "note": "PROVISIONAL post_start = the real publish time, reset at launch."
+        "post_start": "2026-11-28T22:24:46Z",
+        "note": "Before/after, no split. post_start = the real publish time 2026-11-28 22:24:46 UTC. Cleanup (12.3), not a rotation test."
       },
       "planned_days": 14,
       "max_days": 21,
-      "review_date": "2026-12-09",
+      "review_date": "2026-12-12",
       "rollback": "WeWeb: restore the 5 values in weweb_discovery_search_box_pre_nowrap_autocomplete_2026-11-22.json, publish.",
-      "dates_note": "Thanksgiving 11-26 falls inside the window: read the ratio, not the count. No other change in this publish touches search."
+      "dates_note": "Live 2026-11-28; review 2026-12-12. Thanksgiving 11-26 is in the before window: read the ratio, not the count. Verified live 2026-11-29 15:48 UTC from tulletogether.app: main-B-ms2tJR.js and the page HTML Last-Modified Sat 2026-11-28 22:24:46 UTC (that is the publish time used here), page data cacheVersion 1408.",
+      "exposure": {
+        "source": "mixpanel:search_vendors",
+        "surfaces": [
+          "discovery"
+        ],
+        "note": "People who ran search_vendors on Discovery (Mixpanel, internal not excluded), about 44 a day."
+      }
     },
     {
       "id": "EXP-2026-11-signup-ad-attribution",
@@ -6089,7 +6104,7 @@
     {
       "id": "EXP-2026-12-referral-link",
       "category": "Growth & ads",
-      "status": "planned",
+      "status": "live",
       "framework_version": 2,
       "owner": "Vivek",
       "launched_by": null,
@@ -6106,9 +6121,14 @@
         "ship_p": 0.9,
         "stop_p": 0.1
       },
-      "start_date": null,
+      "start_date": "2026-11-28",
       "reporting": "manual",
-      "results": [],
+      "results": [
+        {
+          "date": "2026-11-29",
+          "note": "Marked live as a rollout. Verified live 2026-11-29 15:48 UTC from tulletogether.app: main-B-ms2tJR.js and the page HTML Last-Modified Sat 2026-11-28 22:24:46 UTC (that is the publish time used here), page data cacheVersion 1408. Evidence: live chunk wwElement-Dlc9jdwd.js has the referral step ('Share with a friend and get 3 PDF views', referral_link_copied); planner page data sets onboardingReferral:true on one instance. UNVERIFIED: the link working and a friend being credited."
+        }
+      ],
       "decision": "",
       "decided_on": null,
       "outcome": null,
@@ -6123,7 +6143,7 @@
       ],
       "bucket": "retention",
       "tldr": "New couples get a link at the end of onboarding; 3 more free price sheets for each friend who joins and opens one, up to 3 friends. Question: do enough people share to bring in new couples, without costing purchases?",
-      "what_changed": "NOT BUILT on the server yet. Onboarding step exists behind onboardingReferral (off). Rewards granted when the friend opens a first price sheet (owner 2026-11-23).",
+      "what_changed": "LIVE since the 2026-11-28 22:24 UTC publish: the end-of-onboarding step shows the couple's sign-up link (sign-up/?referralcode=<their id>) with 'Share with a friend and get 3 PDF views' and a copy button (prop onboardingReferral=true on the floating Planner). Credit is the existing Xano ep270 (+3 views at the friend's sign-up, as read 2026-11-22). The owner-decided 'reward when the friend opens a first sheet' server build was NOT done (UNVERIFIED current server state).",
       "surfaces": [
         "weweb:onboarding",
         "xano:referrals"
@@ -6147,19 +6167,14 @@
       },
       "guardrail": "Paid within 7 days not under 1.5% (2.05% now); extra free views must not replace purchases",
       "assignment": {
-        "type": "pre_post",
-        "pre": [
-          "2026-12-04",
-          "2026-12-09"
-        ],
-        "post_start": "2026-12-10T15:00Z",
-        "note": "PROVISIONAL. 100% (no split). Reset at launch."
+        "type": "rollout",
+        "note": "No split and no before/after: 100% of couples who finish onboarding see the link from 2026-11-28 22:24:46 UTC. Baseline is 0 credited referrals since 2026-09-28, so any credited friend is new. Guardrail only (paid within 7 days >= 1.5%)."
       },
       "planned_days": 28,
       "max_days": 42,
-      "review_date": "2027-01-15",
+      "review_date": "2026-12-26",
       "rollback": "onboardingReferral=false, publish; already earned views stay.",
-      "dates_note": "Starts after the onboarding's first clean week so finish rate is known without it. Server build not started."
+      "dates_note": "Live 2026-11-28; review 2026-12-26 (28 days, to allow the 14-day friend window). Not in rotation (the 3 slots are full). Verified live 2026-11-29 15:48 UTC from tulletogether.app: main-B-ms2tJR.js and the page HTML Last-Modified Sat 2026-11-28 22:24:46 UTC (that is the publish time used here), page data cacheVersion 1408. Known gaps from the 2026-11-22 read (REFERRAL.md): ep270 has no account-age or throwaway-signup guard, so early credited referrals need checking for abuse before they count."
     },
     {
       "id": "EXP-2026-11-signup-source-profile",
@@ -6238,19 +6253,19 @@
       "id": "EXP-2026-11-price-report-v2",
       "category": "Price Report & PI card",
       "name": "Price Report v2 (Des's fee-by-fee design): free couples see the whole report with every number blurred",
-      "status": "planned",
+      "status": "live",
       "framework_version": 2,
       "owner": "Vivek",
       "launched_by": null,
-      "in_rotation": false,
+      "in_rotation": true,
       "tier": "money",
       "themes": [
         "paywall",
         "pricing-intelligence"
       ],
       "bucket": "payment_funnel",
-      "tldr": "Half of accounts get Des's new Price Report, where free couples see the layout with every number blurred, like locked filters; half keep today's. Question: do more free couples tap upgrade?",
-      "what_changed": "Venue page only. Arm v2: new fee-by-fee Price Report for free couples and members (percentile and green-to-red bar, this venue beside the local typical, all-in total). Free couples: same layout, all numbers blurred placeholders, one button above the fees. Never a locked row for a fee the venue hasn't listed ('Not in their pricing', 'N of 4 fees listed'); 'See this venue's pricing' where part of the total is an estimate, else 'See the Exact Number'. Control: today's report (compact locked view). Other Vendors page unchanged.",
+      "tldr": "Everyone now sees Des's new Price Report on the venue page: free couples see the whole report with every number blurred (like locked filters), members see the numbers. Question (before vs after, not a split): do unlock clicks per vendor-page visitor hold up (not down 20%+)?",
+      "what_changed": "Venue page only. Arm v2: new fee-by-fee Price Report for free couples and members (percentile and green-to-red bar, this venue beside the local typical, all-in total). Free couples: same layout, all numbers blurred placeholders, one button above the fees. Never a locked row for a fee the venue hasn't listed ('Not in their pricing', 'N of 4 fees listed'); 'See this venue's pricing' where part of the total is an estimate, else 'See the Exact Number'. LIVE for 100% of accounts since the 2026-11-28 publish (testMode 'v2'); before = today's compact locked report (read as the 14 days before). Other Vendors page unchanged.",
       "surfaces": [
         "weweb:vendor-page",
         "ww-price-report"
@@ -6263,7 +6278,7 @@
       "hypothesis": "If free couples see the full fee-by-fee report with the numbers blurred and the button above it, then the share tapping upgrade within 7 days rises from 17.1% to 21.7%+, because they can see exactly what they would get.",
       "tests": "Does a visible but blurred report get more free couples to tap upgrade than today's compact locked card?",
       "goal": "Owner + Des + Kate 2026-11-24: preview it without giving the data away, like the locked filters. Keep v2 only if clearly better; stop early only for clear harm; otherwise 'no difference' and the owner chooses on design. | 2026-11-27 owner change: everyone on v2, sequential. Bar for the sequential read: keep v2 unless Price Report unlock clicks per vendor-page visitor fall by 20%+ (relative) in the 14 days after the publish vs the 14 days before; turn v2 off (testMode='off') the same day if a free couple can read a venue price digit in the blurred view. Confounded as noted in assignment.note - a drop is a reason to look, not proof.",
-      "primary_metric": "Couples tapping the card's upgrade button within 7 days of first seeing the card / free couples who saw it, once per couple, by arm (new card-seen event fires when the header shows, both arms)",
+      "primary_metric": "Owner bar 2026-11-27 (sequential): Price Report unlock clicks (clicked_membership_for_pricing_venue_price_report) per vendor-page visitor, 14 days after the 2026-11-28 publish vs the 14 days before. Keep v2 unless that falls by 20%+ (relative); turn v2 off (testMode='off') the same day if a free couple can read a venue price digit in the blurred view.",
       "metric": {
         "key": "manual",
         "params": {},
@@ -6289,26 +6304,32 @@
       "assignment": {
         "type": "pre_post",
         "pre": [
-          "2026-11-20",
-          "2026-12-03"
+          "2026-11-14",
+          "2026-11-27"
         ],
-        "post_start": "2026-12-04T15:00Z",
-        "note": "Owner 2026-11-27: everyone on version 2 (ww-price-report testMode='v2' on Venue page element 9568da51, set in the WeWeb editor 2026-11-27 ~20:15 UTC; goes live with the next production publish), read before vs after instead of the planned 50/50. PROVISIONAL dates: pre = 14 days before the production publish, post_start = the publish time; reset to the real publish when it ships. DATA DIRTINESS (owner accepted): the same publish ships onboarding, Compare (100%), photo-first (100%), the Assistant rename and the PDF-limit popup, and the Price Report sits on the path to payment, so (1) this read cannot be credited to v2 alone and (2) it also blurs the open payment-rate question from the week of 11-20 (Thanksgiving vs the 11-19 /pricing changes; payment_rate_1127). Tracking gap: v2's new events (card-seen, late-id, row-nudged) have no WeWeb workflow yet, so the read uses existing events: clicked_membership_for_pricing_venue_price_report per vendor-page visitor (and price_report_locked_shown only if v2 still emits locked-shown - UNVERIFIED).",
+        "post_start": "2026-11-28T22:24:46Z",
+        "note": "Owner 2026-11-27: everyone on version 2 (ww-price-report testMode='v2' on Venue page element 9568da51, set in the WeWeb editor 2026-11-27 ~20:15 UTC; goes live with the next production publish), read before vs after instead of the planned 50/50. Dates now real: pre = the 14 days before the publish (11-14..11-27, includes Thanksgiving), post_start = the publish time 2026-11-28 22:24:46 UTC. Shipped code (ww-price-report-v2 src/v2/arm.js armFor): testMode 'v2' returns 'v2' for every account, so there is no split. This is a before/after read. DATA DIRTINESS (owner accepted): the same publish ships onboarding, Compare (100%), photo-first (100%), the Assistant rename and the PDF-limit popup, and the Price Report sits on the path to payment, so (1) this read cannot be credited to v2 alone and (2) it also blurs the open payment-rate question from the week of 11-20 (Thanksgiving vs the 11-19 /pricing changes; payment_rate_1127). Tracking gap: v2's new events (card-seen, late-id, row-nudged) have no WeWeb workflow yet, so the read uses existing events: clicked_membership_for_pricing_venue_price_report per vendor-page visitor (and price_report_locked_shown only if v2 still emits locked-shown - UNVERIFIED).",
         "arm_rule": {
           "rule": "hash_pct",
           "salt": "price-report-v2",
           "live_pct": 100,
-          "via": "testMode v2 (all accounts)"
+          "via": "testMode v2 (all accounts)",
+          "code": "armFor('v2', id) = 'v2' for all accounts (testMode v2); the hash_pct salt only applies if testMode is set to 'split', which it is not"
         }
       },
-      "start_date": null,
-      "planned_days": 28,
+      "start_date": "2026-11-28",
+      "planned_days": 14,
       "max_days": 42,
-      "review_date": "2026-12-28",
+      "review_date": "2026-12-12",
       "reporting": "manual",
       "rollback": "testMode 'off' on 9568da51 (venue page Price Report) and publish: everyone gets today's report.",
-      "dates_note": "review_date provisional, reset at launch + 28 days. Overlaps Thanksgiving, a possible Cyber Monday sale, and the PDF-limit redirect read (12-03); the split handles all three. Owner answers 2026-11-25: test plan yes, honesty rules yes, members get the new design too.",
-      "results": [],
+      "dates_note": "Live 2026-11-28; review 2026-12-12 (14 days). Verified live 2026-11-29 15:48 UTC from tulletogether.app: main-B-ms2tJR.js and the page HTML Last-Modified Sat 2026-11-28 22:24:46 UTC (that is the publish time used here), page data cacheVersion 1408. Overlaps Thanksgiving in the before window, the same-publish changes listed in changes[], and the PDF-limit redirect read (12-03). Before/after is evidence, not proof.",
+      "results": [
+        {
+          "date": "2026-11-29",
+          "note": "Marked live. Verified live 2026-11-29 15:48 UTC from tulletogether.app: main-B-ms2tJR.js and the page HTML Last-Modified Sat 2026-11-28 22:24:46 UTC (that is the publish time used here), page data cacheVersion 1408. Evidence: the lazy chunk wwElement-PQ7VQ14r.js contains the v2 code (salt 'price-report-v2', 'See the Exact Number'); the vendor page data (e49b4e74...) has element 9568da51 testMode = 'v2'. NOT verified: rendering, the blur itself (no digit leaks), phone layout."
+        }
+      ],
       "decision": "",
       "decided_on": null,
       "outcome": null,
@@ -6569,7 +6590,7 @@
       "id": "EXP-2026-11-mobile-filter-chips",
       "category": "Search & Discovery",
       "name": "Mobile Discovery: filter chips under the search pill",
-      "status": "planned",
+      "status": "live",
       "framework_version": 2,
       "owner": "Vivek",
       "launched_by": null,
@@ -6640,16 +6661,16 @@
           "2026-11-09",
           "2026-11-26"
         ],
-        "post_start": "2026-11-28T15:00Z",
-        "note": "Sequential (before vs after), owner-approved. PROVISIONAL post_start = expected production publish; reset to the real publish time at launch. Confounds: Thanksgiving week excluded from the read; onboarding changes and the Discovery Ask bar ship in the same publish (log each in changes[] at publish), so a change cannot be credited to the chips alone."
+        "post_start": "2026-11-28T22:24:46Z",
+        "note": "Sequential (before vs after), owner-approved. post_start = the real publish time 2026-11-28 22:24:46 UTC. Confounds: Thanksgiving week excluded from the read; onboarding changes and the Discovery Ask bar ship in the same publish (log each in changes[] at publish), so a change cannot be credited to the chips alone."
       },
-      "start_date": null,
+      "start_date": "2026-11-28",
       "planned_days": 42,
       "max_days": 56,
       "review_date": "2027-01-09",
       "reporting": "manual",
       "rollback": "WeWeb: hide the mobile chip row (restore the pre-chip Discovery mobile header from backup) and publish; the two-tap path is unchanged underneath.",
-      "dates_note": "review_date is PROVISIONAL (validator requires a date): intended = production publish + 42 days, i.e. null until the publish; 2027-01-09 assumes a 2026-11-28 publish. Reset start_date, assignment.post_start and review_date to the real publish when it ships.",
+      "dates_note": "Live 2026-11-28; review 2027-01-09 = publish + 42 days (set at launch). Verified live 2026-11-29 15:48 UTC from tulletogether.app: main-B-ms2tJR.js and the page HTML Last-Modified Sat 2026-11-28 22:24:46 UTC (that is the publish time used here), page data cacheVersion 1408. Sequential before/after, no split; shares the publish with onboarding and the Discovery Ask bar (changes[] 2026-11-28).",
       "results": [
         {
           "date": "2026-11-28",
@@ -6658,6 +6679,10 @@
         {
           "date": "2026-11-28",
           "note": "Owner changed the design before launch: 5 chips (Location, Guests, Venue type, Saved, All filters); Guests + Venue type locked for free couples and open the upsell popup 48be8a6c; member bottom sheets. Pass bar unchanged. Added secondary: locked-chip paywall views per free phone visitor, 7-day pay rate of free couples hitting a locked chip (correlation only)."
+        },
+        {
+          "date": "2026-11-29",
+          "note": "Marked live. Verified live 2026-11-29 15:48 UTC from tulletogether.app: main-B-ms2tJR.js and the page HTML Last-Modified Sat 2026-11-28 22:24:46 UTC (that is the publish time used here), page data cacheVersion 1408. Evidence: Discovery page data (0d69d71b) has 'Mobile Filter Chip Row' (ae78e022, rendered on mobile only) with chips Location, Guests, Venue type, Saved, All filters, and the discovery_filter_chip_tapped tracking code. UNVERIFIED: phone rendering, tap behaviour, and that events reach Mixpanel."
         }
       ],
       "decision": "",
@@ -7314,6 +7339,21 @@
       "date": "2026-11-29",
       "what": "Extraction: reader fixes 68a92a6 live ~03:50 UTC with TULLE_READER_FIXES_CURRENCY=1 + TULLE_READER_FIXES_TOKENS=1 on extraction-batch, batch-worker-cron, batch-ingest, Tulle Admin Dash (new extractions only). Currency: non-USD price sheets are no longer stored as dollars (blind paid check 11/11 foreign caught, 0/18 USD flagged). Tokens: output cap scales with page count (17-page P141 needed 18,489 > old 16,000). Hourly fix stays OFF (4/38 wrong hourly labels). Affects prices on venues re-read in the upcoming backlog re-run.",
       "affects": []
+    },
+    {
+      "date": "2026-11-28",
+      "what": "WeWeb production publish ~22:24 UTC (live files Last-Modified 22:24:46 UTC, cacheVersion 1408). Verified in it: Planner-run onboarding (replaces two pop-ups and the tour) with referral step; Price Report v2 for everyone (testMode v2); Discovery search box no-wrap + autocomplete off; mobile Discovery filter chips (5 chips, Guests and Venue type locked for free couples). The registry notes say the same publish also carries Compare 100%, photo-first, the Assistant rename and the PDF-limit popup (not re-verified here). Confounds the Planner and vendor-page experiments' before/after reads and the payment-rate read.",
+      "affects": [
+        "EXP-2026-11-price-report-v2",
+        "EXP-2026-11-onboarding-try-it",
+        "EXP-2026-11-mobile-filter-chips",
+        "EXP-2026-11-planner-context-first",
+        "EXP-2026-11-pdf-limit-soft-redirect",
+        "EXP-2026-11-free-budget-fit",
+        "EXP-2026-11-planner-package-totals"
+      ],
+      "source": "weweb",
+      "ref": "cacheVersion 1408; main-B-ms2tJR.js"
     }
   ]
 }
