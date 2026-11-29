@@ -69,7 +69,7 @@ def test_list_skips_a_before_fail_item_and_carries_on(L):
     assert not L.store.meta("merge_queue_paused")
     assert not L.store.queue_ids()                                            # not re-queued at the front
     card = [c for c in L.store.all() if c["payload"]["survivor"] == "V20"][0]
-    assert card["status"] == "pending" and card["queue_note"].startswith(ml.BEFORE_FAIL)   # open, and says why
+    assert card["status"] == "pending" and ml.BEFORE_FAIL in card["queue_note"]   # open, and says why
     assert "0 paused" in L.texts()[-1]
 
 
@@ -82,3 +82,76 @@ def test_list_after_fail_still_pauses(L):
     assert L.ep.payloads == ["V10"]
     assert [i["status"] for i in L.run()["items"]] == ["paused", "todo", "todo"]
     assert L.store.meta("merge_queue_paused")
+
+
+# ---- part 2 (owner 2026-11-29): "couldn't check" still pauses; plain wording; capitalisation ties don't pause --------------------
+def cant_before(L, survivor=None):
+    L.chk.before = lambda bid, n, payload: {"ok": False, "cant": True, "text": "couldn't check (no preview from Xano)"}
+
+
+def test_qa_canary_cant_check_pauses_the_list_and_does_not_drain_it(L):
+    """QA 11-29: 3 items whose before-check COULD NOT RUN (Xano down) must pause at the first, not skip all three."""
+    l = lst(n=3)
+    L.all_rows(l)
+    cant_before(L)
+    ts = L.post_card(l)
+    L.approve(ts, "t-list")
+    assert L.ep.payloads == []                                                # nothing sent
+    assert [i["status"] for i in L.run()["items"]].count("skipped") == 0, L.run()["items"]
+    assert L.store.meta("merge_queue_paused")
+    assert L.store.queue_ids()                                                # back at the front of the queue
+    msg = str([m for m in L.slack.of("chat.postMessage") + L.slack.of("chat.postBlocks") if "Merge queue paused" in str(m)])
+    assert "Paused before" in msg and "Nothing was changed" in msg and "Press Resume" in msg and "the database did not answer" in msg
+    assert "V10" in msg or "listed" in msg or "this venue" in msg
+
+
+def test_before_fail_message_is_plain_and_keeps_the_technical_reason():
+    note = ml.before_fail_card_note("Alta Lodge", {"text": "before the merge: FAIL SNAPSHOT x1", "fails": ["SNAPSHOT Place_ID"]})
+    head = note.split("_Details:")[0]
+    assert head.startswith("Skipped Alta Lodge: nothing was changed.") and "needs a person" in head and "carries on" in head
+    assert "SNAPSHOT" not in head and "V1" not in head                       # technical words are behind Details
+    assert ml.BEFORE_FAIL in note and "SNAPSHOT" in note
+    assert ml.before_fail_reason_of(note).startswith(ml.BEFORE_FAIL + " (")
+
+
+def test_after_fail_pause_message_names_the_venue_and_the_buttons(L):
+    l = lst(n=2)
+    L.all_rows(l)
+    L.chk.after = lambda bid, n, payload: {"ok": False, "text": "after the merge: FAIL", "fails": ["LEFT_BEHIND x2"], "warns": [], "n_warns": 0}
+    ts = L.post_card(l)
+    L.approve(ts, "t-list")
+    msgs = str([m for m in L.slack.of("chat.postMessage") + L.slack.of("chat.postBlocks") if "Merge queue paused" in str(m)])
+    assert "Paused after merging" in msgs and "The merge went through" in msgs and "Undo merge" in msgs and "Resume" in msgs
+    assert "still points at the listing that was merged away" in msgs
+    assert "Details:" in msgs and "LEFT_BEHIND" in msgs                       # technical text kept, in the context line
+
+
+TIE = "t11 room 'Ballroom' space_label capitalisation tie (fn54 reads rows unsorted)"
+
+
+def tie_after(L, warns):
+    L.chk.after = lambda bid, n, payload: {"ok": True, "text": "after the merge: ok", "fails": [], "warns": list(warns), "n_warns": len(warns)}
+
+
+def test_capitalisation_tie_only_does_not_pause_and_is_noted_in_plain_words(L):
+    l = lst(n=3)
+    L.all_rows(l)
+    tie_after(L, [TIE])
+    ts = L.post_card(l)
+    L.approve(ts, "t-list")
+    assert not L.store.meta("merge_queue_paused")
+    assert [i["status"] for i in L.run()["items"]] == ["merged", "merged", "merged"]
+    notes = [c.get("check_note") for c in L.store.all() if c["status"] == "applied"]
+    assert notes and all("differ only in capital letters" in n for n in notes)
+
+
+@pytest.mark.parametrize("warns", [["t10 multi-year labels: first-year and last-year readings pick differently"],
+                                   [TIE, "some other warning"]])
+def test_any_other_warning_still_pauses(L, warns):
+    l = lst(n=3)
+    L.all_rows(l)
+    tie_after(L, warns)
+    ts = L.post_card(l)
+    L.approve(ts, "t-list")
+    assert L.store.meta("merge_queue_paused")
+    assert [i["status"] for i in L.run()["items"]][0] == "paused"

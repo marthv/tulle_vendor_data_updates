@@ -502,19 +502,22 @@ class Interactions:
         checked = live and queued is not None and self._verify_on()
         if checked:                            # the state before the merge, read before anything is sent (owner plan 2026-11-28)
             b = self._check("before", p)
-            if not b.get("ok") and self._in_active_list(p["id"]):
+            if not b.get("ok") and not b.get("cant") and self._in_active_list(p["id"]):
                 # owner 2026-11-29: one bad pair never freezes a list. A BEFORE-check failure (nothing was sent) skips this item as
                 # "needs a person"; its card stays open and says why, and the list carries on. (An AFTER-check failure, below,
-                # still pauses the queue: that merge was applied.)
+                # still pauses the queue: that merge was applied. A check that COULD NOT RUN (cant: Xano down, timeout, no preview)
+                # is not a failure of the pair: it still pauses, below.)
                 import merge_lists as ml
-                why = ml.before_fail_note(b.get("text", ""))
+                import plain_msgs as pm
+                why = ml.before_fail_card_note(pm.venue_name(p), b)
                 self._release(p)
                 q = self.store.set_queue_note(p["id"], why)
                 self._refresh(q)
                 return "skipped:before-failed"
             if not b.get("ok"):
-                self._pause(f"I could not read the state before this merge, so it was not sent. {b.get('text', '')}".strip(),
-                            p, chan, thread)
+                import plain_msgs as pm
+                self._pause(pm.paused_cant_check(pm.venue_name(p), b.get("text", "")), p, chan, thread,
+                            detail=f"Details: {str(b.get('text', ''))[:300]}")
                 q, _why, _pos = self.store.enqueue(p["id"], frm, user, dict(queued, block_id=block_id, expect=expect, was=was,
                                                                             channel=chan, thread=thread), front=True)
                 self._refresh_queue()
@@ -573,9 +576,9 @@ class Interactions:
                     return "approved:applied:unverified"
             elif to in ("partial", "unknown", "failed"):      # anything but applied-and-passed stops the queue (QA 11-28 #1)
                 self._release(p)
-                self._pause(f"This merge ended {'half-done' if to == 'partial' else 'in an unknown state' if to == 'unknown' else 'with an error'}"
-                            f" ({str(res.get('text') or '')[:300]}). Nothing queued behind it runs until an approver has looked at it.",
-                            p, chan, thread)
+                import plain_msgs as pm
+                self._pause(pm.paused_ended(pm.venue_name(p), to), p, chan, thread,
+                            detail=f"Details: merge result {to}: {str(res.get('text') or '')[:300]}")
             else:
                 self._release(p)
         return f"approved:{to}"
@@ -693,16 +696,17 @@ class Interactions:
                 entry = dict((p.get("checking") or {}).get("entry") or {})
                 q, why, _pos = self.store.enqueue(p["id"], {"pending", "dry_run", "partial"}, entry.get("user") or "", entry, front=True)
                 self._refresh(q)
-                self._pause("The bot restarted while this merge was being checked before it ran. Nothing was merged and its "
-                            "approval is kept (it is back at the front of the queue). Press Resume to let it run.",
-                            q or p, (q or p).get("channel"), None)
+                import plain_msgs as pm
+                self._pause(pm.paused_restart_before(pm.venue_name(q or p)), q or p, (q or p).get("channel"), None,
+                            detail="Details: the bot restarted during the pre-merge check (merge_queue_checking).")
             if stale and v_card not in seen:
                 c = self.store.get(v_card) or {"id": v_card}
                 note = ("Not checked: the bot restarted before the check after this merge finished, so nobody knows whether "
                         "it came out right. Look at it (Details; undo if wrong) before pressing Resume.")
                 self._refresh(self.store.set_check_note(v_card, note) or c)
-                self._pause("The bot restarted while this merge was being checked, so its result is NOT known (not checked). "
-                            "Look at the card (Details, undo if wrong) before resuming.", c, c.get("channel"), None)
+                import plain_msgs as pm
+                self._pause(pm.paused_restart_after(pm.venue_name(c)), c, c.get("channel"), None,
+                            detail="Details: the bot restarted during the after-merge check (merge_queue_verifying).")
 
     def _enqueue(self, p, user, chan, thread, block_id, expect, frm, wait) -> str:
         entry = {"block_id": block_id, "expect": expect, "channel": chan, "thread": thread}
@@ -760,24 +764,28 @@ class Interactions:
             log.warning("queue checker release: %s", type(e).__name__)
 
     def _verify_after(self, p, chan, thread) -> bool:
+        import plain_msgs as pm
         r = self._check("after", p)
-        warns = [w for w in (r.get("warns") or []) if str(w).strip() != FIXED_WARN]   # owner 11-28: this one fixed warning is not a pause
+        allw = [str(w) for w in (r.get("warns") or [])]
+        ties = [w for w in allw if w.strip().endswith(pm.TIE_WARN)]             # owner 11-29: a capital-letter tie is cosmetic, not a pause
+        warns = [w for w in (r.get("warns") or []) if str(w).strip() != FIXED_WARN and str(w) not in ties]   # owner 11-28: FIXED_WARN never pauses
         dropped = len(r.get("warns") or []) - len(warns)
         if r.get("ok") and not warns and (int(r.get("n_warns") or 0) - dropped) <= 0:
+            if ties:                                                             # say it in plain words on the card
+                self._refresh(self.store.set_check_note(p["id"], pm.TIE_NOTE) or p)
             return True
         bits = [str(r.get("text") or "the check did not pass")]
         bits += [str(x)[:200] for x in (r.get("fails") or [])[:3]] + [f"warning: {str(x)[:200]}" for x in warns[:3]]
-        self._pause("This merge was applied but did not pass its check: " + " | ".join(bits), p, chan, thread)
+        self._pause(pm.paused_after(pm.venue_name(p), r, warns), p, chan, thread, detail="Details: " + " | ".join(bits))
         return False
 
-    def _pause(self, reason: str, p, chan, thread) -> None:
+    def _pause(self, reason: str, p, chan, thread, detail: str = "") -> None:
         """No further queued merge runs until an approver presses Resume. A note goes in the card's thread."""
         chan = chan or p.get("channel")
-        self.store.set_meta("merge_queue_paused", {"reason": reason[:600], "card": p.get("id"), "at": self.clock().isoformat(
+        self.store.set_meta("merge_queue_paused", {"reason": reason[:600], "detail": detail[:600], "card": p.get("id"), "at": self.clock().isoformat(
             timespec="seconds")})
-        text = (f":rotating_light: *Merge queue paused.* {reason[:600]} No further merge will run until an approver presses "
-                "Resume. Look at the card first; undo it if it is wrong.")
-        blocks = [cards._section(text), {"type": "actions", "elements": [cards._btn(cards.ACTION_QUEUE_RESUME, "queue",
+        text = f":rotating_light: *Merge queue paused.* {reason[:600]}"
+        blocks = [cards._section(text)] + ([cards._context(detail[:600])] if detail else []) + [{"type": "actions", "elements": [cards._btn(cards.ACTION_QUEUE_RESUME, "queue",
                                                                                       "Resume the queue")]}]
         try:
             if chan:

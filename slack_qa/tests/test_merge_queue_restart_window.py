@@ -29,7 +29,7 @@ def test_canary_restart_during_after_check_of_the_only_merge_is_announced_withou
     assert it2.sweep() == []                                          # the sweeper alone: no queue, no click
     assert v.store.meta("merge_queue_paused"), "nobody was told the last merge was never checked"
     assert not v.store.meta("merge_queue_verifying")
-    assert any("NOT known" in str(m) for m in _thread_posts(v, c)), "no note in the card's thread"
+    assert any("don't know whether it came out right" in str(m) for m in _thread_posts(v, c)), "no note in the card's thread"
     txt = card_text(it2, v.store.get(c["id"]))
     assert "Not checked" in txt
     assert it2.pump() == [] and v.ep.calls == []

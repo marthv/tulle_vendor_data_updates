@@ -39,6 +39,23 @@ def before_fail_note(reason: str) -> str:
     """The text on a card (and the item's skip reason) when its check BEFORE the merge failed: nothing was sent."""
     r = " ".join(str(reason or "").split())[:240] or "no reason given"
     return f"{BEFORE_FAIL} ({r})"
+DETAILS_TAG = "Details: "
+
+
+def before_fail_card_note(name: str, b: dict) -> str:
+    """The card's note when its pre-merge check failed: plain words first (what happened, nothing changed, what happens next);
+    the technical reason after 'Details:' (it still contains BEFORE_FAIL, which _settle looks for)."""
+    import plain_msgs as pm
+    tech = before_fail_note(b.get("text", ""))
+    return pm.skipped_before(name, pm.before_fail_reason(b.get("text", ""), b.get("fails"))) + f" _{DETAILS_TAG}{tech}_"
+
+
+def before_fail_reason_of(note: str) -> str:
+    """The short technical reason (BEFORE_FAIL ...) back out of a card note, for the list's result line."""
+    i = note.find(BEFORE_FAIL)
+    return note[i:].rstrip("_ ")[:300] if i >= 0 else note[:300]
+
+
 MAX_TRIES = 3                       # live reads that fail this many times in a row pause the list
 
 
@@ -404,9 +421,9 @@ class ListRunner:
             self._save(run)
             return "next"
         note = str(p.get("queue_note") or "")
-        if st in ("pending", "dry_run", "partial") and note.startswith(BEFORE_FAIL):
+        if st in ("pending", "dry_run", "partial") and BEFORE_FAIL in note:
             # its BEFORE check failed (nothing was merged): skip it, leave the card open, carry on with the list (owner 2026-11-29)
-            item.update(status="skipped", reason=note[:300], why=note[:300])
+            item.update(status="skipped", reason=before_fail_reason_of(note), why=note[:300])
             self._save(run)
             return "next"
         if st == "pending" and not item.get("approved"):
@@ -421,9 +438,10 @@ class ListRunner:
         item.update(status="paused", reason="did not pass", why=why[:300])
         self._save(run)
         if not self.it.store.meta("merge_queue_paused"):
-            self.it._pause(f"Merge list {run['name']}, item {item['i']} ({item['survivor']}): {why}"[:600],
-                           card or {"id": item.get("card"), "channel": run["channel"], "ts": run["thread"]},
-                           run["channel"], run["thread"])
+            import plain_msgs as pm
+            c = card or {"id": item.get("card"), "channel": run["channel"], "ts": run["thread"]}
+            self.it._pause(pm.paused_list_item(run["name"], item["i"], pm.venue_name(c, item["survivor"]), "")[:600], c,
+                           run["channel"], run["thread"], detail=f"Details: {item['survivor']}: {why}"[:600])
 
     def _finish(self, run: dict) -> None:
         run["finished"] = True
