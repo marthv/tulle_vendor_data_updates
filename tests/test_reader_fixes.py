@@ -139,40 +139,132 @@ def test_hour_phrase_is_not_a_false_positive(on):
 
 # ── 3. fee counted twice ─────────────────────────────────────────────────────
 
-def test_p1440_ceremony_not_a_copy_of_rental(on):
+def test_p1440_printed_ceremony_fee_is_kept(on):
+    # QA round 1: P1440 p3 prints "Your Ceremony: FLORIDAN BALLROOM 5,000 / CRYSTAL 3,000";
+    # the ceremony-copy blanking deleted a REAL fee and was removed.
     ents, rows = entries("P1440"), grid("P1440")
-    assert any(r["Ceremony_Fee"] == r["Venue_Fee"] == "5000" for r in rows)
+    before_rows, before_ents = copy.deepcopy(rows), copy.deepcopy(ents)
     RF.apply(ents, rows)
-    assert not any(str(r["Ceremony_Fee"]).strip() for r in rows)
-    assert {r["Venue_Fee"] for r in rows} >= {"5000", "3000"}      # the rental itself stays
-    for e in ents:
-        assert val(e, "ceremony_fee") == ""
-    assert val(ents[0], "venue_fee_high_sat") == "5000"
-    assert val(ents[0], "fb_min_high_sat") == "30000"
+    assert rows == before_rows and ents == before_ents
 
 
-def test_real_ceremony_site_price_kept(on):
-    rows = grid("P7973")
-    RF.apply(entries("P7973"), rows)
-    site = [r for r in rows if r["Venue_Space_Name"] == "River Walk Ceremony Site"]
-    assert any(r["Ceremony_Fee"] == "750" for r in site)
+def test_genuine_equal_ceremony_and_rental_untouched(on):
+    rows = [{"Venue_Space_Name": "Main Lawn", "Venue_Fee": "3000", "Venue_Fee_Type": "Flat",
+             "Ceremony_Fee": "3000", "Notes": "", "Additional_Fees_Description": "", "FB_Min": ""}]
+    RF.apply([], rows)
+    assert rows[0]["Ceremony_Fee"] == "3000" and rows[0]["Venue_Fee"] == "3000"
 
 
-def test_minimum_that_includes_fee_is_not_added(on):
-    # SYNTHETIC: no stored case says this in words (P1440's PDF lists rental and minimum
-    # separately), so this proves the rule, not a real PDF.
-    rows = [{"Venue_Space_Name": "Hall", "Venue_Fee": "4000", "Venue_Fee_Type": "Flat",
-             "FB_Min": "20000", "Notes": "The food and beverage minimum includes the room rental fee.",
-             "Additional_Fees_Description": "", "Ceremony_Fee": ""}]
+_INC_ROW = {"Venue_Space_Name": "Hall", "Venue_Fee": "4000", "Venue_Fee_Type": "Flat",
+            "FB_Min": "20000", "Notes": "The food and beverage minimum includes the room rental fee.",
+            "Additional_Fees_Description": "", "Ceremony_Fee": ""}
+
+
+def test_included_fee_rule_is_off_by_default(on):
+    rows = [dict(_INC_ROW)]
+    RF.apply([], rows)
+    assert rows[0]["Venue_Fee"] == "4000"
+
+
+def test_included_fee_rule_with_own_switch(on, monkeypatch):
+    # SYNTHETIC wording; no real PDF case exists. Proves the rule only.
+    monkeypatch.setenv("TULLE_READER_FIXES_INCLUDED_FEE", "1")
+    rows = [dict(_INC_ROW)]
     audit = RF.apply([], rows)
     assert rows[0]["Venue_Fee"] == "" and "included in the minimum" in rows[0]["Notes"]
     assert audit[0][0] == "fee_included_in_minimum"
-    # and the opposite wording must NOT trigger
-    rows = [{"Venue_Space_Name": "Hall", "Venue_Fee": "4000", "Venue_Fee_Type": "Flat",
-             "FB_Min": "20000", "Notes": "Minimum spend is in addition to the room rental fee.",
-             "Additional_Fees_Description": "", "Ceremony_Fee": ""}]
+    rows = [dict(_INC_ROW, Notes="Minimum spend is in addition to the room rental fee.")]
     RF.apply([], rows)
     assert rows[0]["Venue_Fee"] == "4000"
+
+
+@pytest.mark.parametrize("note", [
+    "Food and beverage minimum does not include the room rental fee",
+    "The minimum doesn't include the venue fee.",
+    "Room rental fee is not included in the food and beverage minimum.",
+    "F&B minimum excludes the room fee",
+])
+def test_included_fee_never_fires_on_negation(on, monkeypatch, note):
+    monkeypatch.setenv("TULLE_READER_FIXES_INCLUDED_FEE", "1")
+    assert RF.minimum_includes_fee(note) is False
+    rows = [dict(_INC_ROW, Notes=note)]
+    summ = [{"venue_space": {"value": "Hall"}, "venue_fee_high_sat": {"value": "5000"},
+             "fb_min_high_sat": {"value": "20000"}, "additional_fees_description": {"value": note}}]
+    RF.apply(summ, rows)
+    assert rows[0]["Venue_Fee"] == "4000" and summ[0]["venue_fee_high_sat"]["value"] == "5000"
+
+
+# ── QA round 1 planted false hits: a US venue must never be blanked ──────────
+
+@pytest.mark.parametrize("text", [
+    "European-style plated dinner with Euro-style family service. Venue fee $8,000.",
+    "Prices quoted in CAD are not accepted; venue fee $8,000. Balance by cheque.",
+    "Preferred florist: bloom@petals.co.uk. Venue fee $8,000.",
+    "Preferred florist www.petals.co.uk, venue fee $8,000.",
+])
+def test_stray_words_do_not_make_a_us_venue_foreign(text):
+    assert RF.detect_currency([text], "")[0] is None
+    assert RF.detect_currency([], text)[0] is None   # not in the header either, no own-site marker
+
+
+def test_stray_word_does_not_blank_us_rows(on):
+    ents = [{"venue_space": {"value": "Hall"}, "venue_fee_high_sat": {"value": "8000"},
+             "additional_fees_description": {"value": "Euro-style service; CAD never accepted; bloom@petals.co.uk"}}]
+    rows = [{"Venue_Space_Name": "Hall", "Venue_Fee": "8000", "Venue_Fee_Type": "Flat",
+             "Notes": "Euro-style family service", "FB_Min": "", "Ceremony_Fee": "",
+             "Additional_Fees_Description": ""}]
+    audit = RF.apply(ents, rows, "European-style... Euro-style family service. Contact bloom@petals.co.uk")
+    assert audit == [] and ents[0]["venue_fee_high_sat"]["value"] == "8000" and rows[0]["Venue_Fee"] == "8000"
+
+
+def test_attached_markers_still_detected():
+    assert RF.detect_currency(["Venue 4.000 EUR"], "")[0] == "EUR"
+    assert RF.detect_currency(["Venue EUR 5,500"], "")[0] == "EUR"
+    assert RF.detect_currency(["Venue \u20ac24.500"], "")[0] == "EUR"
+    assert RF.detect_currency([], "Website: www.farm.com.au  prices $9,000")[0] == "AUD"
+
+
+def test_foreign_venue_quoting_usd_stays_usd(on):
+    ents = [{"venue_space": {"value": "Villa"}, "venue_fee_high_sat": {"value": "9000"},
+             "currency": {"value": "MXN"}}]
+    txt = "Hacienda Cancun, Quintana Roo, Mexico. Rental fee USD $9,000. All prices in USD."
+    assert RF.apply(ents, [], txt) == []          # stated MXN has no marker and USD is present
+    assert ents[0]["venue_fee_high_sat"]["value"] == "9000"
+    # batch path (no PDF text): reply mentions USD -> stated currency is not trusted
+    ents = [{"venue_space": {"value": "Villa"}, "venue_fee_high_sat": {"value": "9000"},
+             "currency": {"value": "MXN"}, "additional_fees_description": {"value": "paid in USD"}}]
+    assert RF.apply(ents, [], "") == []
+
+
+def test_stated_currency_with_marker_still_blanks(on):
+    ents = [{"venue_space": {"value": "Casa"}, "venue_fee_high_sat": {"value": "29500"},
+             "currency": {"value": "EUR"}}]
+    assert RF.apply(ents, [], "Venue hire EUR 29,500")[0][0] == "non_usd"
+
+
+# ── hourly edge cases ────────────────────────────────────────────────────────
+
+def test_extra_hour_rate_does_not_flip_equal_flat_fee(on):
+    rows = [{"Venue_Space_Name": "Ballroom", "Venue_Fee": "1000", "Venue_Fee_Type": "Flat",
+             "Notes": "Rental fee $1,000. Extra hour: $1,000 an hour.", "FB_Min": "",
+             "Ceremony_Fee": "", "Additional_Fees_Description": ""}]
+    RF.apply([], rows)
+    assert rows[0]["Venue_Fee_Type"] == "Flat" and rows[0]["Venue_Fee"] == "1000"
+
+
+def test_one_spaces_hourly_rate_does_not_blank_another_spaces_flat_fee(on):
+    ents = [{"venue_space": {"value": "Barn"}, "venue_fee_high_sat": {"value": "500"},
+             "additional_fees_description": {"value": ""}},
+            {"venue_space": {"value": "Lodge"}, "venue_fee_high_sat": {"value": "500"},
+             "additional_fees_description": {"value": ""}}]
+    rows = [{"Venue_Space_Name": "Barn", "Venue_Fee": "500", "Venue_Fee_Type": "Flat",
+             "Notes": "$500 per hour", "FB_Min": "", "Ceremony_Fee": "", "Additional_Fees_Description": ""},
+            {"Venue_Space_Name": "Lodge", "Venue_Fee": "500", "Venue_Fee_Type": "Flat",
+             "Notes": "Flat rental", "FB_Min": "", "Ceremony_Fee": "", "Additional_Fees_Description": ""}]
+    RF.apply(ents, rows)
+    assert ents[0]["venue_fee_high_sat"]["value"] == ""        # Barn is hourly
+    assert ents[1]["venue_fee_high_sat"]["value"] == "500"     # Lodge flat fee kept
+    assert rows[1]["Venue_Fee_Type"] == "Flat"
 
 
 # ── flag off = untouched ─────────────────────────────────────────────────────
