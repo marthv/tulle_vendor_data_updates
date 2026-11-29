@@ -7365,6 +7365,21 @@
       ],
       "source": "Railway search-api env + Xano ep119",
       "ref": "tulle-search ba8f396; .claude/ops_2026-11-25/search_flip_2026-11-29.md"
+    },
+    {
+      "date": "2026-11-29",
+      "what": "Round-5 reader live in Tulle Admin 'Specific PDF IDs' re-reads and any extraction run on the flagged services: photos and scans read with local OCR, every stored figure gets a verify label (verified / ocr / unverified) and is kept, a value is removed ONLY when its own quote proves it is the wrong kind of number (package or booked capacity, occupancy tax), outside-caterer / lodging / deposit extras stored in table 36 extra_facts, image wrap, currency and token-limit fixes. Pricing prompts unchanged. Re-read venues can change stored prices, capacity and tax. Undo: unset TULLE_READER_VERIFY (and the other TULLE_READER_* flags) on the extraction services; schema columns extra_facts (t36) and Flagged_Prices (t37) are additive.",
+      "affects": [
+        "EXP-2026-11-planner-context-first",
+        "EXP-2026-11-pdf-limit-soft-redirect",
+        "EXP-2026-11-free-budget-fit",
+        "EXP-2026-11-planner-package-totals",
+        "EXP-2026-11-onboarding-try-it",
+        "EXP-2026-12-referral-link",
+        "EXP-2026-11-price-report-v2"
+      ],
+      "source": "Railway extraction services env + tulle_vendor_data_updates main",
+      "ref": "merge of reader-r3-1129 (f04f6a3); .claude/reader_golive_2026-11-29/golive.md"
     }
   ]
 }
