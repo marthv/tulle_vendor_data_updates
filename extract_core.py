@@ -1824,12 +1824,14 @@ def _run_verify_step(client, pdf_bytes, pdf_b64, pdf_id, venue_name, summary, pr
     lines = []
     for a in out["audit"]:
         lines.append("verify: " + a)
-    n_ok = sum(1 for r in out["results"].values() if r.get("ok"))
-    n_ocr = sum(1 for r in out["results"].values() if r.get("ok") and r.get("mode") == "ocr")
-    lines.append("verify: %d figure(s) asked, %d verified (%d via image transcription), %d flagged%s"
-                 % (len(out["figures"]), n_ok, n_ocr, len(out["flagged"]), out["note"]))
+    n_ok = sum(1 for r in out["results"].values() if r.get("status") == "verified")
+    n_ocr = sum(1 for r in out["results"].values() if r.get("status") == "ocr")
+    n_self = sum(1 for r in out["results"].values() if r.get("mode") == "self-reported")
+    lines.append("verify: %d figure(s) asked, %d verified in the text layer, %d verified by local OCR, "
+                 "%d unverified (%d of them only self-reported by the model); every value KEPT as stored%s"
+                 % (len(out["figures"]), n_ok, n_ocr, len(out["flagged"]), n_self, out["note"]))
     for f in out["flagged"]:
-        lines.append("  flagged for a person, not stored as verified: %s / %s = %s (%s)"
+        lines.append("  unverified, kept, for a person to check: %s / %s = %s (%s)"
                      % (f.get("where", ""), f["field"], f["value"], f["reason"]))
     _log_flagged_prices(pdf_id, venue_name, out["flagged"])
     for d in out["dropped"]:

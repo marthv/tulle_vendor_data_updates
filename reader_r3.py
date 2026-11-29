@@ -7,8 +7,9 @@ reader_r3.py - round 3 of the reader (2026-11-29). Everything is behind flags th
                             extras (outside caterer, lodging, indoor/outdoor, deposit, price lines).
                             Code (no AI) then checks each quote against the PDF text layer, or, for
                             image-only pages, against the page transcription the model returns.
-                            A figure that fails is FLAGGED for a person and withheld; it is never
-                            stored as if verified.
+                            A figure that fails is NEVER deleted or changed (round 4): its value stays
+                            exactly as the pricing step stored it, with a status (verified / ocr /
+                            unverified) and the reason, and it goes on the flagged list for a person.
   TULLE_READER_ROOMS_PLUS   SEPARATE flag: the summary prompt stops joining room names with "|".
                             It changes a pricing/summary prompt, so it is kept apart from VERIFY and
                             tested on its own later.
@@ -76,7 +77,15 @@ def _printed_pcts(text):
     return out
 
 
-def fix_fee_double_count(pricing_rows, summary_entries, pdf_text):
+FEE_FIX_FLAG = "TULLE_VERIFY_FEE_FIX"     # =1: rewrite the double-counted fee. Default OFF (round 4:
+                                          # pricing output must equal today's; the suspicion is only flagged)
+
+
+def fee_fix_enabled():
+    return _flag(FEE_FIX_FLAG)
+
+
+def fix_fee_double_count(pricing_rows, summary_entries, pdf_text, apply=None):
     """R2 grade: P15211 stored Admin 26 + Service 16 where the PDF prints 10% + 16%; P4719 stored
     Admin 27 + Service 6 where it prints 6% and 21%. The model had added a second printed fee into
     the first. Rule (needs a text layer): a fee percent that is NOT printed anywhere as a percent,
@@ -84,6 +93,7 @@ def fix_fee_double_count(pricing_rows, summary_entries, pdf_text):
     the printed remainder. Nothing else is touched. Returns audit lines. Image-only PDFs have no
     text to check against: the verify step's quote check catches them (26 is not in the quote)."""
     audit = []
+    apply = fee_fix_enabled() if apply is None else apply
     printed = _printed_pcts(pdf_text)
     if not printed:
         return audit
@@ -102,6 +112,10 @@ def fix_fee_double_count(pricing_rows, summary_entries, pdf_text):
                     continue
                 rem = round(x - y, 2)
                 if rem > 0 and rem in printed:
+                    if not apply:
+                        audit.append("possible fee double count, value KEPT: %s %g (the PDF prints %g%% and %g%%, "
+                                     "not %g%%)" % (k, x, rem, y, x))
+                        break
                     row[k] = ("%g" % rem)
                     vals[k] = rem
                     if k == "Admin_Fee_Pct":
@@ -259,15 +273,44 @@ def _squash(t):
     return re.sub(r"[^a-z0-9%$]", "", t)
 
 
-def build_source(pages_text):
-    """pages_text: list of per-page text-layer strings (PDF text)."""
-    pages = [(_squash(p), len(p.strip())) for p in (pages_text or [])]
-    n_text = sum(1 for _sq, n in pages if n >= _MIN_TEXT_CHARS)
-    return {"pages": pages, "full": "".join(sq for sq, _n in pages),
-            "text_doc": bool(pages) and n_text * 2 >= len(pages)}
+_LETTER_DIGIT = re.compile(r"(?<=[A-Za-z])(?=\d)|(?<=\d)(?=[A-Za-z])")
+_SPLIT_THOUSANDS = re.compile(r"(?<![\d,.])(\d{1,3})(?:,\s+|\s+,\s*|\s{1,3})(\d{3})(?![\d])")
+
+
+def numbers_loose(text):
+    """Tokenizer for QUOTE text only (membership tests, never for stored values). A superset of
+    reader_r2.numbers_in: also numbers touching letters ("Parties70person" -> 70) and numbers split
+    by a line or column break ("$1,\\n800", "25 000" -> 1800, 25000). Extra candidates are harmless:
+    the stored number must still be one of them."""
+    t = str(text or "")
+    out = list(numbers_in(t))
+    out += numbers_in(_LETTER_DIGIT.sub(" ", t))
+    for m in _SPLIT_THOUSANDS.finditer(t):
+        out.append(float(m.group(1) + m.group(2)))
+    return out
+
+
+def _has(nums, v):
+    return any(abs(v - q) < 0.005 for q in nums)
 
 
 _MIN_TEXT_CHARS = 40       # a page with fewer text characters is treated as image-only
+
+
+def build_source(pages_text, ocr_pages=None):
+    """pages_text: list of per-page text-layer strings. ocr_pages: optional {page_index: text} from a
+    LOCAL OCR run of the image-only pages (independent of the model). Returns the source."""
+    pages_text = list(pages_text or [])
+    pages = [(_squash(p), len(p.strip())) for p in pages_text]
+    n_text = sum(1 for _sq, n in pages if n >= _MIN_TEXT_CHARS)
+    ocr_pages = ocr_pages or {}
+    ocr_join = "\n".join(ocr_pages[k] for k in sorted(ocr_pages))
+    return {"pages": pages, "full": "".join(sq for sq, _n in pages),
+            "text_doc": bool(pages) and n_text * 2 >= len(pages),
+            "n_image_pages": sum(1 for _sq, n in pages if n < _MIN_TEXT_CHARS),
+            "norm_text": "\n".join(_norm_ws(p) for p in pages_text),
+            "ocr_text": ocr_join, "ocr_full": _squash(ocr_join), "norm_ocr": _norm_ws(ocr_join),
+            "ocr_words": set(re.findall(r"[a-z]{3,}", _norm_ws(ocr_join)))}
 
 
 def _page_state(source, page):
@@ -279,22 +322,138 @@ def _page_state(source, page):
     return "text" if n >= _MIN_TEXT_CHARS else "image"
 
 
-_CAP_OK = re.compile(r"capacit|seated|seating|banquet|accommodat|maximum\s+(?:of\s+)?\d|holds?\s+(?:up\s+to\s+)?\d|"
-                     r"up\s+to\s+\d+\s*(?:guests|people|seated|persons)|max\.?\s*(?:capacity|guests)|\bguests?\s+max", re.I)
-_CAP_BAD = re.compile(r"\bchairs?\b|parking|\bcars?\b|vehicles?|\bsample\b|\bexample\b|for\s+\d+\s+guests|"
-                      r"minimum|\bmin\.|\bmin\s", re.I)
+# Capacity: a STATED capacity. Accepts "N maximum", "N pers.", "up to N people/guests", "N person
+# max", "rounds of N", and table headings (Seated / Banquet / Rounds / Theater / Reception).
+_CAP_OK = re.compile(
+    r"capacit|seated|seating|banquet|accommodat|\bseats?\b|rounds?\b|theat(?:er|re)|\bsit[- ]?down\b|"
+    r"max(?:imum)?\b|holds?\s+(?:up\s+to\s+)?\d|"
+    r"up\s+to\s+\d[\d,]*\s*(?:guests?|people|persons?|pers\.?|seated|attendees)|"
+    r"\d[\d,]*\s*(?:pers\.?|persons?|people|guests?)\s*(?:max|maximum|capacity)|"
+    r"\d[\d,]*\s*(?:max|maximum)\b|for\s+up\s+to\s+\d[\d,]*", re.I)
+# a package or ceremony count, a chair count, parking, a sample headcount or a minimum is not a capacity
+_CAP_BAD = re.compile(
+    r"\bchairs?\b|parking|\bcars?\b|vehicles?|\bsample\b|\bexample\b|"
+    r"\bincludes?\b.{0,40}\d+\s*guests|package|ceremony\s+(?:space|capacity|seating)|"
+    r"minimum|\bmin\.|\bmin\s|(?<!up to )for\s+\d+\s+guests", re.I)
 
 
 def capacity_quote_ok(quote):
-    """Capacity only from a stated capacity: never chairs, parking, a sample headcount or a minimum."""
+    """Capacity only from a stated capacity: never chairs, parking, a package guest count, a sample
+    headcount or a minimum."""
     q = quote or ""
     return bool(_CAP_OK.search(q)) and not _CAP_BAD.search(q)
 
 
+_PCT_AFTER = re.compile(r"^\s*(?:%|percent\b|pct\b)", re.I)
+_NOT_PRICE_UNIT = re.compile(r"^\s*(?:%|percent\b|guests?\b|people\b|persons?\b|pers\b|seats?\b|seated\b|seating\b|chairs?\b|max(?:imum)?\b|capacity\b)", re.I)
+_PCT_WORDS = {
+    "Admin_Fee_Pct": r"admin|service|gratuit|facility|house|labor|surcharge|\bfee\b|charge|event\s+fee",
+    "Service_Fee_Pct": r"admin|service|gratuit|facility|house|labor|surcharge|\bfee\b|charge",
+    "Tax_Pct": r"\btax|sales",
+}
+_CAP_WORDS_ONLY = re.compile(r"capacit|seated|seating|banquet|max(?:imum)?\s+(?:of\s+)?\d|guests\s+max|rounds", re.I)
+
+
+def _number_spans(text):
+    """[(value, end_index)] for each number in the text (regex of reader_r2)."""
+    out = []
+    for m in reader_r2._NUM_RE.finditer(str(text or "")):
+        v = float(m.group(1).replace(",", "") + ("." + m.group(2) if m.group(2) else ""))
+        if m.group(3):
+            v *= 1000
+        out.append((v, m.end()))
+    return out
+
+
+def _meaning_ok(fig, quote):
+    """The quote must belong to the FIELD, not only contain the number. Price fields: the number is
+    not a percent or a headcount in the quote. Percent fields: the number is followed by % or
+    percent, and the quote is not a capacity line. Capacity: a stated capacity (see above)."""
+    kind, want = fig["kind"], numbers_in(fig["value"])
+    q = quote or ""
+    spans = _number_spans(q)
+    if kind == "pct":
+        if _CAP_WORDS_ONLY.search(q) and not re.search(r"%|percent|fee|charge|tax|gratuit", q, re.I):
+            return False, "a capacity quote cannot support a fee"
+        for v in want:
+            hits = [e for (x, e) in spans if abs(x - v) < 0.005]
+            if not any(_PCT_AFTER.match(q[e:]) for e in hits):
+                return False, "the number is not a percent in its quote"
+        return True, ""
+    if kind == "price":
+        if "$" not in q and _CAP_WORDS_ONLY.search(q):
+            return False, "a capacity quote cannot support a price"
+        for v in want:
+            hits = [e for (x, e) in spans if abs(x - v) < 0.005]
+            # a hit counts when it is NOT directly a percent / headcount; loose-only hits (split or
+            # glued numbers) are not in spans and are accepted
+            if hits and all(_NOT_PRICE_UNIT.match(q[e:]) for e in hits):
+                return False, "the number in its quote is a percent or a headcount, not a price"
+        return True, ""
+    if kind == "capacity":
+        if not capacity_quote_ok(q):
+            return False, "quote does not state a seated capacity"
+    return True, ""
+
+
+def _pct_context_hit(fig, source):
+    """Re-check of a percent against the page text itself (a model 'not found', or a bare "22%"
+    quote): True when the number is printed as a percent within 90 characters of wording for that
+    field (service / admin / gratuity ..., or tax). Returns (ok, mode)."""
+    words = _PCT_WORDS.get(fig["field"])
+    want = numbers_in(fig["value"])
+    if not words or not want:
+        return False, ""
+    for mode, text in (("text", (source or {}).get("norm_text", "")), ("ocr", (source or {}).get("norm_ocr", ""))):
+        if not text:
+            continue
+        ok_all = True
+        for v in want:
+            pat = re.compile(r"(?<![\d.])%s(?:\.0+)?\s*(?:%%|percent\b)" % re.escape(("%g" % v)), re.I)
+            found = False
+            for m in pat.finditer(text):
+                ctx = text[max(0, m.start() - 90): m.end() + 90]
+                if re.search(words, ctx) and not _CAP_WORDS_ONLY.search(text[max(0, m.start() - 25): m.end() + 5]):
+                    found = True
+                    break
+            ok_all = ok_all and found
+        if ok_all:
+            return True, mode
+    return False, ""
+
+
+def _ocr_supports(quote, want, source):
+    """Is the quote in the LOCAL OCR text of the image pages? Substring, or (OCR is noisy) at least
+    85% of its words with every wanted number present in the OCR text."""
+    if not source.get("ocr_text"):
+        return False
+    sq = _squash(quote)
+    if sq and sq in source["ocr_full"]:
+        return True
+    words = re.findall(r"[a-z]{3,}", _norm_ws(quote))
+    if len(words) < 2:
+        return False
+    cover = sum(1 for w in words if w in source["ocr_words"]) / float(len(words))
+    on = numbers_loose(source["ocr_text"])
+    return cover >= 0.85 and all(_has(on, v) for v in want)
+
+
 def check_figure(fig, item, source):
-    """Returns (ok, reason, mode). mode 'text' = the quote was found in the PDF text layer.
-    mode 'ocr' = image-only page: the quote matches the transcription the model returned for that
-    line (NOT independent of the model: a weaker check, recorded as such)."""
+    """Returns (ok, reason, mode). The VALUE is never touched by this check; ok only decides the status.
+    mode 'text'  = the quote is in the PDF text layer (verified);
+    mode 'ocr'   = the quote is in a LOCAL OCR of the image-only pages (independent of the model);
+    mode 'self-reported' (ok False) = an image page where the quote matches only the model's own
+        transcription: never counted as verified."""
+    source = source or build_source([])
+    ok, reason, mode = _check_core(fig, item, source)
+    if not ok and fig["kind"] == "pct" and mode != "self-reported":
+        hit, hmode = _pct_context_hit(fig, source)
+        if hit:
+            return True, "", hmode
+    return ok, reason, mode
+
+
+def _check_core(fig, item, source):
     if not isinstance(item, dict):
         return False, "verify step returned nothing for this figure", ""
     status = _s(item.get("status")).lower()
@@ -302,40 +461,47 @@ def check_figure(fig, item, source):
     if status != "found" or not quote:
         return False, "not found in the PDF by the verify step", ""
     want = numbers_in(fig["value"])
-    qn = numbers_in(quote)
-    missing = [v for v in want if not any(abs(v - q) < 0.005 for q in qn)]
+    qn = numbers_loose(quote)
+    missing = [v for v in want if not _has(qn, v)]
     if missing:
         return False, "number not in its quote: %s" % ", ".join("%g" % v for v in missing), ""
-    if fig["kind"] == "capacity" and not capacity_quote_ok(quote):
-        return False, "quote does not state a seated capacity", ""
+    good, why = _meaning_ok(fig, quote)
+    if not good:
+        return False, why, ""
     sq = _squash(quote)
-    if len(sq) < 4:
+    if len(sq) < 4 or (fig["kind"] == "pct" and len(sq) < 8):
+        # a bare "22%": only believable when the page text shows it beside the field's own wording
+        hit, hmode = _pct_context_hit(fig, source) if fig["kind"] == "pct" else (False, "")
+        if hit:
+            return True, "", hmode
         return False, "quote too short to check", ""
-    source = source or {"pages": [], "full": "", "text_doc": False}
+    if source["full"] and sq in source["full"]:
+        return True, "", "text"
+    if _ocr_supports(quote, want, source):
+        return True, "", "ocr"
     if source["text_doc"]:
-        # page numbers from the model are often off by one, so the text may be on any page
-        if sq in source["full"]:
-            return True, "", "text"
         st = _page_state(source, item.get("page"))
         if st != "image":
             return False, "quote is not in the PDF text", ""
-        # the cited page is a scanned page inside a text PDF: fall through to the OCR check
+        # the cited page is a scanned page inside a text PDF: fall through to the transcription
     ocr_raw = item.get("ocr_line")
     ocr = _squash(ocr_raw)
     if not ocr:
-        return False, "image-only page and no transcription of the line", ""
+        return False, "image-only page and no transcription of the line", "self-reported"
     if sq not in ocr and ocr not in sq:
-        return False, "quote does not match the transcription of the line", ""
-    on = numbers_in(ocr_raw)
-    if not all(any(abs(v - q) < 0.005 for q in on) for v in want):
-        return False, "number not in the transcription of the line", ""
-    return True, "", "ocr"
+        return False, "quote does not match the transcription of the line", "self-reported"
+    on = numbers_loose(ocr_raw)
+    if not all(_has(on, v) for v in want):
+        return False, "number not in the transcription of the line", "self-reported"
+    return False, ("image page: the quote matches only the model's own transcription (self-reported), "
+                   "no independent OCR available - not counted as verified"), "self-reported"
 
 
 def verify_figures(figures, reply, source):
-    """reply = parsed JSON object from the verify call (or None). Returns {id: {ok, reason, mode,
-    quote, page}}. A figure beyond MAX_FIGURES, or every figure when the reply is unusable, is
-    NOT ok."""
+    """reply = parsed JSON object from the verify call (or None). Returns {id: {ok, status, reason,
+    mode, quote, page}}. status: verified (quote in the text layer), ocr (quote in a local OCR of an
+    image page), unverified (everything else, with the reason). A figure beyond MAX_FIGURES, or every
+    figure when the reply is unusable, is unverified."""
     items = {}
     if isinstance(reply, dict) and isinstance(reply.get("figures"), list):
         for it in reply["figures"]:
@@ -344,37 +510,43 @@ def verify_figures(figures, reply, source):
     out = {}
     for i, f in enumerate(figures):
         if i >= MAX_FIGURES:
-            out[f["id"]] = {"ok": False, "reason": "too many figures to check, needs a person",
+            out[f["id"]] = {"ok": False, "status": "unverified",
+                            "reason": "too many figures to check, needs a person",
                             "mode": "", "quote": "", "page": None}
             continue
         it = items.get(f["id"])
         ok, reason, mode = check_figure(f, it, source)
-        out[f["id"]] = {"ok": ok, "reason": reason, "mode": mode,
+        status = ("ocr" if mode == "ocr" else "verified") if ok else "unverified"
+        out[f["id"]] = {"ok": ok, "status": status, "reason": reason, "mode": mode,
                         "quote": _s((it or {}).get("quote"), 300), "page": (it or {}).get("page")}
     return out
 
 
 def apply_verification(figures, refs, results):
-    """Withhold every failed figure (t37 value -> "Not listed", t36 value -> ""), record it in the
-    row's Flagged_Prices (t37) and return the flat flagged list for the log. A figure that passed
-    is left exactly as stored."""
+    """NEVER DELETES A VALUE (round 4). Every value stays exactly as the pricing step stored it. The
+    result is attached as a status: t37 row["Verify_Status"][field], t36 entry["_verify"][key], each
+    {status: verified|ocr|unverified, reason, mode, quote, page}. An unverified figure is also added
+    to the row's Flagged_Prices (the list a person reviews) and returned in the flat flagged list."""
     flagged_all = []
     for f in figures:
-        r = results.get(f["id"]) or {"ok": False, "reason": "not checked"}
-        if r["ok"]:
-            continue
+        r = results.get(f["id"]) or {"ok": False, "status": "unverified", "reason": "not checked",
+                                     "mode": "", "quote": "", "page": None}
+        st = {"status": r.get("status", "verified" if r.get("ok") else "unverified"), "reason": r.get("reason", ""),
+              "mode": r.get("mode", ""), "quote": r.get("quote", ""), "page": r.get("page")}
         for ref in refs.get(f["id"], []):
-            item = {"field": f["field"], "value": f["value"], "quote": r.get("quote", ""),
-                    "page": r.get("page"), "reason": r["reason"]}
             if ref[0] == "t37":
                 row = ref[1]
-                row[ref[2]] = "Not listed"
-                row.setdefault("Flagged_Prices", []).append(item)
+                row.setdefault("Verify_Status", {})[ref[2]] = st
                 where = "t37 %s/%s/%s" % (row.get("Venue_Space_Name", ""), row.get("Day_of_Week", ""), row.get("Month", ""))
             else:
-                ref[1][ref[2]] = {"value": "", "confidence": "low"} if isinstance(ref[1].get(ref[2]), dict) else ""
+                ref[1].setdefault("_verify", {})[ref[2]] = st
                 where = "t36 %s" % _s(ref[1].get("venue_space"))
-            flagged_all.append({**item, "where": where})
+            if st["status"] == "unverified":
+                item = {"field": f["field"], "value": f["value"], "status": "unverified", "kept": True,
+                        "quote": st["quote"], "page": st["page"], "reason": st["reason"], "mode": st["mode"]}
+                if ref[0] == "t37":
+                    ref[1].setdefault("Flagged_Prices", []).append(item)
+                flagged_all.append({**item, "where": where})
     return flagged_all
 
 
@@ -432,16 +604,59 @@ def caterer_value_consistent(value, quote):
     return True
 
 
-def validate_extras_v3(extras_raw, pdf_text, ocr_text=""):
-    """Extras from the verify call. Source text for quote checks = the PDF text layer, or, when the
-    PDF has no text (images), the model's own transcription (`extras_ocr`), recorded as
-    source='ocr' (weaker: not independent of the model). A yes/no whose quote states the policy
-    is KEPT; the old validator dropped most of them. Returns (facts_or_None, dropped)."""
+_SRC_RANK = {"text": 0, "ocr": 1, "self-reported": 2}
+
+
+def _quote_supported(quote, srcs):
+    """Where is this quote printed? srcs = [(name, squashed_text, word_set)] in order of trust.
+    Exact (case/space/punctuation/line-break insensitive) substring first; otherwise, for a quote
+    that spans table columns or a picture (text extraction interleaves other cells), at least 90% of
+    its words (4+ words) must all be present in that source. Returns the source name or None."""
+    sq = _squash(quote)
+    if len(sq) < 8:
+        return None
+    words = re.findall(r"[a-z]{3,}", _norm_ws(quote))
+    for name, ssq, wset in srcs:
+        if not ssq:
+            continue
+        if sq in ssq:
+            return name
+        if len(words) >= 4 and sum(1 for w in words if w in wset) / float(len(words)) >= 0.9:
+            return name
+    return None
+
+
+_QUOTE_SLOTS = (("outside_caterer_allowed", "source_quote"), ("lodging_on_site", "source_quote"),
+                ("indoor_outdoor", "setting_quote"), ("indoor_outdoor", "rain_quote"))
+
+
+def validate_extras_v3(extras_raw, pdf_text, ocr_text="", local_ocr_text=""):
+    """Extras from the verify call. A quote is accepted when it is printed in the PDF text layer, in
+    a LOCAL OCR of the image pages (local_ocr_text, independent of the model), or in the model's own
+    transcription (`extras_ocr`, weaker: marked "self-reported"). Quotes that span table columns or
+    sit in a picture are accepted by word coverage (see _quote_supported). A yes/no whose quote states
+    the policy is KEPT (also approved_list_only); an answer that contradicts its own quote is dropped.
+    facts["source"] = the weakest source any kept quote needed. Returns (facts_or_None, dropped)."""
     if not isinstance(extras_raw, dict):
         return None, []
-    has_text = len(_norm_ws(pdf_text)) >= _MIN_TEXT_CHARS
-    text = pdf_text if has_text else (ocr_text or extras_raw.get("extras_ocr") or "")
-    facts, dropped = reader_r2.validate_extras_v2(extras_raw, text, caterer_policy=CATERER_POLICY)
+    def mk(name, txt):
+        n = _norm_ws(txt)
+        return (name, _squash(txt), set(re.findall(r"[a-z]{3,}", n)))
+    srcs = [mk("text", pdf_text or ""), mk("ocr", local_ocr_text or ""),
+            mk("self-reported", ocr_text or extras_raw.get("extras_ocr") or "")]
+    supported, weakest = [], "text"
+    for fld, key in _QUOTE_SLOTS:
+        obj = extras_raw.get(fld)
+        q = _s(obj.get(key), 500) if isinstance(obj, dict) else ""
+        if q:
+            name = _quote_supported(q, srcs)
+            if name:
+                supported.append(q)
+                if _SRC_RANK[name] > _SRC_RANK[weakest]:
+                    weakest = name
+    # the v2 validator checks quotes against ONE text; give it the text plus every quote we accepted
+    eff_text = (pdf_text or "") + "\n" + "\n".join(supported)
+    facts, dropped = reader_r2.validate_extras_v2(extras_raw, eff_text, caterer_policy=CATERER_POLICY)
     if facts:
         oc = facts.get("outside_caterer_allowed", {})
         if oc.get("value") in ("yes", "no", "approved_list_only") and not caterer_value_consistent(
@@ -452,16 +667,25 @@ def validate_extras_v3(extras_raw, pdf_text, ocr_text=""):
         if lod.get("value") == "yes" and reader_r2._LODGING_NO.search(lod.get("source_quote", "")):
             dropped.append({"field": "lodging_on_site", "why": "answer contradicts its own quote"})
             facts["lodging_on_site"] = {"value": "unknown", "source_quote": "", "rooms": None}
-        facts["source"] = "text" if has_text else "ocr"
+        facts["source"] = weakest
     return facts, dropped
 
 
 def pdf_pages_text(pdf_bytes, max_chars=400000):
-    """Per-page text layer ([] when unreadable). Image-only pages give '' (or a few characters)."""
+    """Per-page text layer. Image-only pages give '' (or a few characters). RAISES when the text
+    layer cannot be read at all (PyMuPDF missing, unreadable file): an empty list would silently
+    send every file down the image path and hide a broken environment."""
     try:
         import fitz
+    except Exception as e:
+        raise RuntimeError("PyMuPDF (fitz) is not installed or not importable (%s): the source text "
+                           "of the PDF cannot be read, verification cannot run" % e)
+    if not hasattr(fitz, "open"):
+        raise RuntimeError("the installed 'fitz' package is not PyMuPDF (no fitz.open): install pymupdf")
+    try:
+        kw = {"filetype": "pdf"} if bytes(pdf_bytes[:5]) == b"%PDF-" else {}
         out, n = [], 0
-        with fitz.open(stream=pdf_bytes, filetype="pdf") as d:
+        with fitz.open(stream=pdf_bytes, **kw) as d:
             for page in d:
                 t = page.get_text() or ""
                 out.append(t)
@@ -469,39 +693,67 @@ def pdf_pages_text(pdf_bytes, max_chars=400000):
                 if n >= max_chars:
                     break
         return out
+    except Exception as e:
+        raise RuntimeError("PDF text layer could not be read (%s: %s)" % (type(e).__name__, str(e)[:120]))
+
+
+def ocr_image_pages(pdf_bytes, page_indexes, max_pages=40, dpi=200):
+    """LOCAL OCR (pytesseract + the tesseract program) of the given pages: {index: text}, or None
+    when no OCR engine is available (then image-page quotes can only be 'self-reported')."""
+    try:
+        import pytesseract
+        from PIL import Image
+        import fitz
+        pytesseract.get_tesseract_version()
     except Exception:
-        return []
+        return None
+    out = {}
+    try:
+        with fitz.open(stream=pdf_bytes) as d:
+            for i in list(page_indexes)[:max_pages]:
+                if i >= len(d):
+                    continue
+                pix = d[i].get_pixmap(dpi=dpi)
+                img = Image.frombytes("RGB", (pix.width, pix.height), pix.samples)
+                out[i] = pytesseract.image_to_string(img) or ""
+    except Exception:
+        return None
+    return out
 
 
-def run_verify(call, pricing_system, venue_name, summary, pricing, pdf_bytes):
+def run_verify(call, pricing_system, venue_name, summary, pricing, pdf_bytes, ocr_fn=None):
     """The whole step, with the model call injected (`call(system, user_text, max_tokens)` ->
-    (parsed, note, usage)) so it can be tested without a network. Mutates summary/pricing in place
-    (fee fix, withheld unverified figures). Returns dict: facts, dropped, flagged, audit, figures,
-    results, note, usage, ran."""
+    (parsed, note, usage)) so it can be tested without a network. NEVER deletes or changes a stored
+    value (the optional fee-double-count rewrite is its own flag, default off): it attaches
+    statuses and flags. Raises if the PDF text layer cannot be read. Returns dict: facts, dropped,
+    flagged, audit, figures, results, note, usage, ran, ocr_available."""
     pages = pdf_pages_text(pdf_bytes)
     text = chr(10).join(pages)
     audit = fix_fee_double_count(pricing, summary, text)
     figures, refs = collect_figures(summary, pricing)
     out = {"facts": None, "dropped": [], "flagged": [], "audit": audit, "figures": figures,
-           "results": {}, "note": "", "usage": {}, "ran": False}
+           "results": {}, "note": "", "usage": {}, "ran": False, "ocr_available": False}
     system, prefix = verify_system_and_prefix(pricing_system)
     parsed, note, usage = call(system, verify_user_text(venue_name, figures, prefix),
                                verify_max_tokens(len(figures)))
     out["note"], out["usage"] = note, usage
     if not isinstance(parsed, dict):
-        # the checker gave nothing usable: say so loudly; nothing is marked verified
-        out["flagged"] = [{"field": "(all)", "value": "", "quote": "", "page": None,
+        # the checker gave nothing usable: say so loudly; every value stays as stored, nothing is verified
+        out["flagged"] = [{"field": "(all)", "value": "", "status": "unverified", "kept": True,
+                           "quote": "", "page": None,
                            "reason": "verify step returned no usable reply; figures UNVERIFIED",
                            "where": "whole PDF"}]
         return out
     out["ran"] = True
-    source = build_source(pages)
+    image_idx = [i for i, t in enumerate(pages) if len(t.strip()) < _MIN_TEXT_CHARS]
+    ocr_pages = (ocr_fn or ocr_image_pages)(pdf_bytes, image_idx) if image_idx else None
+    out["ocr_available"] = bool(ocr_pages)
+    source = build_source(pages, ocr_pages)
     results = verify_figures(figures, parsed, source)
     out["results"] = results
     out["flagged"] = apply_verification(figures, refs, results)
-    facts, dropped = validate_extras_v3(parsed.get("extras"), text,
-                                        (parsed.get("extras") or {}).get("extras_ocr", "")
-                                        if isinstance(parsed.get("extras"), dict) else "")
+    ex = parsed.get("extras") if isinstance(parsed.get("extras"), dict) else None
+    facts, dropped = validate_extras_v3(ex, text, (ex or {}).get("extras_ocr", ""), source["ocr_text"])
     out["facts"], out["dropped"] = facts, dropped
     return out
 

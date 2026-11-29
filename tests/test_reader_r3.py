@@ -92,21 +92,36 @@ def test_CANARY_a_text_pdf_cannot_be_rescued_by_a_made_up_transcription():
     assert not R3.check_figure(_fig("Venue_Fee", "9500"), item, SRC)[0]
 
 
-def test_image_only_page_uses_the_models_transcription():
-    img_src = R3.build_source(["", ""])                        # no text layer at all
+def test_image_only_page_without_independent_ocr_is_self_reported_never_verified():
+    img_src = R3.build_source(["", ""])                        # no text layer, no local OCR
     good = {"status": "found", "quote": "Saturday $7,300", "page": 1, "ocr_line": "Saturday $7,300"}
-    assert R3.check_figure(_fig("Venue_Fee", "7300"), good, img_src) == (True, "", "ocr")
+    ok, why, mode = R3.check_figure(_fig("Venue_Fee", "7300"), good, img_src)
+    assert not ok and mode == "self-reported" and "self-reported" in why
     assert not R3.check_figure(_fig("Venue_Fee", "7300"), {**good, "ocr_line": ""}, img_src)[0]
     assert not R3.check_figure(_fig("Venue_Fee", "7300"), {**good, "ocr_line": "Sunday $4,100"}, img_src)[0]
-    # the transcription must hold the number too
-    assert not R3.check_figure(_fig("Venue_Fee", "7300"),
-                               {**good, "quote": "Saturday $7,300", "ocr_line": "Saturday seven thousand"}, img_src)[0]
 
 
-def test_verify_figures_and_apply_withhold_failures_and_keep_passes():
+def test_CANARY_planted_fake_quote_with_echoed_transcription_is_not_verified():
+    """R3 grade: a fabricated quote echoed as its own transcription passed as (True, 'ocr')."""
+    img_src = R3.build_source(["", ""])
+    fake = {"status": "found", "quote": "Ballroom fee $99,999", "page": 1, "ocr_line": "Ballroom fee $99,999"}
+    assert R3.check_figure(_fig("Venue_Fee", "99999"), fake, img_src)[0] is False
+
+
+def test_image_page_with_independent_local_ocr_is_verified_as_ocr():
+    src = R3.build_source(["", ""], {0: "Saturday rental  $7,300 for the hall\nSunday $4,100"})
+    good = {"status": "found", "quote": "Saturday rental $7,300", "page": 1}
+    assert R3.check_figure(_fig("Venue_Fee", "7300"), good, src) == (True, "", "ocr")
+    # the model's transcription is irrelevant once a real OCR exists, and a fake quote still fails
+    fake = {"status": "found", "quote": "Saturday rental $9,900", "page": 1, "ocr_line": "Saturday rental $9,900"}
+    assert not R3.check_figure(_fig("Venue_Fee", "9900"), fake, src)[0]
+
+
+def test_verify_figures_and_apply_NEVER_delete_a_value_they_attach_status_and_reason():
     row = {"Venue_Space_Name": "Hall", "Day_of_Week": "Saturday", "Month": "June", "Venue_Fee": "6000",
            "FB_Min": "56250", "Admin_Fee_Pct": "10", "Max_Capacity_Seated": "220"}
     ent = {"venue_space": {"value": "Hall"}, "venue_fee_high_sat": {"value": "6000"}, "fb_min_high_sat": {"value": "56250"}}
+    before = json.loads(json.dumps([row, ent]))
     figs, refs = R3.collect_figures([ent], [row])
     by = {(f["field"], f["value"]): f["id"] for f in figs}
     assert len(figs) == 4                                   # 6000 asked once for t36+t37
@@ -117,17 +132,32 @@ def test_verify_figures_and_apply_withhold_failures_and_keep_passes():
         {"id": by[("Max_Capacity_Seated", "220")], "status": "found", "quote": "Capacity: 220 seated guests", "page": 1}]}
     res = R3.verify_figures(figs, reply, SRC)
     flagged = R3.apply_verification(figs, refs, res)
-    assert row["Venue_Fee"] == "6000" and row["Admin_Fee_Pct"] == "10" and row["Max_Capacity_Seated"] == "220"
-    assert row["FB_Min"] == "Not listed" and row["Flagged_Prices"][0]["field"] == "FB_Min"
-    assert ent["fb_min_high_sat"]["value"] == "" and ent["venue_fee_high_sat"]["value"] == "6000"
+    # every stored value is exactly what the pricing step stored
+    for k, v in before[0].items():
+        assert row[k] == v
+    assert ent["fb_min_high_sat"] == before[1]["fb_min_high_sat"] and ent["venue_fee_high_sat"] == before[1]["venue_fee_high_sat"]
+    st = row["Verify_Status"]
+    assert st["Venue_Fee"]["status"] == "verified" and st["Admin_Fee_Pct"]["status"] == "verified"
+    assert st["FB_Min"]["status"] == "unverified" and "not found" in st["FB_Min"]["reason"]
+    assert ent["_verify"]["fb_min_high_sat"]["status"] == "unverified"
+    assert row["Flagged_Prices"][0]["field"] == "FB_Min" and row["Flagged_Prices"][0]["kept"] is True
     assert [f["field"] for f in flagged] == ["FB_Min", "FB_Min"]
 
 
-def test_unusable_reply_marks_everything_unverified_and_withholds_nothing_silently():
+def test_unusable_reply_keeps_every_value_and_verifies_nothing():
     row = {"Venue_Space_Name": "Hall", "Venue_Fee": "6000"}
-    out = R3.run_verify(lambda s, u, m: (None, "", {}), "SYS", "Hall", [], [row], b"")
+    out = R3.run_verify(lambda s, u, m: (None, "", {}), "SYS", "Hall", [], [row], _pdf("Hall fee $6,000 per day. " * 5))
     assert not out["ran"] and "UNVERIFIED" in out["flagged"][0]["reason"]
-    assert row["Venue_Fee"] == "6000"
+    assert row["Venue_Fee"] == "6000" and "Verify_Status" not in row
+
+
+def _pdf(*lines):
+    import fitz
+    doc = fitz.open()
+    pg = doc.new_page()
+    for i, ln in enumerate(lines):
+        pg.insert_text((40, 60 + 18 * i), ln, fontsize=9)
+    return doc.tobytes()
 
 
 # ── t36 / % fees / capacity are quoted too ───────────────────────────────────
@@ -162,7 +192,17 @@ def test_CANARY_capacity_from_chairs_is_flagged_by_the_check():
 
 # ── fee double count ─────────────────────────────────────────────────────────
 
-def test_fee_double_count_p15211_10_plus_16_not_26_plus_16():
+def test_fee_double_count_is_flag_only_by_default_value_kept(monkeypatch):
+    monkeypatch.delenv("TULLE_VERIFY_FEE_FIX", raising=False)
+    rows = [{"Admin_Fee_Pct": "26", "Service_Fee_Pct": "16", "Tax_Pct": "Not listed"} for _ in range(2)]
+    ent = [{"admin_fee_pct": {"value": "26"}}]
+    audit = R3.fix_fee_double_count(rows, ent, "10% administrative fee and 16% operational fee apply.")
+    assert all(r["Admin_Fee_Pct"] == "26" for r in rows) and ent[0]["admin_fee_pct"]["value"] == "26"
+    assert len(audit) == 2 and "KEPT" in audit[0]
+
+
+def test_fee_double_count_p15211_rewrite_only_behind_its_own_flag(monkeypatch):
+    monkeypatch.setenv("TULLE_VERIFY_FEE_FIX", "1")
     text = "10% administrative fee and 16% operational fee apply."
     rows = [{"Admin_Fee_Pct": "26", "Service_Fee_Pct": "16", "Tax_Pct": "Not listed"} for _ in range(3)]
     ent = [{"admin_fee_pct": {"value": "26"}}]
@@ -171,17 +211,17 @@ def test_fee_double_count_p15211_10_plus_16_not_26_plus_16():
     assert ent[0]["admin_fee_pct"]["value"] == "10" and len(audit) == 3
 
 
-def test_fee_double_count_p4719_27_plus_6_is_21_plus_6():
+def test_fee_double_count_p4719_27_plus_6_is_21_plus_6_with_flag():
     rows = [{"Admin_Fee_Pct": "27", "Service_Fee_Pct": "6"}]
-    R3.fix_fee_double_count(rows, [], "A 21% service charge and a 6% sales tax are added.")
+    R3.fix_fee_double_count(rows, [], "A 21% service charge and a 6% sales tax are added.", apply=True)
     assert rows[0]["Admin_Fee_Pct"] == "21" and rows[0]["Service_Fee_Pct"] == "6"
 
 
 def test_CANARY_a_printed_fee_is_never_touched_and_nothing_changes_without_text():
     rows = [{"Admin_Fee_Pct": "26", "Service_Fee_Pct": "16"}]
-    R3.fix_fee_double_count(rows, [], "A 26% fee and a 16% fee apply.")           # 26 IS printed
+    R3.fix_fee_double_count(rows, [], "A 26% fee and a 16% fee apply.", apply=True)    # 26 IS printed
     assert rows[0]["Admin_Fee_Pct"] == "26"
-    R3.fix_fee_double_count(rows, [], "")                                          # image-only: no text
+    R3.fix_fee_double_count(rows, [], "", apply=True)                              # image-only: no text
     assert rows[0]["Admin_Fee_Pct"] == "26"
 
 
@@ -235,13 +275,40 @@ def test_lodging_kept_and_room_block_rejected():
     assert f["lodging_on_site"]["value"] == "yes" and f["lodging_on_site"]["rooms"] == 24
 
 
-def test_image_pdf_uses_the_transcription_and_is_marked_ocr():
+def test_image_pdf_transcription_is_kept_but_marked_self_reported():
     raw = {"outside_caterer_allowed": {"value": "no", "source_quote": "Outside caterers are not permitted"},
            "extras_ocr": "Outside caterers are not permitted\nGuest rooms available"}
     f, _ = R3.validate_extras_v3(raw, "", raw["extras_ocr"])
-    assert f["outside_caterer_allowed"]["value"] == "no" and f["source"] == "ocr"
+    assert f["outside_caterer_allowed"]["value"] == "no" and f["source"] == "self-reported"
     f, _ = R3.validate_extras_v3({**raw, "extras_ocr": ""}, "", "")
     assert f is None                                          # no text, no transcription: nothing kept
+
+
+def test_image_pdf_with_local_ocr_is_marked_ocr():
+    raw = {"outside_caterer_allowed": {"value": "no", "source_quote": "Outside caterers are not permitted"}}
+    f, _ = R3.validate_extras_v3(raw, "", "", "OUTSIDE  caterers are not\npermitted at the venue")
+    assert f["outside_caterer_allowed"]["value"] == "no" and f["source"] == "ocr"
+
+
+def test_quote_spanning_table_columns_is_kept_by_word_coverage():
+    page = "Outside caterers | Lodging | Parking\nNot permitted | 24 guest rooms | On site\nCatering  provided by house chef"
+    raw = {"outside_caterer_allowed": {"value": "no", "source_quote": "Outside caterers Not permitted"}}
+    f, _ = R3.validate_extras_v3(raw, page)
+    assert f is not None and f["outside_caterer_allowed"]["value"] == "no"
+
+
+def test_CANARY_invented_quote_with_words_not_in_the_pdf_is_still_dropped():
+    raw = {"outside_caterer_allowed": {"value": "yes", "source_quote": "Guests are welcome to bring their favourite wedding caterer anytime"}}
+    f, d = R3.validate_extras_v3(raw, CATER_TEXT)
+    assert f is None or f["outside_caterer_allowed"]["value"] == "unknown"
+
+
+def test_approved_list_only_survives_a_picture_quote():
+    raw = {"outside_caterer_allowed": {"value": "approved_list_only",
+                                       "source_quote": "Please choose a caterer from our approved caterer list"},
+           "extras_ocr": "Please choose a caterer from our approved caterer list"}
+    f, _ = R3.validate_extras_v3(raw, "", raw["extras_ocr"])
+    assert f["outside_caterer_allowed"]["value"] == "approved_list_only"
 
 
 # ── the whole step with an injected model ────────────────────────────────────
@@ -253,6 +320,7 @@ def test_run_verify_end_to_end_with_fake_model(monkeypatch):
     pg.insert_text((50, 72), "Ballroom rental fee: $6,000 on Saturdays. 10% administrative fee and 16% operational fee.")
     pg.insert_text((50, 100), "Outside caterers are not permitted. Capacity: 220 seated guests.")
     pdf = doc.tobytes()
+    monkeypatch.delenv("TULLE_VERIFY_FEE_FIX", raising=False)
     rows = [{"Venue_Space_Name": "Hall", "Day_of_Week": "Saturday", "Month": "June", "Venue_Fee": "6000",
              "Admin_Fee_Pct": "26", "Service_Fee_Pct": "16", "Max_Capacity_Seated": "220", "FB_Min": "9999"}]
     seen = {}
@@ -273,9 +341,12 @@ def test_run_verify_end_to_end_with_fake_model(monkeypatch):
     monkeypatch.delenv("TULLE_VERIFY_OWN_SYSTEM", raising=False)
     out = R3.run_verify(call, "PRICING SYSTEM", "Hall", [], rows, pdf)
     r = rows[0]
-    assert r["Admin_Fee_Pct"] == "10" and r["Service_Fee_Pct"] == "16"       # fee stored once
+    assert r["Admin_Fee_Pct"] == "26" and r["Service_Fee_Pct"] == "16"       # value KEPT (fee rewrite is off)
+    assert any("KEPT" in a for a in out["audit"])
     assert r["Venue_Fee"] == "6000" and r["Max_Capacity_Seated"] == "220"
-    assert r["FB_Min"] == "Not listed" and out["flagged"][0]["field"] == "FB_Min"   # fabricated quote caught
+    assert r["FB_Min"] == "9999" and out["flagged"][0]["field"] == "FB_Min"          # kept, flagged
+    assert r["Verify_Status"]["FB_Min"]["status"] == "unverified"                   # fabricated quote caught
+    assert r["Verify_Status"]["Venue_Fee"]["status"] == "verified"
     assert out["facts"]["outside_caterer_allowed"]["value"] == "no"
     assert seen["system"] == "PRICING SYSTEM"                    # shares the pricing system -> cached PDF
     monkeypatch.setenv("TULLE_VERIFY_OWN_SYSTEM", "1")
@@ -308,3 +379,170 @@ def test_CANARY_really_illegible_images_are_still_refused():
     for size in ((40, 40), (150, 90), (1000, 15)):
         pdf, err = R2.wrap_images_to_pdf(_img(size))
         assert pdf is None and "too small" in err, size
+
+
+# ═════════════════════════════ ROUND 4 ═══════════════════════════════════════
+# loosened rules that wrongly failed correct values (R3 grade), each with a canary
+
+def _chk(field, value, kind, quote, page_text, page=1):
+    src = R3.build_source([page_text])
+    return R3.check_figure({"id": "F1", "field": field, "kind": kind, "value": value, "where": []},
+                           {"status": "found", "quote": quote, "page": page}, src)
+
+
+@pytest.mark.parametrize("quote,text,value", [
+    ("Sit-Down: 42 maximum", "Queen boat. Sit-Down: 42 maximum, Cocktail: 60 maximum. " * 2, "42"),
+    ("Up to 3,200 guests", "The Gaylord ballroom hall. Up to 3,200 guests may be seated. " * 2, "3200"),
+    ("accommodate from 100-400 guests", "The barn can accommodate from 100-400 guests in total across the property. ", "400"),
+    ("rounds of 8: 75", "Sunnycrest room capacity with rounds of 8: 75 guests and a dance floor. ", "75"),
+    ("for up to 250 people", "Blue Ridge Farms is available for up to 250 people on the grounds. ", "250"),
+    ("175 person max", "The ballroom room in the main house is open: 175 person max. ", "175"),
+])
+def test_capacity_quotes_that_R3_wrongly_rejected_now_pass(quote, text, value):
+    assert _chk("Max_Capacity_Seated", value, "capacity", quote, text)[0]
+
+
+def test_tokenizer_handles_glued_and_split_numbers():
+    assert 70 in R3.numbers_loose("Parties70person max")
+    assert 120 in R3.numbers_loose("Parties 120 person max")
+    assert 1800 in R3.numbers_loose("$1,\n800 per day")
+    assert 25000 in R3.numbers_loose("Fee $25 000 flat")
+    assert _chk("Max_Capacity_Seated", "70", "capacity", "Parties70person max",
+                "Isles Beach Club. Parties70person max in the room. " * 2)[0]
+
+
+def test_CANARY_package_guest_count_and_ceremony_capacity_are_still_rejected():
+    assert not _chk("Max_Capacity_Seated", "20", "capacity", "Package includes up to 20 guests", "Package includes up to 20 guests. " * 3)[0]
+    assert not _chk("Max_Capacity_Seated", "860", "capacity", "Ceremony seating capacity 860", "Ceremony seating capacity 860 in the chapel hall. " * 2)[0]
+
+
+def test_CANARY_a_capacity_quote_cannot_support_a_fee_or_price():
+    txt = "Capacity: 220 seated guests. Banquet rounds. " * 3
+    ok, why, _ = _chk("Admin_Fee_Pct", "22", "pct", "Capacity: 220 seated guests", txt)
+    assert not ok
+    ok, why, _ = _chk("Venue_Fee", "220", "price", "Capacity: 220 seated guests", txt)
+    assert not ok and "capacity" in why
+
+
+def test_short_percent_quote_passes_when_the_page_shows_it_beside_service_wording():
+    page = "Food and beverage\nService charge (22%) and Michigan sales tax (6%) apply separately to all events."
+    assert _chk("Service_Fee_Pct", "22", "pct", "22%", page) == (True, "", "text")
+    assert _chk("Tax_Pct", "6", "pct", "6%", page)[0]
+
+
+def test_CANARY_short_percent_quote_is_rejected_when_the_page_has_it_beside_the_wrong_wording():
+    page = "Parking lot 22% grade. Sales tax of 8% applies. Capacity 150 seated."
+    assert not _chk("Service_Fee_Pct", "22", "pct", "22%", page)[0]       # 22% not near service/fee wording
+    assert not _chk("Tax_Pct", "7", "pct", "7%", page)[0]                  # 7% not printed at all
+
+
+def test_not_found_percent_is_rechecked_against_the_page_text_gaylord():
+    page = "Meals are subject to a taxable 26% service charge and sales tax of 7.5%."
+    src = R3.build_source([page])
+    fig = {"id": "F1", "field": "Admin_Fee_Pct", "kind": "pct", "value": "26", "where": []}
+    assert R3.check_figure(fig, {"status": "not_found", "quote": ""}, src) == (True, "", "text")
+    fig2 = dict(fig, value="31")
+    assert not R3.check_figure(fig2, {"status": "not_found", "quote": ""}, src)[0]      # canary: not printed
+
+
+def test_not_found_price_is_NOT_rescued_by_a_text_search():
+    src = R3.build_source(["Ballroom rental fee: $6,000 on Saturdays. " * 3])
+    fig = {"id": "F1", "field": "Venue_Fee", "kind": "price", "value": "6000", "where": []}
+    assert not R3.check_figure(fig, {"status": "not_found", "quote": ""}, src)[0]
+
+
+def test_percent_in_price_field_and_price_in_percent_field_are_rejected():
+    assert not _chk("Venue_Fee", "22", "price", "a 22% service charge applies", "a 22% service charge applies. " * 3)[0]
+    assert not _chk("Service_Fee_Pct", "22", "pct", "service $22 per guest", "service $22 per guest. " * 3)[0]
+
+
+# ── a missing PyMuPDF raises, never silently returns empty text ──────────────
+
+def test_missing_fitz_raises_not_empty(monkeypatch):
+    import builtins
+    real = builtins.__import__
+
+    def fake(name, *a, **k):
+        if name == "fitz":
+            raise ImportError("no fitz here")
+        return real(name, *a, **k)
+
+    monkeypatch.setattr(builtins, "__import__", fake)
+    with pytest.raises(RuntimeError, match="PyMuPDF"):
+        R3.pdf_pages_text(b"%PDF-1.4 anything")
+
+
+def test_wrong_fitz_package_or_unreadable_pdf_raises(monkeypatch):
+    with pytest.raises(RuntimeError, match="could not be read"):
+        R3.pdf_pages_text(b"%PDF-1.4 this is not a pdf at all")
+    import types
+    monkeypatch.setitem(sys.modules, "fitz", types.ModuleType("fitz"))
+    with pytest.raises(RuntimeError, match="not PyMuPDF"):
+        R3.pdf_pages_text(b"%PDF-1.4")
+
+
+def test_run_verify_propagates_the_missing_text_layer_error():
+    with pytest.raises(RuntimeError):
+        R3.run_verify(lambda *a: ({}, "", {}), "S", "V", [], [{"Venue_Fee": "1"}], b"not a pdf")
+
+
+def test_ocr_not_available_returns_none_so_photos_stay_self_reported():
+    out = R3.ocr_image_pages(b"x", [0])
+    assert out is None or isinstance(out, dict)
+
+
+def test_run_verify_with_injected_ocr_marks_photo_figures_ocr_and_without_marks_unverified():
+    import fitz
+    doc = fitz.open()
+    doc.new_page()                                   # one blank page = image-only
+    pdf = doc.tobytes()
+    row = {"Venue_Space_Name": "Hall", "Venue_Fee": "16000"}
+    reply = {"figures": [{"id": "F1", "status": "found", "quote": "Grand Foyer $16,000", "page": 1,
+                          "ocr_line": "Grand Foyer $16,000"}]}
+    call = lambda s, u, m: (reply, "", {})
+    out = R3.run_verify(call, "S", "V", [], [dict(row)], pdf, ocr_fn=lambda b, idx: None)
+    assert out["results"]["F1"]["status"] == "unverified" and out["results"]["F1"]["mode"] == "self-reported"
+    r2 = dict(row)
+    out = R3.run_verify(call, "S", "V", [], [r2], pdf, ocr_fn=lambda b, idx: {0: "Grand Foyer  $16,000 hall fee"})
+    assert out["results"]["F1"]["status"] == "ocr" and out["ocr_available"] and r2["Venue_Fee"] == "16000"
+    # canary: the planted wrong value $25,000 with the same photo
+    r3_ = {"Venue_Space_Name": "Hall", "Venue_Fee": "25000"}
+    reply2 = {"figures": [{"id": "F1", "status": "found", "quote": "Grand Foyer $25,000", "page": 1,
+                           "ocr_line": "Grand Foyer $25,000"}]}
+    out = R3.run_verify(lambda s, u, m: (reply2, "", {}), "S", "V", [], [r3_], pdf,
+                        ocr_fn=lambda b, idx: {0: "Grand Foyer  $16,000 hall fee"})
+    assert out["results"]["F1"]["status"] == "unverified" and r3_["Venue_Fee"] == "25000"
+
+
+# ── pricing output equals today's: verify never alters a stored field ────────
+
+def test_run_verify_leaves_every_original_field_identical_with_every_check_failing():
+    rows = [{"Venue_Space_Name": "Hall", "Day_of_Week": "Saturday", "Month": "June", "Venue_Fee": "9,999",
+             "FB_Min": "45000", "Admin_Fee_Pct": "22", "Tax_Pct": "8.875", "Max_Capacity_Seated": "300",
+             "Notes": "x"}]
+    ent = [{"venue_space": {"value": "Hall"}, "venue_fee_high_sat": {"value": "9,999"},
+            "admin_fee_pct": "22", "max_capacity_seated": {"value": "300", "confidence": "high"}}]
+    before = json.loads(json.dumps([rows, ent]))
+    out = R3.run_verify(lambda s, u, m: ({"figures": []}, "", {}), "S", "V", ent, rows, _pdf("Nothing relevant here at all. " * 3))
+    after_rows = [{k: v for k, v in r.items() if k not in ("Verify_Status", "Flagged_Prices")} for r in rows]
+    after_ent = []
+    for e in ent:
+        after_ent.append({k: v for k, v in e.items() if k != "_verify"})
+    assert [after_rows, after_ent] == before
+    assert out["flagged"] and all(f["kept"] for f in out["flagged"])
+    assert all(v["status"] == "unverified" for v in rows[0]["Verify_Status"].values())
+
+
+# ── lodging: wider policy words, still not a room block ──────────────────────
+
+def test_lodging_hotel_and_accommodations_wording_is_kept():
+    for q in ("The Inn is a 5-star hotel with 24 guest rooms", "85 accommodations on property",
+              "Rent the whole estate for a 3-night stay"):
+        f, _ = R3.validate_extras_v3({"lodging_on_site": {"value": "yes", "source_quote": q}}, q + " and a ballroom.")
+        assert f and f["lodging_on_site"]["value"] == "yes", q
+
+
+def test_CANARY_room_block_at_a_nearby_hotel_is_still_not_lodging():
+    q = "We recommend a room block at the nearby hotel"
+    f, _ = R3.validate_extras_v3({"lodging_on_site": {"value": "yes", "source_quote": q}}, q + ". More text.")
+    assert f is None or f["lodging_on_site"]["value"] == "unknown"

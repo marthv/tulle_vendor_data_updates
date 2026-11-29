@@ -192,7 +192,8 @@ _CATERER_POLICY = re.compile(
     re.I | re.S)
 _LODGING_YES = re.compile(
     r"\bovernight|\blodging\b|\bsuites?\b|\bcottages?\b|\bcabins?\b|\bvillas?\b|\bguest\s+rooms?\b|\bsleeps?\s+\d|\bon-?site\s+(?:hotel|lodging|accommodations?|rooms?|suites?)"
-    r"|\b\d+\s+(?:[\w-]+\s+){0,2}(?:guest\s+)?(?:rooms|suites|bedrooms)\b|\bbed\s+and\s+breakfast\b|\binn\s+rooms?\b",
+    r"|\b\d+\s+(?:[\w-]+\s+){0,2}(?:guest\s+)?(?:rooms|suites|bedrooms)\b|\bbed\s+and\s+breakfast\b|\binn\s+rooms?\b"
+    r"|\bhotel\b|\baccommodations?\b|\b\d+[- ]nights?\b|\bnights?\b",
     re.I)
 _LODGING_NO = re.compile(
     r"\b(?:do(?:es)?\s+not|don't|doesn't|cannot|can't|no)\s+(?:allow|permit|offer|have|provide|available)?\W*(?:\w+\W+){0,3}"
