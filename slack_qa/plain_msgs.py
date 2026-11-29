@@ -60,8 +60,7 @@ def cant_cause(text: str) -> str:
 
 
 def before_fail_reason(text: str, fails=None) -> str:
-    known = [CODES[m.group(1)] for f in [*(fails or []), text] for m in [re.search(r"([A-Z][A-Z_]{3,})", str(f))]
-             if m and m.group(1) in CODES]
+    known = [CODES[c] for f in [*(fails or []), text] for c in re.findall(r"\b([A-Z][A-Z_]{3,})\b", str(f)) if c in CODES]
     return "; ".join(dict.fromkeys(known[:2])) or "a result the check did not expect, see Details"
 
 

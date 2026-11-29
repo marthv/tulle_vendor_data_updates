@@ -744,7 +744,7 @@ class Interactions:
         """before / after of the independent checker for this card. Anything that goes wrong is "couldn't check", never a pass."""
         try:
             return getattr(self._checker_obj(), which)("queue", p["id"], p.get("payload") or {}) or \
-                {"ok": False, "text": "couldn't check (no answer)"}
+                {"ok": False, "cant": True, "text": "couldn't check (no answer)"}
         except Exception as e:  # noqa: BLE001
             log.exception("queue %s-check failed", which)
             return {"ok": False, "cant": True, "text": f"couldn't check ({type(e).__name__})"}
