@@ -40,8 +40,19 @@ USAGE = ("I couldn't read that as a lookup. Try exactly `@Tulle Bot look up user
          "to the channel).")
 
 
+_INVISIBLE = re.compile(r"[​-‍⁠﻿]")
+
+
+def _clean(question: str) -> str:
+    """Owner 2026-11-28: an email copied out of Slack ("Sharron Chu (x@y.com) clicked ...") can carry invisible
+    characters, a no-break space or a trailing full stop, and the lookup then failed. Normalise before matching."""
+    q = MAILTO.sub(lambda m: m.group(1), question or "")
+    q = _INVISIBLE.sub("", q).replace(" ", " ")
+    return q.strip().rstrip(".,;:!)").strip()
+
+
 def parse(question: str) -> dict | None:
-    q = MAILTO.sub(lambda m: m.group(1), question or "").strip()
+    q = _clean(question)
     m = LOOKUP.match(q) or WHAT_SEE.match(q)
     if not m:
         return None
@@ -56,7 +67,7 @@ def parse(question: str) -> dict | None:
 def near_miss(question: str) -> bool:
     """Looks like a lookup (verb + an email or 'user N') but didn't parse: answer with a private usage hint rather
     than sending a customer's email on to the model and a public reply (QA 11-21)."""
-    q = MAILTO.sub(lambda m: m.group(1), question or "")
+    q = _clean(question)
     return bool(LOOKUP_VERB.match(q) and NEAR_TARGET.search(q))
 
 

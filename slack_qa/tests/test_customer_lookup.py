@@ -139,7 +139,7 @@ def test_zero_id_is_never_sent(monkeypatch, q):
     assert b.handle(mention(q, user=OWNER)) == "lookup:invalid"       # requests.post would raise if called
 
 
-@pytest.mark.parametrize("q", ["look up jane@x.com.", "look up jane@x.com please",
+@pytest.mark.parametrize("q", ["look up jane@x.com please",
                                "can you look up user 34819 for me", "check user 34819's payments"])
 def test_near_miss_gets_private_hint_and_never_reaches_the_model(monkeypatch, q):
     b, slack, store = make_bot()
