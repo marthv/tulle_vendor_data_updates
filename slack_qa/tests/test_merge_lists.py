@@ -473,3 +473,110 @@ def test_settle_waits_while_the_card_is_in_another_threads_precheck(L, how):
         L.it._verifying_local.add(cid)
     assert L.it.lists._settle(run, item) == "wait"
     assert item["status"] == "active" and not L.store.meta("merge_queue_paused")
+
+
+# --- 2026-11-29: a restart leaves the active item's card stale; the list must continue or pause visibly, never wait silently ----
+@pytest.fixture
+def S(L, monkeypatch):
+    """One-pair list, approved while the queue is held (card queued, item active+approved), then 'restarted' with the card left in
+    `status` and a stale 'checking' marker. Returns (new Interactions, store, card id, set_state)."""
+    l = lst(n=1)
+    L.all_rows(l)
+    monkeypatch.setenv("MERGE_HOLD", "a PDF batch is running")
+    ts = L.post_card(l)
+    L.approve(ts, "t-list")
+    assert L.ep.calls == []
+    monkeypatch.delenv("MERGE_HOLD")
+    cid = L.run()["items"][0]["card"]
+
+    def restart(status, unknown_from="applying", age_min=60):
+        st = Store(L.store.path)
+        c = st._data["proposals"][cid]
+        old = (datetime.now(timezone.utc) - timedelta(minutes=age_min)).isoformat()
+        c.update(status=status, status_at=old, decided_at=old, checking={"at": old, "entry": {}})
+        c.pop("queued", None)
+        st._data["queue"] = []
+        if status == "unknown":
+            c["unknown_from"] = unknown_from
+        st._save()
+        it2 = L.build(store=st)
+        return it2, st
+    L.restart, L.cid = restart, cid
+    return L
+
+
+def test_restart_mid_check_stale_marker_continues(S):
+    it2, st = S.restart("applied")                          # the merge landed and its after-check was cut off
+    assert it2.lists.step() == "finished"
+    assert st.meta(ml.RUN_KEY)["items"][0]["status"] == "merged"
+    assert not st.get(S.cid).get("checking") and S.ep.calls == []
+
+
+def test_restart_mid_apply_that_landed_counts_merged_and_is_not_resent(S):
+    S.rows["V11"]["merged_into"] = "V10"                    # the live listing shows it merged
+    it2, st = S.restart("applying")
+    assert it2.lists.step() == "finished"
+    assert st.meta(ml.RUN_KEY)["items"][0]["status"] == "merged"
+    assert S.ep.calls == [] and not st.get(S.cid).get("checking")
+    assert st.get(S.cid)["status"] == "applied"
+
+
+def test_restart_mid_apply_that_did_not_land_reruns_through_the_checks(S):
+    it2, st = S.restart("applying")
+    it2.status_fns = {"merge": lambda p: {"state": "none", "text": "No merge recorded."}}
+    assert it2.lists.step() == "finished"                  # re-approved once: price check, queue, before/after checks, then merged
+    item = st.meta(ml.RUN_KEY)["items"][0]
+    assert item["status"] == "merged"
+    assert [c[1] for c in S.ep.calls] == ["apply"]         # sent exactly once, and only now
+    assert st.get(S.cid)["status"] == "applied"
+
+
+def test_restart_mid_apply_recheck_says_applied_counts_merged(S):
+    it2, st = S.restart("applying")
+    it2.status_fns = {"merge": lambda p: {"state": "applied", "text": "Recorded."}}
+    assert it2.lists.step() == "finished"
+    assert st.meta(ml.RUN_KEY)["items"][0]["status"] == "merged" and S.ep.calls == []
+
+
+def test_restart_mid_apply_partial_is_a_visible_pause_with_a_link_and_nothing_resent(S):
+    it2, st = S.restart("applying")
+    it2.status_fns = {"merge": lambda p: {"state": "partial", "text": "Half done."}}
+    assert it2.lists.step() != "waiting"
+    item = st.meta(ml.RUN_KEY)["items"][0]
+    assert item["status"] == "paused" and st.meta("merge_queue_paused") and S.ep.calls == []
+    assert any("Paused in merge list" in t for t in S.texts())
+
+
+def test_unreadable_listings_after_a_restart_wait_a_few_tries_then_pause_visibly(S):
+    def boom(vids):
+        raise RuntimeError("xano down")
+    it2, st = S.restart("unknown")
+    it2.lists._lookup = boom
+    assert [it2.lists.step(), it2.lists.step()] == ["waiting", "waiting"]
+    it2.lists.step()
+    assert st.meta(ml.RUN_KEY)["items"][0]["status"] == "paused" and S.ep.calls == []
+    assert any("Paused in merge list" in t for t in S.texts())
+
+
+def test_a_card_queued_behind_an_unknown_one_is_a_visible_pause_not_a_silent_wait(S):
+    other = S.store.create("merge", "tz", "w", "why", "n", {"survivor": "V90", "losers": ["V91"], "counts": {}}, key="kz",
+                           plain={"headline": "h", "why": "w", "happens": "z."})["id"]
+    S.store._data["proposals"][other]["status"] = "unknown"
+    S.store._save()
+    it2 = S.build(store=Store(S.store.path))
+    assert it2.lists.step() != "waiting"
+    assert it2.store.meta(ml.RUN_KEY)["items"][0]["status"] == "paused"
+    assert any("queued behind another one" in str(m) or "Paused in merge list" in t for m in S.slack.of("chat.postMessage") for t in [m["text"]])
+
+
+def test_the_same_item_waiting_over_ten_minutes_posts_one_still_waiting_line(S, monkeypatch):
+    monkeypatch.setenv("MERGE_HOLD", "a PDF batch is running")
+    it = S.it
+    assert it.lists.step() == "waiting"                                   # first wait stamps the start time
+    run = it.store.meta(ml.RUN_KEY)
+    run["items"][0]["wait_since"] = (it.clock() - timedelta(minutes=11)).isoformat(timespec="seconds")
+    it.store.set_meta(ml.RUN_KEY, run)
+    n0 = len([t for t in S.texts() if "Still waiting on" in t])
+    assert it.lists.step() == "waiting" and it.lists.step() == "waiting"
+    notes = [t for t in S.texts() if "Still waiting on" in t]
+    assert len(notes) == n0 + 1 and "Still waiting on" in notes[-1]

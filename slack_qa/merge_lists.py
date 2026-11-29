@@ -16,7 +16,7 @@ import logging
 import re
 import threading
 from collections import Counter
-from datetime import timezone
+from datetime import datetime, timezone
 from pathlib import Path
 
 import cards
@@ -57,7 +57,20 @@ def before_fail_reason_of(note: str) -> str:
     return note[i:].rstrip("_ ")[:300] if i >= 0 else note[:300]
 
 
+WAIT_NOTE_S = 600                  # one thread line when the same item has waited this long
 MAX_TRIES = 3                       # live reads that fail this many times in a row pause the list
+
+
+def _age_s(iso) -> float:
+    try:
+        return (datetime.now(timezone.utc) - datetime.fromisoformat(str(iso))).total_seconds()
+    except (TypeError, ValueError):
+        return 0.0
+
+
+def pm_name(card: dict) -> str:
+    import plain_msgs as pm
+    return pm.venue_name(card)
 
 
 class ListError(ValueError):
@@ -521,16 +534,38 @@ class ListRunner:
         return t or "The price check gave no usable answer."
 
     def _settle(self, run: dict, item: dict) -> str:
-        """The item in flight: wait while its card is queued or running; applied = merged; anything else = a problem."""
-        p = self.it.store.get(item.get("card") or "")
+        """The item in flight: wait while its card is queued or running IN THIS PROCESS; applied = merged; anything else = a
+        problem (a visible pause). A card nobody is working on any more (a restart left it) is never waited on silently
+        (owner 2026-11-29, list kate-1129 stalled after restarts)."""
+        it = self.it
+        p = it.store.get(item.get("card") or "")
         if not p:
             self._problem(run, item, "The merge card disappeared.", None)
             return "next"
+        live = p["id"] in it._inflight or p["id"] in it._verifying_local
         st = p.get("status")
+        if not live:
+            # a restart-leftover 'checking' marker means nothing without a worker. Cards that were never sent (pending / dry_run /
+            # partial) keep it: _recover_restart puts those back on the queue and pauses with its own message.
+            if p.get("checking") and st not in ("pending", "dry_run", "partial"):
+                it.store.clear_checking(p["id"])
+                p = it.store.get(p["id"]) or p
+            if st in ("applying", "undoing") and _age_s(p.get("status_at")) > config.stale_apply_min() * 60:
+                it.store.sweep_stale(config.stale_apply_min())        # cut off by a restart: becomes 'unknown' (never 'failed')
+                p = it.store.get(p["id"]) or p
+            st = p.get("status")
+            if st == "unknown":
+                return self._settle_unknown(run, item, p)
         if st in ("queued", "applying", "undoing"):
-            return "wait"
-        if p.get("checking") or p["id"] in self.it._inflight or p["id"] in self.it._verifying_local:
-            return "wait"                          # another thread has taken it off the queue and is in its pre-check (QA 11-29 #2)
+            blocker = None if live or st != "queued" else self._unknown_blocker(p)
+            if blocker:                                    # the queue cannot start this card: say so now, never wait silently
+                self._problem(run, item, f"This merge is queued behind another one whose result is not known ({pm_name(blocker)}). "
+                                         f"Look at that card (Re-check or Undo), then press Resume. {self._link(blocker)}", p)
+                return "next"
+            return self._waiting(run, item, p)
+        if live or (p.get("checking") and st in ("pending", "dry_run", "partial")):
+            return self._waiting(run, item, p)      # another thread has taken it off the queue and is in its pre-check (QA 11-29 #2)
+        item.pop("wait_since", None)
         if st == "applied":
             pause = self.it.store.meta("merge_queue_paused") or {}
             if pause and pause.get("card") == p["id"]:                         # applied, but its after-check stopped the queue
@@ -551,6 +586,90 @@ class ListRunner:
         why = item.get("why") or p.get("result_text") or p.get("queue_note") or ""
         self._problem(run, item, f"This merge did not go through (card is {st}; {item.get('out') or 'no answer'}). {why}".strip(), p)
         return "next"
+
+    def _unknown_blocker(self, p: dict) -> dict | None:
+        """Another merge card the queue is refusing to run behind: half-done or unknown (see Interactions._wait_reason)."""
+        if not config.merge_queue():
+            return None
+        live = self.it._inflight | self.it._verifying_local
+        return next((q for q in self.it.store.all() if q.get("kind") == "merge" and q.get("status") in ("partial", "unknown")
+                     and q.get("id") != p["id"] and q["id"] not in live), None)
+
+    def _link(self, card: dict) -> str:
+        import plain_msgs as pm
+        return pm.card_link(self.it.store.with_thread(card), pm.venue_name(card))
+
+    def _settle_unknown(self, run: dict, item: dict, p: dict) -> str:
+        """The card's result is not known (a restart cut it off). Evidence = the live listings (table 11), not the card:
+        every loser merged into the survivor -> merged (never re-sent). Else the existing Re-check (ep578 status): applied -> merged;
+        none -> approved reset so the normal path re-runs price check, queue, before/after checks; partial / unknown -> a visible pause."""
+        it = self.it
+        pl = p.get("payload") or {}
+        sv, losers = str(pl.get("survivor") or item["survivor"]), [str(x) for x in (pl.get("losers") or item.get("use") or item["losers"])]
+        try:
+            rows = self.lookup([sv] + losers)
+        except Exception as e:  # noqa: BLE001
+            item["settle_tries"] = item.get("settle_tries", 0) + 1
+            log.warning("merge list: live read for an unknown card failed (%s), try %s", type(e).__name__, item["settle_tries"])
+            if item["settle_tries"] >= MAX_TRIES:
+                self._problem(run, item, "A restart cut this merge off and I could not read the live listings to see whether it went "
+                                         "through. It was not sent again.", p)
+                return "next"
+            self._save(run, progress=False)
+            return "wait"
+        if losers and all(_merged_into(rows.get(x)) == sv for x in losers):
+            q, _ = it.store.transition(p["id"], {"unknown"}, "applied", "list", result_text="The live listings show every duplicate "
+                                       "already merged into the survivor (checked after a restart).")
+            if q:
+                it._refresh(q)
+            item.update(status="merged", why="merged before a restart; confirmed on the live listings")
+            item.pop("wait_since", None)
+            self._save(run)
+            return "next"
+        it._mute.on = True
+        try:
+            out = it._recheck(p, run["approver"], run["channel"], run["thread"])
+        finally:
+            it._mute.on = False
+        q = it.store.get(p["id"]) or p
+        st = q.get("status")
+        if st == "applied":
+            return self._settle(run, item)
+        if st == "pending":
+            item["approved"] = False                     # not merged: the normal path re-runs the price check, the queue and both checks
+            return self._settle(run, item)
+        self._problem(run, item, f"A restart cut this merge off and I cannot tell whether it went through ({out}; card is {st}). "
+                                 f"It was not sent again. {q.get('result_text') or ''}".strip(), q)
+        return "next"
+
+    def _waiting(self, run: dict, item: dict, p: dict) -> str:
+        """Keep waiting, but say so once in the thread when the same item has waited more than WAIT_NOTE_S."""
+        now = self.it.clock()
+        since = item.get("wait_since")
+        if not since or item.get("wait_card") != p["id"]:
+            item["wait_since"], item["wait_card"] = now.isoformat(timespec="seconds"), p["id"]
+            item.pop("wait_noted", None)
+            self._save(run, progress=False)
+            return "wait"
+        try:
+            waited = (now - datetime.fromisoformat(since)).total_seconds()
+        except (TypeError, ValueError):
+            waited = 0
+        if waited > WAIT_NOTE_S and not item.get("wait_noted"):
+            item["wait_noted"] = True
+            self._save(run, progress=False)
+            import plain_msgs as pm
+            try:
+                row = (self.lookup([item["survivor"]]) or {}).get(item["survivor"]) or {}
+            except Exception:  # noqa: BLE001
+                row = {}
+            nm, stt = pm.venue_name(p, item["survivor"]), str(row.get("State") or "").strip()
+            try:
+                self.it.slack.post_message(run["channel"], f"Still waiting on {nm}{f' ({stt})' if stt else ''} - {self._link(p)}",
+                                           thread_ts=run.get("thread"))
+            except Exception:  # noqa: BLE001 - a courtesy note
+                log.warning("merge list wait note not posted")
+        return "wait"
 
     def _problem(self, run: dict, item: dict, why: str, card: dict | None) -> None:
         """Anything but a clean merge or a clean skip: this item is 'paused' and the whole queue stops until Resume."""
