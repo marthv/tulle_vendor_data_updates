@@ -7309,6 +7309,11 @@
       "affects": [
         "EXP-2026-11-planner-context-first"
       ]
+    },
+    {
+      "date": "2026-11-29",
+      "what": "Extraction: reader fixes 68a92a6 live ~03:50 UTC with TULLE_READER_FIXES_CURRENCY=1 + TULLE_READER_FIXES_TOKENS=1 on extraction-batch, batch-worker-cron, batch-ingest, Tulle Admin Dash (new extractions only). Currency: non-USD price sheets are no longer stored as dollars (blind paid check 11/11 foreign caught, 0/18 USD flagged). Tokens: output cap scales with page count (17-page P141 needed 18,489 > old 16,000). Hourly fix stays OFF (4/38 wrong hourly labels). Affects prices on venues re-read in the upcoming backlog re-run.",
+      "affects": []
     }
   ]
 }
