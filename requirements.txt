@@ -16,3 +16,4 @@ pillow>=10.0.0
 beautifulsoup4>=4.12.0
 praw>=7.7.0
 tzdata>=2024.1
+rapidocr-onnxruntime>=1.2.3,<2.0   # local OCR for photo / scanned pages (reader verify step); pip only, no system binary

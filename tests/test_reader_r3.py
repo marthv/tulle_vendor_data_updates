@@ -290,11 +290,11 @@ def test_image_pdf_with_local_ocr_is_marked_ocr():
     assert f["outside_caterer_allowed"]["value"] == "no" and f["source"] == "ocr"
 
 
-def test_quote_spanning_table_columns_is_kept_by_word_coverage():
+def test_quote_spanning_table_columns_is_no_longer_kept_by_word_coverage():  # round 5: contiguous only
     page = "Outside caterers | Lodging | Parking\nNot permitted | 24 guest rooms | On site\nCatering  provided by house chef"
     raw = {"outside_caterer_allowed": {"value": "no", "source_quote": "Outside caterers Not permitted"}}
     f, _ = R3.validate_extras_v3(raw, page)
-    assert f is not None and f["outside_caterer_allowed"]["value"] == "no"
+    assert f is None or f["outside_caterer_allowed"]["value"] == "unknown"
 
 
 def test_CANARY_invented_quote_with_words_not_in_the_pdf_is_still_dropped():
