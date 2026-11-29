@@ -193,9 +193,6 @@ def apply_prompt_additions(summary_prompt, pricing_prompt, pricing_prompt_direct
         marker = "Return this JSON for VENUES"
         if marker in sp:
             sp = sp.replace(marker, _EXTRAS_RULE + marker, 1)
-    if reader_r2.quotes_enabled():
-        pp = reader_r2.add_quotes_rule(pp)
-        pd = reader_r2.add_quotes_rule(pd)
     if hourly_enabled():
         pp = pp.replace(_HOURLY_OLD, _HOURLY_NEW, 1)
         pd = pd.replace(_HOURLY_OLD, _HOURLY_NEW, 1)

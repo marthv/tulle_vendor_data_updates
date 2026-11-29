@@ -30,7 +30,7 @@ out = {"summary": E.SUMMARY_PROMPT, "pricing": E.PRICING_PROMPT, "direct": E.PRI
        "k": E._build_merged_batch_request("f1", "P1", "V1", "Venue", category=E.CAT_PHOTOGRAPHY)}
 print(json.dumps(out, sort_keys=True))
 """
-FLAGS = ("TULLE_READER_EXTRAS", "TULLE_READER_EXTRAS_SEPARATE", "TULLE_READER_QUOTES",
+FLAGS = ("TULLE_READER_VERIFY", "TULLE_READER_ROOMS_PLUS", "TULLE_READER_EXTRAS", "TULLE_READER_EXTRAS_SEPARATE", "TULLE_READER_QUOTES",
          "TULLE_READER_IMAGE_WRAP", "TULLE_READER_FIXES_HOURLY", "TULLE_READER_FIXES_TOKENS",
          "TULLE_READER_FIXES_CURRENCY", "TULLE_READER_FIXES_INCLUDED_FEE")
 
@@ -69,15 +69,9 @@ def test_extras_separate_leaves_summary_and_pricing_byte_identical(base_tree):
         assert on == base, "separate mode must not change any prompt or request"
 
 
-def test_quotes_appends_only_to_the_pricing_prompts(base_tree):
-    base, on = _dump(base_tree), _dump(ROOT, {"TULLE_READER_QUOTES": "1"})
-    assert on["pricing"] == base["pricing"] + R2.QUOTES_RULE
-    assert on["direct"] == base["direct"] + R2.QUOTES_RULE
-    assert on["summary"] == base["summary"] and on["class"] == base["class"]
-    assert on["merged"].startswith(base["merged"].split("================= TASK B")[0])
-    # the original instructions are untouched: the old text is a strict prefix of the new
-    assert on["direct"].startswith(base["direct"])
-    assert on["k"] == base["k"]
+def test_quotes_flag_is_retired_and_no_longer_touches_any_prompt(base_tree):
+    """Round 3: quotes inside the pricing prompts changed prices. The flag must now do nothing."""
+    assert _dump(ROOT, {"TULLE_READER_QUOTES": "1"}) == _dump(base_tree)
 
 
 # ── (b) quote check, with canaries ───────────────────────────────────────────
@@ -306,11 +300,10 @@ def test_pricing_step_ceiling(monkeypatch):
     assert E._pricing_step_max_tokens(b64) == 28000                     # 2000/page, was cut at 8000
     monkeypatch.setattr(RF, "pdf_page_count", lambda b: None)
     assert E._pricing_step_max_tokens(b64) == 32000
-    monkeypatch.delenv("TULLE_READER_FIXES_TOKENS")
-    monkeypatch.setenv("TULLE_READER_QUOTES", "1")                      # quotes add output
-    monkeypatch.setattr(RF, "pdf_page_count", lambda b: 14)
-    assert E._pricing_step_max_tokens(b64) == 28000
     assert RF.call_timeout_for(28000) == RF.LONG_CALL_TIMEOUT_S
+    monkeypatch.delenv("TULLE_READER_FIXES_TOKENS")
+    monkeypatch.setenv("TULLE_READER_QUOTES", "1")                      # retired: adds no output now
+    assert E._pricing_step_max_tokens(b64) == 8000
 
 
 def test_batch_pricing_request_ceiling(monkeypatch):
@@ -370,11 +363,11 @@ def test_flagged_prices_column_written_only_when_it_exists(core, monkeypatch):
     E, posted = core
     row = _row(Venue_Fee="5500", Price_Quotes={"Venue_Fee": {"quote": "$18,000", "page": 1}})
     R2.check_price_quotes([row])
-    monkeypatch.delenv("TULLE_READER_QUOTES", raising=False)
+    monkeypatch.delenv("TULLE_READER_VERIFY", raising=False)
     monkeypatch.setenv("TULLE_T37_FLAGGED", "1")
     E._post_pricing_grid([row], "P1", "V1", "Hall", "2026-11-29T00:00:00")
     assert "Flagged_Prices" not in posted[0] and posted[0]["Venue_Fee"] == ""   # _clean turns "Not listed" into blank, as for every row
-    monkeypatch.setenv("TULLE_READER_QUOTES", "1")
+    monkeypatch.setenv("TULLE_READER_VERIFY", "1")
     E._post_pricing_grid([row], "P1", "V1", "Hall", "2026-11-29T00:00:00")
     assert json.loads(posted[1]["Flagged_Prices"])[0]["field"] == "Venue_Fee"
     monkeypatch.setenv("TULLE_T37_FLAGGED", "0")

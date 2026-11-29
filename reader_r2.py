@@ -37,7 +37,11 @@ def extras_separate_enabled():
 
 
 def quotes_enabled():
-    return _flag(QUOTES_FLAG)
+    """RETIRED in round 3 (2026-11-29): asking for quotes inside the pricing prompts changed
+    the model's prices, so the pricing prompts are now byte-identical to origin/main whatever
+    this variable says. The quote check lives in reader_r3 (TULLE_READER_VERIFY), a separate
+    step run after pricing."""
+    return False
 
 
 def image_wrap_enabled():
@@ -70,7 +74,12 @@ def add_quotes_rule(prompt):
     return prompt + QUOTES_RULE
 
 
-_NUM_RE = re.compile(r"(?<![\w.])(\d{1,3}(?:,\d{3})+|\d+)(?:\.(\d+))?\s*([kK])?(?![\w])")
+# A number may touch a unit: "$295pp", "$15pp++", "$300/hr", "45pph", "10%", "1.8k". Letters may
+# follow it only when they are one of these units (never "5th", "3rd", "2x4").
+_UNIT_AFTER = r"(?:pph|pp|hrs?|ea|pax|pers|ppl)(?![A-Za-z0-9])"
+_NUM_RE = re.compile(
+    r"(?<![\w.])(\d{1,3}(?:,\d{3})+|\d+)(?:\.(\d+))?\s*([kK](?![A-Za-z]))?"
+    r"(?=" + _UNIT_AFTER + r"|(?![A-Za-z0-9]))")
 
 
 def numbers_in(text):
@@ -182,7 +191,7 @@ _CATERER_POLICY = re.compile(
     r"|no\s+outside|not\s+(?:allow|permit)\w*\s+(?:outside|external)|all\s+(?:food|catering)\s+(?:is\s+)?(?:provided|prepared)",
     re.I | re.S)
 _LODGING_YES = re.compile(
-    r"\bovernight|\bguest\s+rooms?\b|\bsleeps?\s+\d|\bon-?site\s+(?:hotel|lodging|accommodations?|rooms?|suites?)"
+    r"\bovernight|\blodging\b|\bsuites?\b|\bcottages?\b|\bcabins?\b|\bvillas?\b|\bguest\s+rooms?\b|\bsleeps?\s+\d|\bon-?site\s+(?:hotel|lodging|accommodations?|rooms?|suites?)"
     r"|\b\d+\s+(?:[\w-]+\s+){0,2}(?:guest\s+)?(?:rooms|suites|bedrooms)\b|\bbed\s+and\s+breakfast\b|\binn\s+rooms?\b",
     re.I)
 _LODGING_NO = re.compile(
@@ -259,7 +268,7 @@ def _yn_checked(obj, policy_re, norm_text, allowed, extra=None, reject_re=None, 
     return out
 
 
-def validate_extras_v2(raw, pdf_text):
+def validate_extras_v2(raw, pdf_text, caterer_policy=None):
     """Clean the separate-call reply into the stored extra_facts shape. `pdf_text` is the PDF's
     text layer ('' when unreadable: then no yes/no can be verified and all become unknown).
     Returns (facts_or_None, dropped) where dropped lists {field, why} for the log."""
@@ -268,7 +277,7 @@ def validate_extras_v2(raw, pdf_text):
     norm = _norm_ws(pdf_text)
     dropped = []
 
-    oc = _yn_checked(raw.get("outside_caterer_allowed"), _CATERER_POLICY, norm, _YN_VALUES, "condition")
+    oc = _yn_checked(raw.get("outside_caterer_allowed"), caterer_policy or _CATERER_POLICY, norm, _YN_VALUES, "condition")
     _w = oc.pop("dropped", None)
     if _w:
         dropped.append({"field": "outside_caterer_allowed", "why": _w})
@@ -344,7 +353,13 @@ def validate_extras_v2(raw, pdf_text):
 
 _HEIF_BRANDS = (b"heic", b"heix", b"hevc", b"hevx", b"heim", b"heis", b"mif1", b"msf1")
 MAX_IMAGE_SIDE = 2400
-MIN_IMAGE_SIDE = 300
+# Round 3: refusal is by real legibility, not by one short side. A 624x181 strip (P5600) is
+# legible; it is upscaled before reading. Only an image with fewer than MIN_IMAGE_PIXELS pixels,
+# or a longest side under MIN_IMAGE_LONG_SIDE, is refused.
+MIN_IMAGE_LONG_SIDE = 200
+MIN_IMAGE_PIXELS = 20000
+UPSCALE_TARGET_LONG_SIDE = 1600
+MAX_UPSCALE = 4.0
 
 
 def image_kind(data):
@@ -389,8 +404,12 @@ def wrap_images_to_pdf(data):
             im = im.convert("RGB")
     except Exception as e:
         return None, "unreadable image (%s: %s)" % (type(e).__name__, str(e)[:120])
-    if min(im.size) < MIN_IMAGE_SIDE:
+    if max(im.size) < MIN_IMAGE_LONG_SIDE or im.size[0] * im.size[1] < MIN_IMAGE_PIXELS:
         return None, "image too small to read (%dx%d)" % im.size
+    if max(im.size) < UPSCALE_TARGET_LONG_SIDE:
+        # upscale (bicubic/Lanczos, capped) so small print renders at a size the model can read
+        f = min(MAX_UPSCALE, UPSCALE_TARGET_LONG_SIDE / float(max(im.size)))
+        im = im.resize((max(1, int(im.size[0] * f)), max(1, int(im.size[1] * f))), Image.LANCZOS)
     if max(im.size) > MAX_IMAGE_SIDE:
         s = MAX_IMAGE_SIDE / float(max(im.size))
         im = im.resize((max(1, int(im.size[0] * s)), max(1, int(im.size[1] * s))), Image.LANCZOS)
