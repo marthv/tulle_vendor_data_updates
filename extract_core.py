@@ -1099,11 +1099,17 @@ def _non_venue_sentinel(parsed):
     return {"__non_venue__": True, "category": cat.strip() or 'unknown'}
 
 
+def _summary_max_tokens():
+    """Owner 2026-11-29: Powell Gardens and Caesars Palace failed with 'summary cut off at max_tokens=4000'. With
+    TULLE_READER_FIXES_TOKENS on, the summary step gets 8000 (only the ceiling changes; prompts are unchanged)."""
+    return 8000 if reader_fixes.tokens_enabled() else 4000
+
+
 def _extract_summary(client, pdf_b64, pdf_id, vendor_id, venue_name):
     parsed, note, usage = call_claude(
         client, pdf_b64, SUMMARY_PROMPT,
         f'First determine vendor_type (venue vs non-venue). If non-venue, return only the 2-field short-circuit. If venue, extract all pricing fields. PDF_ID="{pdf_id}", Vendor_ID="{vendor_id}", venue="{venue_name}". Return only JSON.',
-        max_tokens=4000
+        max_tokens=_summary_max_tokens()
     )
     if not parsed:
         return None, note, usage
@@ -2628,7 +2634,7 @@ def _build_batch_requests(file_id, pdf_id, vendor_id, venue_name, page_count=Non
         {
             "custom_id": f"{pdf_id}__p1",
             "params": {
-                "model": _MODEL_SONNET, "max_tokens": 4000, "system": SUMMARY_PROMPT,
+                "model": _MODEL_SONNET, "max_tokens": _summary_max_tokens(), "system": SUMMARY_PROMPT,
                 "messages": [{"role": "user", "content": [
                     doc_block,
                     {"type": "text", "text": (
@@ -3794,7 +3800,7 @@ def validate_merge(pdf_ids, log=None):
             continue
         try:
             yield from emit("  running 3-pass…")
-            s1 = _sync(_MODEL_SONNET, 4000, SUMMARY_PROMPT, file_id, f'PDF_ID="{pid}". Return only JSON.')
+            s1 = _sync(_MODEL_SONNET, _summary_max_tokens(), SUMMARY_PROMPT, file_id, f'PDF_ID="{pid}". Return only JSON.')
             s3 = _sync(_MODEL_SONNET, 8000, PRICING_PROMPT_DIRECT, file_id, 'Extract all pricing. Return only the JSON array.')
             s4 = _sync(_MODEL_HAIKU, 1000, CLASSIFICATION_PROMPT, file_id, f'Classify "{vname}". Return only JSON.')
             yield from emit("  running merged (1 call)…")
