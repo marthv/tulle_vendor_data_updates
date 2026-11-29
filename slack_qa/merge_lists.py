@@ -214,9 +214,18 @@ def card_blocks(lst: dict, done: int | None, state: str = "", user: str = "") ->
     return f"Merge list {name}: {total} merges. Approve to queue them.", blocks
 
 
+UNCHECKED = "merged_unchecked"            # merged, but a restart cut off its after-check (owner 2026-11-29, QA fix 1)
+NOT_CHECKED = "Not checked:"              # prefix of the card note interactions._recover_restart writes for such a merge
+UNCHECKED_WORDS = "merged, after-check not completed"
+
+
+def _unchecked_part(c: Counter) -> str:
+    return f", {c[UNCHECKED]} {UNCHECKED_WORDS}" if c[UNCHECKED] else ""
+
+
 def progress_text(run: dict) -> str:
     c = Counter(i["status"] for i in run["items"])
-    t = f"Merge list {run['name']}: {c['merged']} of {len(run['items'])} merged, {c['paused']} paused"
+    t = f"Merge list {run['name']}: {c['merged']} of {len(run['items'])} merged{_unchecked_part(c)}, {c['paused']} paused"
     t += f", {c['skipped']} skipped" if c["skipped"] else ""
     at = str(run.get("updated") or run.get("started") or "")
     return t + (f" (last updated {at[11:16]} UTC)" if len(at) >= 16 else "")
@@ -226,7 +235,7 @@ def result_text(run: dict, link_for=None) -> str:
     c = Counter(i["status"] for i in run["items"])
     why = Counter(i.get("reason") or "other" for i in run["items"] if i["status"] == "skipped")
     skipped = f"{c['skipped']} skipped" + (f" ({', '.join(f'{n} {r}' for r, n in why.most_common())})" if why else "")
-    t = f"Merge list {run['name']} finished: {c['merged']} merged, {skipped}, {c['paused']} paused."
+    t = f"Merge list {run['name']} finished: {c['merged']} merged{_unchecked_part(c)}, {skipped}, {c['paused']} paused."
     held = [i for i in run["items"] if i["status"] == "skipped" and str(i.get("reason") or "") in PRICE_REASONS]
     if held:
         def _lk(i):
@@ -545,6 +554,10 @@ class ListRunner:
         live = p["id"] in it._inflight or p["id"] in it._verifying_local
         st = p.get("status")
         if not live:
+            if st == "applied":                      # the start-up order must not matter: a cut-off after-check is noted + paused first
+                it._recover_restart()                # (only for a merged card: a pending card with 'checking' may be another thread's)
+                p = it.store.get(p["id"]) or p
+                st = p.get("status")
             # a restart-leftover 'checking' marker means nothing without a worker. Cards that were never sent (pending / dry_run /
             # partial) keep it: _recover_restart puts those back on the queue and pauses with its own message.
             if p.get("checking") and st not in ("pending", "dry_run", "partial"):
@@ -568,7 +581,10 @@ class ListRunner:
         item.pop("wait_since", None)
         if st == "applied":
             pause = self.it.store.meta("merge_queue_paused") or {}
-            if pause and pause.get("card") == p["id"]:                         # applied, but its after-check stopped the queue
+            note = str(p.get("check_note") or "")
+            if note.startswith(NOT_CHECKED):                                   # merged, but a restart cut off its after-check
+                item.update(status=UNCHECKED, reason="after-check not completed", why=note[:300])
+            elif pause and pause.get("card") == p["id"]:                         # applied, but its after-check stopped the queue
                 item.update(status="paused", reason="check did not pass", why=str(pause.get("reason") or "")[:300])
             else:
                 item.update(status="merged")
@@ -600,9 +616,10 @@ class ListRunner:
         return pm.card_link(self.it.store.with_thread(card), pm.venue_name(card))
 
     def _settle_unknown(self, run: dict, item: dict, p: dict) -> str:
-        """The card's result is not known (a restart cut it off). Evidence = the live listings (table 11), not the card:
-        every loser merged into the survivor -> merged (never re-sent). Else the existing Re-check (ep578 status): applied -> merged;
-        none -> approved reset so the normal path re-runs price check, queue, before/after checks; partial / unknown -> a visible pause."""
+        """The card's result is not known (a restart cut it off). The Re-check (ep578 status) answers first:
+        applied -> merged (flagged "after-check not completed" when a restart cut that check off); none -> approved reset so the normal
+        path re-runs price check, queue, before/after checks (but never when the listings show it merged: pause); partial -> a visible
+        pause, whatever the listings say; unknown -> the live listings (table 11) decide: all merged = counted as not-checked, else a pause."""
         it = self.it
         pl = p.get("payload") or {}
         sv, losers = str(pl.get("survivor") or item["survivor"]), [str(x) for x in (pl.get("losers") or item.get("use") or item["losers"])]
@@ -617,18 +634,10 @@ class ListRunner:
                 return "next"
             self._save(run, progress=False)
             return "wait"
-        if losers and all(_merged_into(rows.get(x)) == sv for x in losers):
-            q, _ = it.store.transition(p["id"], {"unknown"}, "applied", "list", result_text="The live listings show every duplicate "
-                                       "already merged into the survivor (checked after a restart).")
-            if q:
-                it._refresh(q)
-            item.update(status="merged", why="merged before a restart; confirmed on the live listings")
-            item.pop("wait_since", None)
-            self._save(run)
-            return "next"
+        listed = bool(losers) and all(_merged_into(rows.get(x)) == sv for x in losers)
         it._mute.on = True
         try:
-            out = it._recheck(p, run["approver"], run["channel"], run["thread"])
+            out = it._recheck(p, run["approver"], run["channel"], run["thread"])      # ep578 status FIRST: it knows 'partial'
         finally:
             it._mute.on = False
         q = it.store.get(p["id"]) or p
@@ -636,7 +645,21 @@ class ListRunner:
         if st == "applied":
             return self._settle(run, item)
         if st == "pending":
+            if listed:                                   # status says 'none' but the listings show merged: never re-send, pause
+                self._problem(run, item, "A restart cut this merge off. The merge record says nothing was applied, but the live listings "
+                                         "show every duplicate already merged. It was not sent again.", q)
+                return "next"
             item["approved"] = False                     # not merged: the normal path re-runs the price check, the queue and both checks
+            return self._settle(run, item)
+        if st == "unknown" and listed:                   # the status check could not answer (never for 'partial'): the listings decide
+            q2, _ = it.store.transition(q["id"], {"unknown"}, "applied", "list", result_text="The live listings show every duplicate "
+                                        "merged into the survivor, but the bot restarted before the check after this merge finished, "
+                                        "so the after-merge check did not run.")
+            if q2:
+                if not str(q2.get("check_note") or "").startswith(NOT_CHECKED):
+                    q2 = it.store.set_check_note(q2["id"], NOT_CHECKED + " the bot restarted before the check after this merge "
+                                                 "finished (the live listings show it merged). Look at it (Details; undo if wrong).") or q2
+                it._refresh(q2)
             return self._settle(run, item)
         self._problem(run, item, f"A restart cut this merge off and I cannot tell whether it went through ({out}; card is {st}). "
                                  f"It was not sent again. {q.get('result_text') or ''}".strip(), q)

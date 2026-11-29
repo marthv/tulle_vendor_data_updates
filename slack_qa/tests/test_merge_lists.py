@@ -516,9 +516,12 @@ def test_restart_mid_apply_that_landed_counts_merged_and_is_not_resent(S):
     S.rows["V11"]["merged_into"] = "V10"                    # the live listing shows it merged
     it2, st = S.restart("applying")
     assert it2.lists.step() == "finished"
-    assert st.meta(ml.RUN_KEY)["items"][0]["status"] == "merged"
+    assert st.meta(ml.RUN_KEY)["items"][0]["status"] == ml.UNCHECKED       # the after-check never ran: not a clean "merged"
     assert S.ep.calls == [] and not st.get(S.cid).get("checking")
     assert st.get(S.cid)["status"] == "applied"
+    assert str(st.get(S.cid).get("check_note")).startswith("Not checked:")
+    assert "after-check not completed" in ml.result_text(st.meta(ml.RUN_KEY))
+    assert "1 merged, after-check not completed" in ml.progress_text(st.meta(ml.RUN_KEY)).replace("0 of 1 merged, ", "1 ")
 
 
 def test_restart_mid_apply_that_did_not_land_reruns_through_the_checks(S):
@@ -580,3 +583,47 @@ def test_the_same_item_waiting_over_ten_minutes_posts_one_still_waiting_line(S, 
     assert it.lists.step() == "waiting" and it.lists.step() == "waiting"
     notes = [t for t in S.texts() if "Still waiting on" in t]
     assert len(notes) == n0 + 1 and "Still waiting on" in notes[-1]
+
+
+# --- 2026-11-29 QA follow-ups: an unchecked merge is not a clean "merged"; the status check answers before the listings ----------
+def test_a_cut_off_after_check_is_counted_as_merged_unchecked_in_both_lines_whatever_the_boot_order(S):
+    it2, st = S.restart("applied")
+    st.set_meta("merge_queue_verifying", {"card": S.cid, "at": "2026-11-29T00:00:00+00:00"})   # the after-check was cut off
+    assert it2.lists.step() == "finished"                   # list steps BEFORE any start-up sweep ran
+    run = st.meta(ml.RUN_KEY)
+    assert run["items"][0]["status"] == ml.UNCHECKED
+    assert st.meta("merge_queue_paused") and str(st.get(S.cid)["check_note"]).startswith("Not checked:")
+    assert "0 of 1 merged, 1 merged, after-check not completed" in ml.progress_text(run)
+    assert "0 merged, 1 merged, after-check not completed" in ml.result_text(run)
+
+
+def test_a_partial_status_is_never_overridden_by_the_listings(S):
+    S.rows["V11"]["merged_into"] = "V10"                    # the listings show merged ...
+    it2, st = S.restart("applying")
+    it2.status_fns = {"merge": lambda p: {"state": "partial", "text": "Half done."}}   # ... but ep578 says partial
+    assert it2.lists.step() != "waiting"
+    assert st.meta(ml.RUN_KEY)["items"][0]["status"] == "paused" and st.get(S.cid)["status"] == "partial"
+    assert st.meta("merge_queue_paused") and S.ep.calls == []
+
+
+def test_status_none_with_listings_merged_pauses_and_never_resends(S):
+    S.rows["V11"]["merged_into"] = "V10"
+    it2, st = S.restart("applying")
+    it2.status_fns = {"merge": lambda p: {"state": "none", "text": "No merge recorded."}}
+    assert it2.lists.step() != "waiting"
+    assert st.meta(ml.RUN_KEY)["items"][0]["status"] == "paused" and S.ep.calls == []
+
+
+def test_status_unknown_and_listings_not_merged_is_a_visible_pause(S):
+    it2, st = S.restart("applying")
+    it2.status_fns = {"merge": lambda p: {"state": "unknown", "text": "cannot tell"}}
+    assert it2.lists.step() != "waiting"
+    assert st.meta(ml.RUN_KEY)["items"][0]["status"] == "paused" and S.ep.calls == []
+
+
+def test_status_applied_after_a_cut_off_after_check_is_unchecked_not_merged(S):
+    it2, st = S.restart("applying")
+    st.set_meta("merge_queue_verifying", {"card": S.cid, "at": "2026-11-29T00:00:00+00:00"})
+    it2.status_fns = {"merge": lambda p: {"state": "applied", "text": "Recorded."}}
+    assert it2.lists.step() == "finished"
+    assert st.meta(ml.RUN_KEY)["items"][0]["status"] == ml.UNCHECKED and S.ep.calls == []
