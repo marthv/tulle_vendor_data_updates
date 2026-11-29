@@ -7,7 +7,7 @@ from __future__ import annotations
 PER_PAGE = 250
 MAX_PAGES = 8
 TIMEOUT = 10
-AUDIT_FILTER = {"source|in": ["tulle_bot_merge"], "column_name|in": ["merged_into"]}
+AUDIT_FILTER = {"column_name|in": ["merged_into"]}   # ONE key only: Xano ignores a two-key search (QA 11-29); source is filtered below
 
 
 class TooManyRows(RuntimeError):
@@ -32,9 +32,9 @@ def merge_audit_rows(xano) -> list[dict]:
         d = _post(xano, 72, AUDIT_FILTER, page)
         out += d.get("items") or []
         if not d.get("nextPage"):
-            if any(str(i.get("source") or "") != "tulle_bot_merge" or str(i.get("column_name") or "") != "merged_into" for i in out):
+            if any(str(i.get("column_name") or "") != "merged_into" for i in out):
                 raise RuntimeError("Xano search t72: the filter was not applied")      # an ignored filter must never be counted
-            return out
+            return [i for i in out if str(i.get("source") or "") == "tulle_bot_merge"]
     raise TooManyRows("t72: more than 2,000 merge rows")
 
 

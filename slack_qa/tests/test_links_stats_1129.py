@@ -183,7 +183,7 @@ def test_audit_read_is_read_only_and_refuses_an_ignored_filter():
                     status_code = 200
                     @staticmethod
                     def json():
-                        return {"items": [{"source": "other", "column_name": "merged_into"}], "nextPage": None}
+                        return {"items": [{"source": "other", "column_name": "price_change"}], "nextPage": None}   # Xano ignored the column filter
                 return R
     try:
         ro.merge_audit_rows(X)
@@ -218,3 +218,21 @@ def test_progress_line_follows_a_pause(L):
     pts = L.run()["progress_ts"]
     upd = [m["text"] for m in L.slack.of("chat.update") if m["ts"] == pts]
     assert any("1 paused" in u for u in upd) and "last updated" in upd[-1]
+
+
+def test_audit_filter_is_single_key_and_source_filtered_in_code():
+    """QA 11-29: Xano ignores a two-key search, so only column_name goes to Xano and source is filtered here."""
+    import merge_audit_ro as m
+    assert list(m.AUDIT_FILTER) == ["column_name|in"]
+
+    class X:
+        pass
+    rows = [{"column_name": "merged_into", "source": "tulle_bot_merge", "id": 1},
+            {"column_name": "merged_into", "source": "manual_fix", "id": 2}]
+    orig = m._post
+    m._post = lambda xano, t, f, page: {"items": rows, "nextPage": None}
+    try:
+        got = m.merge_audit_rows(X())
+    finally:
+        m._post = orig
+    assert [r["id"] for r in got] == [1]
