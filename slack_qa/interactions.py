@@ -439,7 +439,7 @@ class Interactions:
                 if verifying and p["id"] in self._verifying_local:
                     self._verifying_local.discard(p["id"])
                     self.store.set_meta("merge_queue_verifying", "")
-            if not out.startswith(("approved:", "queued")):
+            if not out.startswith(("approved:", "queued", "skipped:")):
                 why = " ".join(dict.fromkeys(str(x).strip() for x in said if str(x).strip())) or f"({out})"
                 q = self.store.set_queue_note(p["id"], f"*Needs a re-check:* its turn in the queue came, but {why} It was "
                                                        "not merged. Check the card, then press Approve again.")
@@ -502,6 +502,16 @@ class Interactions:
         checked = live and queued is not None and self._verify_on()
         if checked:                            # the state before the merge, read before anything is sent (owner plan 2026-11-28)
             b = self._check("before", p)
+            if not b.get("ok") and self._in_active_list(p["id"]):
+                # owner 2026-11-29: one bad pair never freezes a list. A BEFORE-check failure (nothing was sent) skips this item as
+                # "needs a person"; its card stays open and says why, and the list carries on. (An AFTER-check failure, below,
+                # still pauses the queue: that merge was applied.)
+                import merge_lists as ml
+                why = ml.before_fail_note(b.get("text", ""))
+                self._release(p)
+                q = self.store.set_queue_note(p["id"], why)
+                self._refresh(q)
+                return "skipped:before-failed"
             if not b.get("ok"):
                 self._pause(f"I could not read the state before this merge, so it was not sent. {b.get('text', '')}".strip(),
                             p, chan, thread)
@@ -734,6 +744,14 @@ class Interactions:
         except Exception as e:  # noqa: BLE001
             log.exception("queue %s-check failed", which)
             return {"ok": False, "cant": True, "text": f"couldn't check ({type(e).__name__})"}
+
+    def _in_active_list(self, pid: str) -> bool:
+        """True when this card is the in-flight item of the merge list that is running now."""
+        try:
+            run = self.lists.active() if config.merge_lists() else None
+        except Exception:  # noqa: BLE001
+            return False
+        return bool(run) and any(i.get("status") == "active" and i.get("card") == pid for i in run.get("items", []))
 
     def _release(self, p) -> None:
         try:

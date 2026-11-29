@@ -32,6 +32,13 @@ DONE_KEY = "merge_list_done"        # store meta: {name: one-line result} of fin
 PRICE_CHANGES = "needs a person: price changes"
 PRICE_UNKNOWN = "needs a person: price could not be checked"
 PRICE_REASONS = (PRICE_CHANGES, PRICE_UNKNOWN)
+BEFORE_FAIL = "needs a person: before-check failed"
+
+
+def before_fail_note(reason: str) -> str:
+    """The text on a card (and the item's skip reason) when its check BEFORE the merge failed: nothing was sent."""
+    r = " ".join(str(reason or "").split())[:240] or "no reason given"
+    return f"{BEFORE_FAIL} ({r})"
 MAX_TRIES = 3                       # live reads that fail this many times in a row pause the list
 
 
@@ -394,6 +401,12 @@ class ListRunner:
                 item.update(status="paused", reason="check did not pass", why=str(pause.get("reason") or "")[:300])
             else:
                 item.update(status="merged")
+            self._save(run)
+            return "next"
+        note = str(p.get("queue_note") or "")
+        if st in ("pending", "dry_run", "partial") and note.startswith(BEFORE_FAIL):
+            # its BEFORE check failed (nothing was merged): skip it, leave the card open, carry on with the list (owner 2026-11-29)
+            item.update(status="skipped", reason=note[:300], why=note[:300])
             self._save(run)
             return "next"
         if st == "pending" and not item.get("approved"):

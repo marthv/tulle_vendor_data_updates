@@ -21,6 +21,7 @@ check below is that file's text. It does not import or read the merge endpoint o
 import sys, os, json, re, time, hashlib, datetime, argparse, collections
 import urllib.request, urllib.error, concurrent.futures as cf
 import t1_4_rule
+import ident
 # sha256 of t1_4_rule.py with CRLF line endings made LF (git may check it out either way). Must equal checker_t1_4/rule.py, 2026-11-26.
 T1_4_PIN = 'e5e7b52bf2fa3c9892addcacd4e583a611a56aeebf3b454d7ff167b8b806e479'
 META = (os.environ.get('XANO_META_BASE') or 'https://xqtb-2ma7-ijfy.n7e.xano.io/api:meta').rstrip('/') + \
@@ -509,7 +510,8 @@ class Rep:
 
 
 blank = lambda v: v in (None, '', [], {}) or (isinstance(v, str) and not v.strip())
-blank_place = lambda v: blank(v) or str(v).strip().lower() in ('n/a', 'na')
+blank_place = lambda v: blank(v) or ident.clean(v).lower() in ('', 'n/a', 'na')
+same_ident = ident.same_id            # Place_ID / Address compared for merge safety: edges and invisible characters never count (2026-11-29)
 num = lambda r, c: (r.get(c) or 0)
 
 
@@ -578,8 +580,8 @@ def unit(R, sa, recs, S):
     """survivor's Address + map pin + Place_ID must all come from ONE record (coordinator ruling 2026-11-22: FAIL, not WARN)"""
     src = {}
     if loc(sa): src['pin'] = {v for v, r in recs.items() if loc(r) == loc(sa)}
-    if not blank(sa.get('Address')): src['Address'] = {v for v, r in recs.items() if same(r.get('Address'), sa.get('Address'))}
-    if not blank_place(sa.get('Place_ID')): src['Place_ID'] = {v for v, r in recs.items() if same(r.get('Place_ID'), sa.get('Place_ID'))}
+    if not blank(sa.get('Address')): src['Address'] = {v for v, r in recs.items() if same_ident(r.get('Address'), sa.get('Address'))}
+    if not blank_place(sa.get('Place_ID')): src['Place_ID'] = {v for v, r in recs.items() if same_ident(r.get('Place_ID'), sa.get('Place_ID'))}
     if src and not set.intersection(*src.values()):
         R.fail('LOCATION', 't11', S, 'Address / lat+lng+Coordinates / Place_ID = one unit', 'all from one record', {k: sorted(v) for k, v in src.items()})
 
@@ -818,7 +820,7 @@ def verify_applied(B, A, hide=(), journal=None, clicks=None, exact=()):
     for v in [S] + L:
         o, g = bt(11)[str(rid[v])].get('gold_chip'), at(11)[str(rid[v])].get('gold_chip')
         if o != g: R.fail('OWNER_ONLY', 't11', v, 'gold_chip', o, g)
-    d = next((lb[v] for v in L if blank_place(sb.get('Place_ID')) and not blank_place(sa.get('Place_ID')) and same(lb[v].get('Place_ID'), sa.get('Place_ID'))), None)
+    d = next((lb[v] for v in L if blank_place(sb.get('Place_ID')) and not blank_place(sa.get('Place_ID')) and same_ident(lb[v].get('Place_ID'), sa.get('Place_ID'))), None)
     if d:
         if not same(d.get('google_data_last_fetched'), sa.get('google_data_last_fetched')): R.fail('COUNTER', 't11', S, 'google_data_last_fetched (with Place_ID)', d.get('google_data_last_fetched'), sa.get('google_data_last_fetched'))
         if d.get('google_data_cache') != sa.get('google_data_cache'): R.warn("t11 Place_ID taken from a loser but google_data_cache is not that loser's (reviews/photos stale until refreshed)")
@@ -1031,7 +1033,7 @@ def precheck(B, preview=None, exact=()):
         if not blank(r.get('merged_into')): R.fail('SNAPSHOT', 't11', v, 'merged_into', 'blank', r['merged_into'])
         if str(r.get('Validated_Data')) != '1': R.fail('SNAPSHOT', 't11', v, 'Validated_Data', 'visible (hidden listings are held out, AMENDMENT 2)', r.get('Validated_Data'))
         if r.get('Category') != recs[S].get('Category'): R.fail('SNAPSHOT', 't11', v, 'Category', recs[S].get('Category'), r.get('Category'))
-        if not blank_place(r.get('Place_ID')) and not blank_place(recs[S].get('Place_ID')) and r['Place_ID'] != recs[S]['Place_ID']: R.fail('SNAPSHOT', 't11', v, 'Place_ID', 'not conflicting', [recs[S]['Place_ID'], r['Place_ID']])
+        if not blank_place(r.get('Place_ID')) and not blank_place(recs[S].get('Place_ID')) and not same_ident(r['Place_ID'], recs[S]['Place_ID']): R.fail('SNAPSHOT', 't11', v, 'Place_ID', 'not conflicting', [recs[S]['Place_ID'], r['Place_ID']])
     gold_rule(R, recs, S)
     P = [r for r in B['tables'].get('10', {}).values() if r]
     okp, why = expect_primary(P, S, L, exact)

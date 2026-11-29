@@ -31,6 +31,8 @@ import re
 import threading
 import time
 import unicodedata
+
+import ident
 from urllib.parse import urlparse
 
 try:
@@ -289,7 +291,7 @@ def _states(s) -> frozenset:
 
 
 def norm(n: str) -> str:
-    n = (n or "").lower().replace("&", " and ")
+    n = ident.clean(n).lower().replace("&", " and ")
     n = re.sub(r"[^a-z0-9 ]+", " ", n)
     return " ".join(t for t in n.split() if t not in {"the", "llc", "inc", "co"})
 
@@ -309,7 +311,7 @@ def _street_like(v: str) -> bool:
 def city(addr: str) -> str:
     """City from a Google-style address. Returns "" rather than guess: "123 Main St Houston TX 77002" (no comma before
     the state) used to yield the street as the "city", which merged two Houston hotels 35 km apart (QA 2026-11-20)."""
-    p = [x.strip() for x in (addr or "").split(",") if x.strip()]
+    p = [x.strip() for x in ident.clean(addr).split(",") if x.strip()]
     if p and p[-1].upper() in ("USA", "US", "UNITED STATES"):
         p = p[:-1]
     if len(p) >= 2 and re.match(r"^[A-Za-z]{2}(\s+\d{5}(-\d{4})?)?$", p[-1]):
@@ -324,7 +326,7 @@ def city(addr: str) -> str:
 
 def street(addr: str) -> str:
     """Normalised street line ("60 furman st"), only when it starts with a house number; else ""."""
-    first = (addr or "").split(",")[0].strip().lower()
+    first = ident.clean(addr).split(",")[0].strip().lower()
     if not re.match(r"^\d+[a-z]?\s+\S", first):
         return ""
     words = re.sub(r"[^a-z0-9 ]+", " ", first).split()
@@ -332,7 +334,7 @@ def street(addr: str) -> str:
 
 
 def domain(u: str) -> str:
-    u = (u or "").strip()
+    u = ident.clean(u)
     if not u:
         return ""
     if "://" not in u:
@@ -352,7 +354,7 @@ def domain(u: str) -> str:
 def place_id(r: dict) -> str | None:
     """A real Google Place ID, else None. Table 11 also holds "N/A" etc.: matched as an id, "N/A" paired unrelated
     photographers with similar names (found 2026-11-22)."""
-    v = str(r.get("Place_ID") or "").strip()
+    v = ident.clean(r.get("Place_ID"))
     return v if re.fullmatch(r"[A-Za-z0-9_-]+", v) and v.lower() not in NOT_A_PLACE_ID else None
 
 
