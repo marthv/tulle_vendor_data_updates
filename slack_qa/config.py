@@ -365,3 +365,7 @@ def merge_quiet_windows() -> list[tuple[str, str, str]]:
 
 def merge_hold() -> str:               # MERGE_HOLD="<why>" (e.g. a PDF batch job is running): queued merges wait. Empty = none
     return _s("MERGE_HOLD")
+
+
+def merge_list_small_price_ok() -> bool:   # MERGE_LIST_SMALL_PRICE_OK=1: merge lists also merge pairs whose only price change is a headline
+    return _flag("MERGE_LIST_SMALL_PRICE_OK", False)  # move under MERGE_AUTO_MAX_PRICE_PCT (same rule as auto-merge). Off by default.

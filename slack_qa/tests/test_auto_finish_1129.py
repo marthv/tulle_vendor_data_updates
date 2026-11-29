@@ -319,3 +319,19 @@ def test_a_pair_stuck_paused_inside_the_list_is_released_by_resume():
     It.store.m["merge_queue_paused"] = {"card": "x"}
     It.store.m[ml.RUN_KEY]["items"][1]["status"] = "paused"
     assert r.release_paused_items("U1") == 0           # a real queue pause still needs the queue Resume
+
+
+def test_list_merges_small_headline_change_only_when_switched_on(monkeypatch):
+    """Owner 2026-11-29: with MERGE_LIST_SMALL_PRICE_OK=1 a list follows the auto-merge price rule (<10% headline, no other kind)."""
+    import config, merge_auto, merge_lists as ml
+    monkeypatch.setattr(ml.ListRunner, "price_hold", staticmethod(lambda priced, p: ml.PRICE_CHANGES))
+    small = {"payload": {"price": {"kinds": ["opening price"], "headline": [4.0]}}}
+    big = {"payload": {"price": {"kinds": ["opening price"], "headline": [12.0]}}}
+    room = {"payload": {"price": {"kinds": ["room"], "headline": [0.0]}}}
+    assert merge_auto.price_ok("price:alert", small) == ""
+    assert merge_auto.price_ok("price:alert", big) != ""
+    assert merge_auto.price_ok("price:alert", room) != ""
+    monkeypatch.setenv("MERGE_LIST_SMALL_PRICE_OK", "1")
+    assert config.merge_list_small_price_ok() is True
+    monkeypatch.delenv("MERGE_LIST_SMALL_PRICE_OK")
+    assert config.merge_list_small_price_ok() is False

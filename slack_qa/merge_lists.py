@@ -508,6 +508,11 @@ class ListRunner:
             priced = it._price(p["id"], user, chan, thread)
             p = it.store.get(p["id"]) or p
             held = self.price_hold(priced, p)
+            if held == PRICE_CHANGES and config.merge_list_small_price_ok():
+                import merge_auto                      # owner 2026-11-29: a list follows the auto-merge rule - a headline change under
+                if not merge_auto.price_ok(priced, p): #   MERGE_AUTO_MAX_PRICE_PCT with no other alert kind merges; anything else is held
+                    held = ""
+                    item["small_price_change"] = True
             if held:                                   # owner 2026-11-29: a price-changing merge never goes through a list
                 item.update(status="skipped", reason=held, why=self.price_why(p)[:300], out=str(priced))
                 self._save(run)
