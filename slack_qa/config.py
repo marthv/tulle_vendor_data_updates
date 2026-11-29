@@ -336,6 +336,10 @@ def merge_auto() -> bool:              # MERGE_AUTO=1: a pair found by the sched
     return _flag("MERGE_AUTO", False)  # "ok" (no alert) and a clean PDF check is applied without a click, through the same checked queue.
 
 
+def merge_auto_max_price_pct() -> float:   # owner 2026-11-29: also auto-merge when every headline price change for couples is under this % (default 10)
+    return max(0.0, float(_f("MERGE_AUTO_MAX_PRICE_PCT", 10)))
+
+
 def merge_auto_daily_cap() -> int:     # at most this many auto-merges per UTC day (default 10); 0 = none
     return max(0, int(_f("MERGE_AUTO_DAILY_CAP", 10)))
 

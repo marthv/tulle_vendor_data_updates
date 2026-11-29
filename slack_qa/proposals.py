@@ -216,7 +216,7 @@ class Store:
             if not p:
                 return None, "I can't find that proposal any more (it may be from before a reset)."
             if p.get("status") not in frm:
-                who = f" by <@{p['decided_by']}>" if p.get("decided_by") else ""
+                who = (" automatically by Tulle Bot" if p.get("decided_by") == "tulle-bot-auto" else f" by <@{p['decided_by']}>") if p.get("decided_by") else ""
                 return dict(p), f"That one is already {p.get('status')}{who}."
             if expect is not None and fingerprint(p.get("payload") or {}) != expect:
                 return json.loads(json.dumps(p)), self.CHANGED

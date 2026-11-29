@@ -274,6 +274,9 @@ def needs_person_text(run: dict, link_for=None, name_for=None, limit: int = 40) 
     return head + "\n" + "\n".join(lines) + more + tail
 
 
+RESUME_NOTE = "Picked up again after a restart."
+
+
 class ListRunner:
     """Runs the one active list through the owning Interactions' own approve path. `lookup(vids) -> {vid: live row}` and
     the card maker (`it.list_proposer`, Bot._propose_merge) are injectable for tests."""
@@ -283,6 +286,7 @@ class ListRunner:
         self._lookup = lookup
         self._lock = threading.Lock()              # one runner at a time (a click's thread, the sweeper's)
         self.async_kick = True                      # production: a worker thread; tests turn it off
+        self.booted = True                          # app.py sets False at start-up; resume_after_restart() sets it True after the warm-up
 
     # -- state ------------------------------------------------------------------------------------------------------
     def active(self) -> dict | None:
@@ -331,12 +335,42 @@ class ListRunner:
     # -- running ----------------------------------------------------------------------------------------------------
     def kick(self) -> None:
         """Carry the active list forward without blocking the caller (a click, the minute sweeper)."""
-        if not config.merge_lists() or not self.active():
-            return
+        if not config.merge_lists() or not self.active() or not self.booted:
+            return                                   # not booted: the start-up resume (after the warm-up) decides, with its note
         if self.async_kick:
             threading.Thread(target=self.step, name="merge-list", daemon=True).start()
         else:
             self.step()
+
+    def is_paused(self, run: dict | None = None) -> bool:
+        """A list the queue (or one of its items) has stopped: it waits for an approver's Resume, never for a restart."""
+        run = run or self.active()
+        return bool(self.it.store.meta("merge_queue_paused")) or bool(run and any(i.get("status") == "paused" for i in run.get("items", [])))
+
+    def resume(self, why: str = RESUME_NOTE) -> str:
+        """Pick up the active list that is running (not paused, not finished): a thread note, then carry on. Pairs already merged are
+        skipped by step() (classify reads the live listings at each item's turn). Safe to call twice: a step already running makes it a no-op."""
+        run = self.active()
+        if not run:
+            return "idle"
+        if self.is_paused(run):
+            return "paused"
+        if self._lock.locked():
+            return "running"                         # a worker is on it right now: nothing to pick up
+        try:
+            self.it.slack.post_message(run["channel"], why, thread_ts=run.get("thread"))
+        except Exception:  # noqa: BLE001 - the note is a courtesy; the list still continues
+            log.warning("merge list resume note not posted")
+        self.kick()
+        return "resumed"
+
+    def resume_after_restart(self) -> str:
+        """Once, at start-up AFTER the warm-up (app.py): a list that was running when the bot restarted carries on by itself;
+        a list that was paused stays paused until an approver presses Resume."""
+        self.booted = True
+        if not config.merge_lists():
+            return "off"
+        return self.resume()
 
     def step(self) -> str:
         """Advance the active list as far as it can go right now. Returns what happened (for logs and tests)."""

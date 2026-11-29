@@ -34,12 +34,14 @@ _scheduler = None
 @asynccontextmanager
 async def lifespan(_app):
     global _scheduler
+    warm_thread = None
     if os.environ.get("QA_WARM_ON_START", "1").strip().lower() not in ("0", "false", "no", "off"):
         # owner 2026-11-22: after a restart the first request waited ~3 min while the 20k-vendor list loaded.
         # Load it in the background so nobody waits. The bot is built HERE, on the main thread, before the warm
         # thread or the scheduler can race to build a second one (QA 11-22 blocker: two Bots = two proposal stores).
         bot = get_bot()
-        threading.Thread(target=bot.warm, name="warm", daemon=True).start()
+        warm_thread = threading.Thread(target=bot.warm, name="warm", daemon=True)
+        warm_thread.start()
     stop_sweep = threading.Event()
 
     def sweeper():
@@ -67,6 +69,19 @@ async def lifespan(_app):
     if os.environ.get("QA_SWEEP_ON_START", "1").strip().lower() not in ("0", "false", "no", "off"):
         get_bot()                                  # one store per process: built here, not in a race
         threading.Thread(target=sweeper, name="sweep", daemon=True).start()
+        if config.merge_lists():
+            get_interactions().lists.booted = False       # the sweeper's kick waits for the start-up resume below
+
+            def _resume_lists():
+                """A merge list that was running when the bot restarted carries on by itself once the warm-up is done (a paused one stays paused)."""
+                try:
+                    if warm_thread is not None:
+                        warm_thread.join(timeout=600)
+                    log.info("merge list start-up resume: %s", get_interactions().lists.resume_after_restart())
+                except Exception:  # noqa: BLE001
+                    log.exception("merge list start-up resume failed")
+                    get_interactions().lists.booted = True
+            threading.Thread(target=_resume_lists, name="list-resume", daemon=True).start()
     if config.scheduler_enabled():
         from scheduler import Scheduler
         bot0 = get_bot()

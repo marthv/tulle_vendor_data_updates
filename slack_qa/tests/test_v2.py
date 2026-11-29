@@ -499,7 +499,7 @@ def test_scheduler_runs_once_per_day_and_never_without_channel(monkeypatch):
     assert s.tick() == []                                      # 2026-11-23: it can be switched off; it is on by default
     monkeypatch.delenv("DEDUPE_SCHEDULED_SCAN")
     ran = []
-    monkeypatch.setattr(scheduler, "run_dedupe", lambda bot, now=None, mode=None: ran.append(now) or "dedupe:x")
+    monkeypatch.setattr(scheduler, "run_dedupe", lambda bot, now=None, mode=None, **k: ran.append(now) or "dedupe:x")
     assert s.tick() == ["dedupe:x"] and s.tick() == []
     assert len(ran) == 1
 

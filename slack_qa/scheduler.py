@@ -31,7 +31,8 @@ def mark(store, job: str, now: datetime) -> None:
     store.set_meta(f"sched_{job}", now.strftime("%Y-%m-%d"))
 
 
-def run_dedupe(bot, now: datetime | None = None, mode: str | None = None, max_cards: int | None = None) -> str:
+def run_dedupe(bot, now: datetime | None = None, mode: str | None = None, max_cards: int | None = None, auto: bool = False) -> str:
+    """auto=True ONLY from the Scheduler (the nightly scan): a person's "scan duplicates" posts cards and never auto-merges (owner 2026-11-29)."""
     import dedupe
     from interactions import post_proposal
     now = now or datetime.now(timezone.utc)
@@ -61,7 +62,7 @@ def run_dedupe(bot, now: datetime | None = None, mode: str | None = None, max_ca
     thread = head.get("ts") if head.get("ok") else None
     posted = [p["id"] for p in props if post_proposal(bot.slack, bot.store, channel, p, thread_ts=thread).get("ok")]
     ok = len(posted)
-    if posted and config.merge_auto() and getattr(bot, "auto_merge", None):
+    if auto and posted and config.merge_auto() and getattr(bot, "auto_merge", None):
         try:                                           # MERGE_AUTO=1: the pairs that pass every strict rule are merged by the queue, no click
             bot.auto_merge(posted, channel, thread)
         except Exception:  # noqa: BLE001 - the cards are already up for a person
@@ -82,7 +83,7 @@ class Scheduler:
         if config.dedupe_scheduled_scan() and config.dedupe_channel() and due(store, "dedupe", config.dedupe_hour_utc(), now):
             mark(store, "dedupe", now)            # mark first: a crash mid-scan must not loop every 5 minutes
             try:
-                out.append(run_dedupe(self.bot, now))
+                out.append(run_dedupe(self.bot, now, auto=True))
             except Exception:  # noqa: BLE001
                 log.exception("dedupe job failed")
                 out.append("dedupe:error")

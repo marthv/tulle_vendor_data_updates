@@ -193,6 +193,7 @@ def _compute(xano, payload: dict, hide: list[str], pv="fetch") -> dict:
             "after_total": (r.get("after") or {}).get("total"), "hide": sorted(hide),
             "survivor": payload.get("survivor"), "refusals": refusals, "seconds": r.get("seconds"), "preview": pv,
             # which reads were slow or failed (label, seconds, outcome): so a "can't compute" names the call, not just "Xano"
+            "kinds": list(r.get("kinds") or []), "headline": [None if h is None else round(float(h), 2) for h in (r.get("headline") or [])],
             "transient": bool(r.get("transient")), "failed_read": r.get("failed_read") or "",
             "reads": [list(x) for x in (r.get("reads") or [])][:20],
             # belt and braces: an alert always has a confirm text

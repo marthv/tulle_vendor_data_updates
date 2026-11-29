@@ -734,6 +734,7 @@ def _same_room(row, after_rows):
 def _reasons(out, by, survivor, losers):
     after = out["after"]
     none_after = after["kind"] == "none" or not after["visible"]
+    out["headline"] = []                  # per listing the couples saw a price on: the headline % change (None = no base / none<->some)
     for v in [survivor] + losers:
         n = out["now"][v]
         who = f"{v} ({'kept' if v == survivor else 'merged away'})"
@@ -742,12 +743,14 @@ def _reasons(out, by, survivor, losers):
         if none_now and none_after:
             continue
         if none_now or none_after:
-            if v == survivor or n["visible"]:      # a hidden loser nobody saw is no change for couples
+            if v == survivor or n["visible"]:
+                out["headline"].append(None)      # a hidden loser nobody saw is no change for couples
                 _add(out, "price shown or not",
                      f"{who}: {'no price shown (hidden)' if not n['visible'] else n['text']} -> "
                      f"{'no price shown' if none_after else after['text']}")
             continue
         p = n["change"] = _pct(n["total"], after["total"])
+        out["headline"].append(p)
         if n["kind"] != after["kind"]:
             _add(out, "own figures or estimate", f"{who}: {_kind(n['kind'])} -> {_kind(after['kind'])}")
         if _big(p):

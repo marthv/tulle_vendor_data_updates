@@ -935,6 +935,12 @@ class Interactions:
         except ml.ListError as e:
             self._ephemeral(chan, user, str(e), thread)
             return "list:unknown"
+        cur = self.lists.active()
+        if cur and cur.get("name") == lst["name"] and not self.lists.is_paused(cur):
+            out = self.lists.resume()                  # a list stuck in "running" after a restart: carry on instead of "busy"
+            self._ephemeral(chan, user, "That list is already running; I've picked it up again." if out == "resumed" else
+                            "That list is already running.", thread)
+            return "list:resumed" if out == "resumed" else "list:busy"
         run, why = self.lists.start(lst, user, chan, msg_ts or thread)
         if run is None:
             self._ephemeral(chan, user, why, thread)

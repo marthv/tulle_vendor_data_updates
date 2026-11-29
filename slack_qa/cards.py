@@ -202,8 +202,8 @@ def render(p: dict, extra_blocks: list[dict] | None = None, confirm_text: str | 
         blocks.append(_context(":warning: " + p["check_note"]))
     checking = bool(p.get("checking")) and status in ("pending", "dry_run", "partial")
     if checking:                                            # its turn came: checked before it runs; nothing to press
-        who = f"<@{(p['checking'].get('entry') or {}).get('user')}>" if (p["checking"].get("entry") or {}).get("user") else "someone"
-        blocks.append(_context(f":mag: Checking before merge (up to about 4 minutes). Approved by {who}. Nothing to press: it "
+        who = _by((p["checking"].get("entry") or {}).get("user"))
+        blocks.append(_context(f":mag: Checking before merge (up to about 4 minutes). {who}. Nothing to press: it "
                                "runs on its own if the check passes, or the queue pauses and says why."))
     elif status == "pending":
         if dry_run_for(p):
@@ -267,28 +267,46 @@ def render_details(p: dict) -> tuple[str, list[dict]]:
     return clip(f"Technical details: {p.get('title', '')}", MAX_FALLBACK), blocks
 
 
+AUTO_USER = "tulle-bot-auto"       # the id merge_auto.py approves under (owner 2026-11-29)
+AUTO_SAID = "Merged automatically by Tulle Bot (passed every check)"
+
+
+def _who(uid) -> str:
+    """The name to show for whoever approved: a Slack mention, or the bot's own automatic approval."""
+    return AUTO_SAID if uid == AUTO_USER else f"<@{uid}>" if uid else "someone"
+
+
+def _by(uid, lower: bool = False) -> str:
+    """'Approved by <@U>' for a person; for the automatic approval, the whole phrase 'Merged automatically by Tulle Bot (passed every check)'."""
+    if uid == AUTO_USER:
+        return AUTO_SAID[0].lower() + AUTO_SAID[1:] if lower else AUTO_SAID
+    w = _who(uid)
+    return f"approved by {w}" if lower else f"Approved by {w}"
+
+
 def outcome_line(p: dict) -> str:
-    who = f"<@{p['decided_by']}>" if p.get("decided_by") else "someone"
+    who = _who(p.get("decided_by"))
+    by = _by(p.get("decided_by"))
     res = p.get("result_text") or ""
     st = p.get("status")
     if st == "applied" and ((p.get("result") or {}).get("warnings")
                             or (p.get("result") or {}).get("status") == "applied_with_warnings"):
-        return f":warning: Merged, but something needs a look. {res} Approved by {who}."
+        return f":warning: Merged, but something needs a look. {res} {by}."
     if st == "applied":
-        return f":white_check_mark: Applied. {res} Approved by {who}."
+        return f":white_check_mark: Applied. {res} {by}."
     if st == "dry_run":
-        return f":test_tube: Approved by {who} (dry run, nothing written). {res}"
+        return f":test_tube: {by} (dry run, nothing written). {res}"
     if st == "rejected":
         return f":x: Rejected by {who}." + (f" {res}" if res else "")
     if st == "queued":
         q = p.get("queued") or {}
-        who = f"<@{q['user']}>" if q.get("user") else who
+        by = _by(q.get("user") or p.get("decided_by"))
         pos = f" (position {p['queue_pos']})" if p.get("queue_pos") else ""
         wait = f" Waiting: {p['queue_wait']}." if p.get("queue_wait") else ""
-        return (f":hourglass: Queued{pos} - will run automatically, one merge at a time. Approved by {who}.{wait} It is "
+        return (f":hourglass: Queued{pos} - will run automatically, one merge at a time. {by}.{wait} It is "
                 "checked against the live listings again just before it runs. *Cancel* takes it out of the queue.")
     if st == "applying":
-        return f":hourglass_flowing_sand: Applying… approved by {who}."
+        return f":hourglass_flowing_sand: Applying… {_by(p.get('decided_by'), True)}."
     if st == "undoing":
         undo = f"<@{p['undo_by']}>" if p.get("undo_by") else who
         return f":hourglass_flowing_sand: Undoing… (up to a minute) asked for by {undo}."
@@ -296,14 +314,14 @@ def outcome_line(p: dict) -> str:
         undo = f"<@{p['undo_by']}>" if p.get("undo_by") else who
         mark = ":warning: Merge mostly undone" if (p.get("result") or {}).get("warnings") else \
             ":leftwards_arrow_with_hook: Merge undone"
-        return f"{mark} by {undo} (first approved by {who}). {res}"
+        return f"{mark} by {undo} (first {_by(p.get('decided_by'), True)}). {res}"
     if st == "failed":
-        return f":warning: Approved by {who} but it didn't apply. {res}"
+        return f":warning: {by} but it didn't apply. {res}"
     if st == "unknown":
-        return (f":warning: Approved by {who}, but I couldn't confirm the outcome. {res} Press *Re-check* before "
+        return (f":warning: {by}, but I couldn't confirm the outcome. {res} Press *Re-check* before "
                 "trying anything else.")
     if st == "partial":
-        return (f":warning: Approved by {who}; the merge stopped part-way. {res} *Resume merge* finishes it, "
+        return (f":warning: {by}; the merge stopped part-way. {res} *Resume merge* finishes it, "
                 "*Undo merge* puts back what moved.")
     if st == "post_failed":
         return "Card could not be posted."
