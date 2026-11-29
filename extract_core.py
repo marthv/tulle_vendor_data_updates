@@ -1013,7 +1013,7 @@ def _call_claude_messages(client, content_blocks, system_prompt, max_tokens=6000
             }
             raw   = msg.content[0].text.strip()
             clean = re.sub(r'```json|```', '', raw).strip()
-            return json.loads(clean), cache_note, usage_dict
+            return reader_fixes.parse_model_json(clean), cache_note, usage_dict
         except json.JSONDecodeError as e:
             # Empty/garbled response — often transient; retry a couple times.
             last_err = f"JSON parse error: {e}"
@@ -1742,6 +1742,35 @@ def _blank_row_reason(entries, category):
 
 # ── XANO POST ─────────────────────────────────────────────────────────────────
 
+_EXTRA_FACTS_COL = {}
+
+
+def _t36_has_extra_facts_column(endpoint):
+    """Feature check for the optional JSON column extra_facts on table 36, so deploying
+    before the schema change is harmless. TULLE_T36_EXTRA_FACTS=1/0 overrides. Otherwise
+    ONE read of one row (cached per process): True only if that row has the key. Any
+    error or an empty table -> False (extra_facts is simply not written)."""
+    ov = os.environ.get("TULLE_T36_EXTRA_FACTS", "").strip().lower()
+    if ov in ("1", "true", "yes", "on"):
+        return True
+    if ov in ("0", "false", "no", "off"):
+        return False
+    if endpoint in _EXTRA_FACTS_COL:
+        return _EXTRA_FACTS_COL[endpoint]
+    found = False
+    try:
+        r = requests.get(endpoint, params={"page": 1, "per_page": 1,
+                                           "secret": XANO_MACHINE_SECRET}, timeout=20)
+        r.raise_for_status()
+        d = r.json()
+        rows = d if isinstance(d, list) else (d.get("items") or d.get("data") or d.get("result") or [])
+        found = bool(rows) and isinstance(rows[0], dict) and "extra_facts" in rows[0]
+    except Exception:
+        found = False
+    _EXTRA_FACTS_COL[endpoint] = found
+    return found
+
+
 def _post_summary(entries, classification, timestamp):
     summary_endpoint = os.environ["XANO_SUMMARY_ENDPOINT"]
     ok = fail = 0
@@ -1805,6 +1834,10 @@ def _post_summary(entries, classification, timestamp):
             "last_extracted_at":                                       timestamp[:10],
         }
         _fix_fb_min_type(payload)
+        if reader_fixes.extras_enabled() and _t36_has_extra_facts_column(summary_endpoint):
+            _ef = reader_fixes.validate_extra_facts(e.get("extra_facts"))
+            if _ef:
+                payload["extra_facts"] = _ef
         if reader_fixes.currency_enabled() and v("currency") and v("currency").upper() != "USD":
             payload["Currency"] = v("currency").upper()   # t36 has a Currency column; non-USD only
         if _post_row(summary_endpoint, payload):
@@ -2383,7 +2416,7 @@ def _parse_batch_text(text):
     if not text:
         return None
     try:
-        return json.loads(re.sub(r'```json|```', '', text.strip()).strip())
+        return reader_fixes.parse_model_json(text)
     except Exception:
         return None
 
