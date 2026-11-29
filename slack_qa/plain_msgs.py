@@ -39,6 +39,26 @@ def venue_name(p, fallback: str = "this venue") -> str:
     return sv or fallback
 
 
+def card_link(p, name: str = "") -> str:
+    """A clickable Slack link to the card, built from the card's stored channel + message ts (no API call, no extra scope; same
+    shape as feedback_watch/vendor_actions). Unknown channel/ts -> 'card not found' (never a link that goes nowhere)
+    (owner 2026-11-29: 'i need a link from tullebot when it wants me to refer to something')."""
+    p = p or {}
+    chan, ts = str(p.get("channel") or "").strip(), str(p.get("ts") or "").strip()
+    if not (re.fullmatch(r"[CGD][A-Z0-9]+", chan) and re.fullmatch(r"\d+\.\d+", ts)):
+        return "(card not found)"
+    url = f"https://slack.com/archives/{chan}/p{ts.replace('.', '')}"
+    tt = str(p.get("thread_ts") or "").strip()
+    if tt and tt != ts and re.fullmatch(r"\d+\.\d+", tt):               # a card that is itself a thread reply
+        url += f"?thread_ts={tt}&cid={chan}"
+    label = f"Open the {name} card" if name else "Open the card"
+    return f"<{url}|{re.sub(r'[<>|]', '', label)}>"
+
+
+def _with(text: str, link: str) -> str:
+    return f"{text} {link}" if link else text
+
+
 def code_words(text: str) -> str:
     """Plain words for one failed/warned check line ('SNAPSHOT x1 ...' -> 'a detail of the listings ...')."""
     m = re.match(r"\s*([A-Z][A-Z_]+)", str(text or ""))
@@ -64,17 +84,17 @@ def before_fail_reason(text: str, fails=None) -> str:
     return "; ".join(dict.fromkeys(known[:2])) or "a result the check did not expect, see Details"
 
 
-def skipped_before(name: str, reason: str) -> str:
-    return (f"Skipped {name}: nothing was changed. Its two listings don't pass the pre-merge check ({reason}). It needs a person; "
-            f"its card stays open. The list carries on.")
+def skipped_before(name: str, reason: str, link: str = "") -> str:
+    return _with(f"Skipped {name}: nothing was changed. Its two listings don't pass the pre-merge check ({reason}). It needs a person; "
+                 f"its card stays open. The list carries on.", link)
 
 
-def paused_cant_check(name: str, text: str) -> str:
+def paused_cant_check(name: str, text: str, link: str = "") -> str:
     return (f"Paused before {name}: I couldn't read the listings ({cant_cause(text)}), so nothing was sent. Nothing was changed. "
-            f"Press Resume to try again.")
+            f"Press Resume to try again." + (f" {link}" if link else ""))
 
 
-def paused_after(name: str, r: dict, warns: list) -> str:
+def paused_after(name: str, r: dict, warns: list, link: str = "") -> str:
     bits = [code_words(x) for x in (r.get("fails") or [])[:2]]
     if warns:
         bits += [code_words(x) if re.match(r"\s*[A-Z][A-Z_]+", str(x)) else "a note from the check (see Details)" for x in warns[:2]]
@@ -82,26 +102,26 @@ def paused_after(name: str, r: dict, warns: list) -> str:
         bits = [cant_cause(r.get("text")) if r.get("cant") else "the check did not pass"]
     what = "I could not confirm the result" if r.get("cant") else "one result differs from what I predicted"
     return (f"Paused after merging {name}. The merge went through, but {what}: {'; '.join(dict.fromkeys(bits))}. "
-            f"Look at the card: press Undo merge if it looks wrong, otherwise Resume.")
+            f"Look at the card: press Undo merge if it looks wrong, otherwise Resume." + (f" {link}" if link else ""))
 
 
-def paused_ended(name: str, to: str) -> str:
+def paused_ended(name: str, to: str, link: str = "") -> str:
     what = {"partial": "stopped half-done", "unknown": "ended in an unknown state"}.get(to, "failed")
     return (f"Paused: the merge of {name} {what}. Some of it may have been changed. Look at the card: press Undo merge if it looks "
-            f"wrong, otherwise Resume.")
+            f"wrong, otherwise Resume." + (f" {link}" if link else ""))
 
 
-def paused_restart_before(name: str) -> str:
+def paused_restart_before(name: str, link: str = "") -> str:
     return (f"Paused before {name}: the bot restarted while it was checking the listings. Nothing was changed, and your approval is "
-            f"kept (it is first in line). Press Resume to run it.")
+            f"kept (it is first in line). Press Resume to run it." + (f" {link}" if link else ""))
 
 
-def paused_restart_after(name: str) -> str:
+def paused_restart_after(name: str, link: str = "") -> str:
     return (f"Paused after merging {name}: the bot restarted before the after-merge check finished, so I don't know whether it came "
-            f"out right. Look at the card (Details); press Undo merge if it looks wrong, otherwise Resume.")
+            f"out right. Look at the card (Details); press Undo merge if it looks wrong, otherwise Resume." + (f" {link}" if link else ""))
 
 
-def paused_list_item(list_name: str, i, name: str, why: str = "") -> str:
+def paused_list_item(list_name: str, i, name: str, why: str = "", link: str = "") -> str:
     return " ".join(x for x in (f"Paused in merge list {list_name} at item {i} ({name}): this merge did not go through as expected.",
                                 why.strip(), "It may or may not have been changed: look at the card. Press Undo merge if it was "
-                                "applied and looks wrong, otherwise Resume.") if x)
+                                "applied and looks wrong, otherwise Resume.", link) if x)

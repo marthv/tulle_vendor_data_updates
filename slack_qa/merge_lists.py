@@ -42,12 +42,12 @@ def before_fail_note(reason: str) -> str:
 DETAILS_TAG = "Details: "
 
 
-def before_fail_card_note(name: str, b: dict) -> str:
+def before_fail_card_note(name: str, b: dict, link: str = "") -> str:
     """The card's note when its pre-merge check failed: plain words first (what happened, nothing changed, what happens next);
     the technical reason after 'Details:' (it still contains BEFORE_FAIL, which _settle looks for)."""
     import plain_msgs as pm
     tech = before_fail_note(b.get("text", ""))
-    return pm.skipped_before(name, pm.before_fail_reason(b.get("text", ""), b.get("fails"))) + f" _{DETAILS_TAG}{tech}_"
+    return pm.skipped_before(name, pm.before_fail_reason(b.get("text", ""), b.get("fails")), link) + f" _{DETAILS_TAG}{tech}_"
 
 
 def before_fail_reason_of(note: str) -> str:
@@ -206,14 +206,21 @@ def progress_text(run: dict) -> str:
     return t + (f", {c['skipped']} skipped" if c["skipped"] else "")
 
 
-def result_text(run: dict) -> str:
+def result_text(run: dict, link_for=None) -> str:
     c = Counter(i["status"] for i in run["items"])
     why = Counter(i.get("reason") or "other" for i in run["items"] if i["status"] == "skipped")
     skipped = f"{c['skipped']} skipped" + (f" ({', '.join(f'{n} {r}' for r, n in why.most_common())})" if why else "")
     t = f"Merge list {run['name']} finished: {c['merged']} merged, {skipped}, {c['paused']} paused."
     held = [i for i in run["items"] if i["status"] == "skipped" and str(i.get("reason") or "") in PRICE_REASONS]
     if held:
-        shown = "; ".join(f"{i['survivor']} ({i['reason'].replace('needs a person: ', '')})" for i in held[:60])
+        def _lk(i):
+            if not link_for:
+                return ""
+            try:
+                return " " + str(link_for(i) or "")
+            except Exception:  # noqa: BLE001 - a link that can't be built must not stop the result line
+                return " (card not found)"
+        shown = "; ".join(f"{i['survivor']} ({i['reason'].replace('needs a person: ', '')}){_lk(i)}" for i in held[:60])
         more = f"; and {len(held) - 60} more" if len(held) > 60 else ""
         t += f"\nNeeds a person, not merged ({len(held)}): {shown}{more}. Their merge cards are still open."
     return t
@@ -440,12 +447,12 @@ class ListRunner:
         if not self.it.store.meta("merge_queue_paused"):
             import plain_msgs as pm
             c = card or {"id": item.get("card"), "channel": run["channel"], "ts": run["thread"]}
-            self.it._pause(pm.paused_list_item(run["name"], item["i"], pm.venue_name(c, item["survivor"]), "")[:600], c,
+            self.it._pause(pm.paused_list_item(run["name"], item["i"], pm.venue_name(c, item["survivor"]), "", pm.card_link(c, pm.venue_name(c, item["survivor"])))[:600], c,
                            run["channel"], run["thread"], detail=f"Details: {item['survivor']}: {why}"[:600])
 
     def _finish(self, run: dict) -> None:
         run["finished"] = True
-        text = result_text(run)
+        text = result_text(run, self._card_link_for)
         self._save(run)
         done = dict(self.it.store.meta(DONE_KEY) or {})
         done[run["name"]] = text
@@ -456,6 +463,11 @@ class ListRunner:
             self.it.slack.update_message(run["channel"], run["thread"], t, b)
         except Exception:  # noqa: BLE001 - the stored result is the record
             log.exception("merge list: finish note not posted")
+
+    def _card_link_for(self, item: dict) -> str:
+        import plain_msgs as pm
+        p = self.it.store.get(item.get("card") or "") if item.get("card") else None
+        return pm.card_link(p, pm.venue_name(p, item.get("survivor") or "")) if p else "(card not found)"
 
     def _find_card(self, survivor: str, losers: list[str]) -> dict | None:
         best = None
