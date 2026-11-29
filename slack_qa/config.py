@@ -3,6 +3,7 @@ monkeypatch takes effect without a restart of the module."""
 from __future__ import annotations
 
 import os
+import re
 from pathlib import Path
 
 
@@ -302,6 +303,11 @@ def trend_digest_max_pages() -> int:   # conversations.history pages (200 messag
 # --- merge approval queue (owner 2026-11-28: "the fact that these are one at a time is not ideal") -----------------------
 def merge_queue() -> bool:             # MERGE_QUEUE unset/0 (default, owner-approved plan 2026-11-28): Approve while a merge runs is
     return _flag("MERGE_QUEUE", False)  # refused by ep578 as before (no queue). MERGE_QUEUE=1 switches the queue on.
+
+
+def slack_domain() -> str:            # the workspace in card links: https://<domain>.slack.com/archives/... (QA 2026-11-29: a bare slack.com link
+    d = re.sub(r"[^a-z0-9-]", "", _s("SLACK_WORKSPACE_DOMAIN", "tulletogether").lower())   # may open in the wrong workspace)
+    return d or "tulletogether"
 
 
 def merge_lists() -> bool:             # MERGE_LISTS=1 (default OFF, owner-approved 2026-11-29): "@Tulle Bot merge list <name>" exists. Off = the

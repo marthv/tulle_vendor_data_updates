@@ -132,12 +132,26 @@ class Store:
             p = self._data["proposals"].get(pid)
             return json.loads(json.dumps(p)) if p else None
 
-    def set_message(self, pid: str, channel: str, ts: str) -> None:
+    def set_message(self, pid: str, channel: str, ts: str, thread_ts: str | None = None) -> None:
+        """Remember where the card lives. thread_ts = the thread parent when the card was posted as a reply (a link to such a
+        card needs it: Slack's own reply links carry ?thread_ts=...&cid=...)."""
         with self._lock:
             p = self._data["proposals"].get(pid)
             if p:
                 p["channel"], p["ts"] = channel, ts
+                if thread_ts and str(thread_ts) != str(ts):
+                    p["thread_ts"] = str(thread_ts)
                 self._save()
+
+    def with_thread(self, p: dict | None) -> dict | None:
+        """The card with thread_ts filled in at READ time where it is knowable: cards posted before thread_ts was stored belong
+        to the active/last merge list run (the run keeps the thread parent and each item's card id). Never writes."""
+        if not p or p.get("thread_ts"):
+            return p
+        run = self.meta("merge_list_run")
+        if isinstance(run, dict) and run.get("thread") and str(run.get("channel") or "") == str(p.get("channel") or "")                 and any(i.get("card") == p.get("id") for i in (run.get("items") or [])):
+            return dict(p, thread_ts=str(run["thread"]))
+        return p
 
     def by_key(self, key: str, active_only: bool = False) -> list[dict]:
         with self._lock:

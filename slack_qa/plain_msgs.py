@@ -47,12 +47,36 @@ def card_link(p, name: str = "") -> str:
     chan, ts = str(p.get("channel") or "").strip(), str(p.get("ts") or "").strip()
     if not (re.fullmatch(r"[CGD][A-Z0-9]+", chan) and re.fullmatch(r"\d+\.\d+", ts)):
         return "(card not found)"
-    url = f"https://slack.com/archives/{chan}/p{ts.replace('.', '')}"
+    import config
+    url = f"https://{config.slack_domain()}.slack.com/archives/{chan}/p{ts.replace('.', '')}"
     tt = str(p.get("thread_ts") or "").strip()
     if tt and tt != ts and re.fullmatch(r"\d+\.\d+", tt):               # a card that is itself a thread reply
         url += f"?thread_ts={tt}&cid={chan}"
     label = f"Open the {name} card" if name else "Open the card"
     return f"<{url}|{re.sub(r'[<>|]', '', label)}>"
+
+
+_TAIL_LINK = re.compile(r"\s*(<https?://[^<>]*>)\s*$")
+
+
+def cut(text: str, limit: int) -> str:
+    """Shorten `text` to `limit` characters WITHOUT ever cutting a trailing Slack link: the wording gives way, the link stays whole
+    (QA 2026-11-29: reason[:600] chopped the link mid-way)."""
+    text = str(text or "")
+    if len(text) <= limit:
+        return text
+    m = _TAIL_LINK.search(text)
+    if not m or len(m.group(1)) + 2 >= limit:
+        return text[:limit]
+    link, head = m.group(1), text[:m.start()].rstrip()
+    room = limit - len(link) - 1
+    if len(head) > room:
+        head = head[:max(room - 1, 0)].rstrip()
+        sp = head.rfind(" ")
+        if sp > room * 0.6:
+            head = head[:sp].rstrip(" ,;:-")
+        head += "…"
+    return f"{head} {link}"
 
 
 def _with(text: str, link: str) -> str:

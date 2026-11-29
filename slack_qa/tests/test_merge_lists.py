@@ -211,9 +211,9 @@ def test_approving_the_list_merges_every_pair_one_at_a_time_checked_before_and_a
     assert all(L.store.get(i)["status"] == "applied" for i in ids) and len(ids) == 4
     assert [c[0] for c in L.chk.calls] == ["before", "after"] * 4                  # the safety path ran for each, in turn
     assert L.store.meta("merge_queue_paused") in (None, "")
-    assert L.texts()[1] == "Merge list t-list: 0 of 4 merged, 0 paused"            # the first post is the list card itself
+    assert L.texts()[1] .startswith("Merge list t-list: 0 of 4 merged, 0 paused")            # the first post is the list card itself
     upd = [m for m in L.slack.of("chat.update") if "of 4 merged" in m["text"]]
-    assert upd[-1]["text"] == "Merge list t-list: 4 of 4 merged, 0 paused"
+    assert upd[-1]["text"].startswith("Merge list t-list: 4 of 4 merged, 0 paused")
     assert L.texts()[-1] == "Merge list t-list finished: 4 merged, 0 skipped, 0 paused."
     assert not any("Merge queue finished" in t for t in L.texts())                  # no per-item "queue finished" noise
     assert "Approved by" in str(L.slack.of("chat.update")[0]["blocks"])
@@ -244,7 +244,7 @@ def test_a_failure_mid_list_pauses_and_nothing_after_it_is_sent(L):
     assert L.it.lists.step() == "paused" and L.ep.payloads == ["V10", "V20"]        # the sweeper's next tick stays stopped
     run = L.run()
     assert [i["status"] for i in run["items"]] == ["merged", "paused", "todo", "todo"]
-    assert [m for m in L.slack.of("chat.update") if m["text"] == "Merge list t-list: 1 of 4 merged, 1 paused"]
+    assert [m for m in L.slack.of("chat.update") if m["text"].startswith("Merge list t-list: 1 of 4 merged, 1 paused")]
     assert any("Merge queue paused" in str(m) for m in L.slack.of("chat.postMessage"))
     assert not any("finished" in t and "t-list" in t for t in L.texts())
 

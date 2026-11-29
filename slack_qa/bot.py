@@ -205,6 +205,9 @@ class Bot:
         out = self.merge_list_request(question, ev)
         if out is not None:
             return out
+        out = self.merge_stats(question, ev)
+        if out is not None:
+            return out
         out = self.merge_request(question, ev)
         if out is not None:
             return out
@@ -396,6 +399,19 @@ class Bot:
         text, blocks = ml.card_blocks(lst, done)
         res = self.slack.post_blocks(channel, text, blocks, thread_ts=reply_ts)
         return "mergelist:posted" if res.get("ok") else f"mergelist:post-failed:{res.get('error')}"
+
+    def merge_stats(self, question: str, ev: dict) -> str | None:
+        """'how many merges so far?' / 'what did the list skip and why?' / 'where is the merge list up to?' -> answered from the
+        merge history (Xano t72, read-only, cached a few minutes) and the list's stored run, with the time of the data. No model,
+        nothing written. None = not a merge-numbers question."""
+        import merge_stats as ms
+        q = MENTION.sub("", question or "").strip()
+        if not ms.is_stats_question(q):
+            return None
+        if getattr(self, "_mstats", None) is None:
+            self._mstats = ms.MergeStats(self.xano, self.store)
+        self.post(ev["channel"], self._mstats.answer(q), ev.get("thread_ts") or ev.get("ts"), footer=False)
+        return "mergestats:answered"
 
     # --- merges by name / ID, and "find duplicates of X" (owner 2026-11-22) ---------------------------------------
     def merge_request(self, question: str, ev: dict) -> str | None:

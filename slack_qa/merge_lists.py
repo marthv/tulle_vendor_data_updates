@@ -16,6 +16,7 @@ import logging
 import re
 import threading
 from collections import Counter
+from datetime import timezone
 from pathlib import Path
 
 import cards
@@ -203,7 +204,9 @@ def card_blocks(lst: dict, done: int | None, state: str = "", user: str = "") ->
 def progress_text(run: dict) -> str:
     c = Counter(i["status"] for i in run["items"])
     t = f"Merge list {run['name']}: {c['merged']} of {len(run['items'])} merged, {c['paused']} paused"
-    return t + (f", {c['skipped']} skipped" if c["skipped"] else "")
+    t += f", {c['skipped']} skipped" if c["skipped"] else ""
+    at = str(run.get("updated") or run.get("started") or "")
+    return t + (f" (last updated {at[11:16]} UTC)" if len(at) >= 16 else "")
 
 
 def result_text(run: dict, link_for=None) -> str:
@@ -259,13 +262,26 @@ class ListRunner:
         return run, ""
 
     def _save(self, run: dict, progress: bool = True) -> None:
+        """Store the run; with progress=True also UPDATE the thread's progress line (chat.update, same message) so it follows every
+        merged / skipped / paused item (owner 2026-11-29), stamped with the time of this update (UTC)."""
+        if progress:
+            run["updated"] = self.it.clock().astimezone(timezone.utc).isoformat(timespec="seconds")
         self.it.store.set_meta(RUN_KEY, run)
-        if progress and run.get("progress_ts"):
-            try:
-                self.it.slack.update_message(run["channel"], run["progress_ts"], progress_text(run),
-                                             [cards._section(progress_text(run))])
-            except Exception:  # noqa: BLE001 - a progress line that fails to draw must not stop a list
-                log.warning("merge list progress line not updated")
+        if not progress:
+            return
+        text = progress_text(run)
+        try:
+            if run.get("progress_ts"):
+                res = self.it.slack.update_message(run["channel"], run["progress_ts"], text, [cards._section(text)])
+                if isinstance(res, dict) and res.get("ok") is False:
+                    log.warning("merge list progress line not updated: %s", res.get("error"))
+            else:                                     # the first post failed: try again, so the line exists from now on
+                res = self.it.slack.post_message(run["channel"], text, thread_ts=run.get("thread"))
+                if isinstance(res, dict) and res.get("ts"):
+                    run["progress_ts"] = res["ts"]
+                    self.it.store.set_meta(RUN_KEY, run)
+        except Exception:  # noqa: BLE001 - a progress line that fails to draw must not stop a list
+            log.warning("merge list progress line not updated")
 
     # -- running ----------------------------------------------------------------------------------------------------
     def kick(self) -> None:
@@ -447,7 +463,7 @@ class ListRunner:
         if not self.it.store.meta("merge_queue_paused"):
             import plain_msgs as pm
             c = card or {"id": item.get("card"), "channel": run["channel"], "ts": run["thread"]}
-            self.it._pause(pm.paused_list_item(run["name"], item["i"], pm.venue_name(c, item["survivor"]), "", pm.card_link(c, pm.venue_name(c, item["survivor"])))[:600], c,
+            self.it._pause(pm.cut(pm.paused_list_item(run["name"], item["i"], pm.venue_name(c, item["survivor"]), "", pm.card_link(self.it.store.with_thread(c), pm.venue_name(c, item["survivor"]))), 600), c,
                            run["channel"], run["thread"], detail=f"Details: {item['survivor']}: {why}"[:600])
 
     def _finish(self, run: dict) -> None:
@@ -467,7 +483,7 @@ class ListRunner:
     def _card_link_for(self, item: dict) -> str:
         import plain_msgs as pm
         p = self.it.store.get(item.get("card") or "") if item.get("card") else None
-        return pm.card_link(p, pm.venue_name(p, item.get("survivor") or "")) if p else "(card not found)"
+        return pm.card_link(self.it.store.with_thread(p), pm.venue_name(p, item.get("survivor") or "")) if p else "(card not found)"
 
     def _find_card(self, survivor: str, losers: list[str]) -> dict | None:
         best = None

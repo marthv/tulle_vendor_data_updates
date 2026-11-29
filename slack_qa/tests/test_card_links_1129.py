@@ -8,9 +8,9 @@ from test_merge_lists import L, lst  # noqa: F401 - reuse the list fixtures
 from test_pdf_dupes import live  # noqa: F401
 
 CARD = {"id": "c1", "channel": "C0AM123ABC", "ts": "1764400000.123456", "title": "Calamigos Ranch listed 2 times"}
-URL = "https://slack.com/archives/C0AM123ABC/p1764400000123456"
+URL = "https://tulletogether.slack.com/archives/C0AM123ABC/p1764400000123456"
 LINK = f"<{URL}|Open the Calamigos Ranch card>"
-WELL = re.compile(r"<https://slack\.com/archives/[CGD][A-Z0-9]+/p\d{16}(\?thread_ts=\d+\.\d+&cid=[A-Z0-9]+)?\|Open the [^<>|]+ card>")
+WELL = re.compile(r"<https://tulletogether\.slack\.com/archives/[CGD][A-Z0-9]+/p\d{16}(\?thread_ts=\d+\.\d+&cid=[A-Z0-9]+)?\|Open the [^<>|]+ card>")
 
 
 def test_card_link_is_well_formed_from_stored_channel_and_ts():
@@ -63,5 +63,5 @@ def test_after_fail_pause_in_slack_has_a_link_to_the_card(L):
     ts = L.post_card(l)
     L.approve(ts, "t-list")
     msgs = str([m for m in L.slack.of("chat.postMessage") + L.slack.of("chat.postBlocks") if "Merge queue paused" in str(m)])
-    assert "Look at the card" in msgs and "https://slack.com/archives/" in msgs and "|Open the " in msgs
+    assert "Look at the card" in msgs and "https://tulletogether.slack.com/archives/" in msgs and "|Open the " in msgs
     assert "a row count is not what the merge predicted" in msgs

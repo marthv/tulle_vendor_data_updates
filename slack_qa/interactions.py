@@ -516,7 +516,7 @@ class Interactions:
                 return "skipped:before-failed"
             if not b.get("ok"):
                 import plain_msgs as pm
-                self._pause(pm.paused_cant_check(pm.venue_name(p), b.get("text", ""), pm.card_link(p, pm.venue_name(p))), p, chan, thread,
+                self._pause(pm.paused_cant_check(pm.venue_name(p), b.get("text", ""), pm.card_link(self.store.with_thread(p), pm.venue_name(p))), p, chan, thread,
                             detail=f"Details: {str(b.get('text', ''))[:300]}")
                 q, _why, _pos = self.store.enqueue(p["id"], frm, user, dict(queued, block_id=block_id, expect=expect, was=was,
                                                                             channel=chan, thread=thread), front=True)
@@ -577,7 +577,7 @@ class Interactions:
             elif to in ("partial", "unknown", "failed"):      # anything but applied-and-passed stops the queue (QA 11-28 #1)
                 self._release(p)
                 import plain_msgs as pm
-                self._pause(pm.paused_ended(pm.venue_name(p), to, pm.card_link(p, pm.venue_name(p))), p, chan, thread,
+                self._pause(pm.paused_ended(pm.venue_name(p), to, pm.card_link(self.store.with_thread(p), pm.venue_name(p))), p, chan, thread,
                             detail=f"Details: merge result {to}: {str(res.get('text') or '')[:300]}")
             else:
                 self._release(p)
@@ -697,7 +697,7 @@ class Interactions:
                 q, why, _pos = self.store.enqueue(p["id"], {"pending", "dry_run", "partial"}, entry.get("user") or "", entry, front=True)
                 self._refresh(q)
                 import plain_msgs as pm
-                self._pause(pm.paused_restart_before(pm.venue_name(q or p), pm.card_link(q or p, pm.venue_name(q or p))), q or p, (q or p).get("channel"), None,
+                self._pause(pm.paused_restart_before(pm.venue_name(q or p), pm.card_link(self.store.with_thread(q or p), pm.venue_name(q or p))), q or p, (q or p).get("channel"), None,
                             detail="Details: the bot restarted during the pre-merge check (merge_queue_checking).")
             if stale and v_card not in seen:
                 c = self.store.get(v_card) or {"id": v_card}
@@ -705,7 +705,7 @@ class Interactions:
                         "it came out right. Look at it (Details; undo if wrong) before pressing Resume.")
                 self._refresh(self.store.set_check_note(v_card, note) or c)
                 import plain_msgs as pm
-                self._pause(pm.paused_restart_after(pm.venue_name(c), pm.card_link(c, pm.venue_name(c))), c, c.get("channel"), None,
+                self._pause(pm.paused_restart_after(pm.venue_name(c), pm.card_link(self.store.with_thread(c), pm.venue_name(c))), c, c.get("channel"), None,
                             detail="Details: the bot restarted during the after-merge check (merge_queue_verifying).")
 
     def _enqueue(self, p, user, chan, thread, block_id, expect, frm, wait) -> str:
@@ -776,15 +776,17 @@ class Interactions:
             return True
         bits = [str(r.get("text") or "the check did not pass")]
         bits += [str(x)[:200] for x in (r.get("fails") or [])[:3]] + [f"warning: {str(x)[:200]}" for x in warns[:3]]
-        self._pause(pm.paused_after(pm.venue_name(p), r, warns, pm.card_link(p, pm.venue_name(p))), p, chan, thread, detail="Details: " + " | ".join(bits))
+        self._pause(pm.paused_after(pm.venue_name(p), r, warns, pm.card_link(self.store.with_thread(p), pm.venue_name(p))), p, chan, thread, detail="Details: " + " | ".join(bits))
         return False
 
     def _pause(self, reason: str, p, chan, thread, detail: str = "") -> None:
         """No further queued merge runs until an approver presses Resume. A note goes in the card's thread."""
         chan = chan or p.get("channel")
-        self.store.set_meta("merge_queue_paused", {"reason": reason[:600], "detail": detail[:600], "card": p.get("id"), "at": self.clock().isoformat(
+        import plain_msgs as pm
+        reason = pm.cut(reason, 600)                  # the wording gives way, a trailing card link stays whole
+        self.store.set_meta("merge_queue_paused", {"reason": reason, "detail": detail[:600], "card": p.get("id"), "at": self.clock().isoformat(
             timespec="seconds")})
-        text = f":rotating_light: *Merge queue paused.* {reason[:600]}"
+        text = f":rotating_light: *Merge queue paused.* {reason}"
         blocks = [cards._section(text)] + ([cards._context(detail[:600])] if detail else []) + [{"type": "actions", "elements": [cards._btn(cards.ACTION_QUEUE_RESUME, "queue",
                                                                                       "Resume the queue")]}]
         try:
@@ -976,7 +978,7 @@ def post_proposal(slack, store: Store, channel: str, p: dict, thread_ts: str | N
     if problems:
         log.error("card %s invalid: %s", p["id"], problems)
     if res.get("ok"):
-        store.set_message(p["id"], res.get("channel") or channel, res.get("ts"))
+        store.set_message(p["id"], res.get("channel") or channel, res.get("ts"), thread_ts)
         if price_later:
             merge_checks.submit(lambda: merge_checks.finish(slack, store, p["id"], xano))
     else:
