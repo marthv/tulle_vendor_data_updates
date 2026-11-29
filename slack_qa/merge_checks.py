@@ -13,6 +13,7 @@ from __future__ import annotations
 import logging
 import queue
 import threading
+import time
 
 import appliers
 import config
@@ -24,6 +25,7 @@ SECONDS = 35.0             # price_impact's own budget for one card
 PATIENT_SECONDS = 90.0     # MERGE_CARD_FAST, card building and Approve: room for two slow reads (price_impact.PATIENT_TIMEOUTS)
 BREATH = 2.0               # seconds between queued jobs
 WAIT = 240.0               # how long a check waits for the one before it
+RETRY_BREATH = 5.0         # MERGE_PRICE_RETRY: seconds before the one automatic second try of a price check that Xano didn't answer
 PREVIEW_TIMEOUT = 90.0     # measured 14-65 s live on 2026-11-22 (it counts every reference)
 _ONE = threading.Semaphore(1)
 _JOBS: queue.Queue = queue.Queue()
@@ -82,6 +84,15 @@ def finish(slack, store, pid: str, xano=None) -> None:
     if not p or p.get("status") not in ("pending", "dry_run") or current(p["payload"]):
         return
     ans = price(xano, p["payload"])
+    if config.merge_price_retry() and ans.get("transient") and not _STOP.is_set():
+        # Xano dropped or stalled a read (not a price finding): ask once more after a short breath instead of leaving the card on
+        # "can't compute" until a person presses Check price again. The second answer replaces the first, whatever it is.
+        log.info("price check for %s: %s; trying once more", pid, ans.get("failed_read") or "a read failed")
+        _STOP.wait(RETRY_BREATH)
+        p2 = store.get(pid)
+        if p2 and p2.get("status") in ("pending", "dry_run") and not current(p2["payload"]):
+            ans = dict(price(xano, p2["payload"]), retried=True)
+            p = p2
     ans["touching"] = touching(store, pid, p["payload"])
     p, why = store.set_price(pid, ans, only_if=lambda now: current(dict(now, price=ans)))
     if p and not why and p.get("channel") and p.get("ts"):
@@ -89,9 +100,9 @@ def finish(slack, store, pid: str, xano=None) -> None:
         slack.update_message(p["channel"], p["ts"], text, blocks)
 
 
-def _failed(why: str, payload: dict, hide) -> dict:
+def _failed(why: str, payload: dict, hide, transient: bool = False) -> dict:
     text = "Couldn't compute what this merge does to the price couples see"
-    return {"status": "failed", "alert": True, "cant": True, "stamp": "failed", "after_total": None,
+    return {"status": "failed", "alert": True, "cant": True, "stamp": "failed", "after_total": None, "transient": transient,
             "hide": sorted(hide), "survivor": payload.get("survivor"), "refusals": [],
             "confirm_text": f"{text} ({why}). Merge anyway?",
             "extra_blocks": [
@@ -140,11 +151,32 @@ def _budget(building: bool = True) -> tuple[float, tuple]:
     return SECONDS, price_impact.TIMEOUTS
 
 
+def _warm_code(xano, secs: float, timeouts) -> threading.Thread | None:
+    """While ep578's slow preview runs (14-65 s), read the three live pricing functions the price check needs first, so they are
+    cached (price_impact.live_code, 10 min) and are no longer inside the check's own 25-35 s. Nothing here can fail a card: an
+    error is ignored and the check reads them itself, as before."""
+    import price_impact
+    if not getattr(xano, "token", "") or not hasattr(xano, "http"):
+        return None
+
+    def run():
+        try:
+            price_impact.live_code(price_impact.Reader(xano, time.monotonic() + secs, timeouts=timeouts))
+        except Exception as e:  # noqa: BLE001
+            log.info("warm of the live pricing code skipped: %s", type(e).__name__)
+    t = threading.Thread(target=run, name="price-warm", daemon=True)
+    t.start()
+    return t
+
+
 def _compute(xano, payload: dict, hide: list[str], pv="fetch") -> dict:
     import price_impact
     building = pv == "fetch"
-    pv = slim(preview(payload, hide)) if building else pv
     secs, timeouts = _budget(building)
+    warm = _warm_code(xano, secs, timeouts) if building and config.merge_price_retry() else None
+    pv = slim(preview(payload, hide)) if building else pv
+    if warm:
+        warm.join(1.0)
     kw = {"timeouts": timeouts} if timeouts != price_impact.TIMEOUTS else {}      # off: the very same call as before
     r = price_impact.compute(xano, payload.get("survivor"), list(payload.get("losers") or []), preview=pv,
                              hidden_pdfs=hide, deadline=secs, **kw)
@@ -160,6 +192,9 @@ def _compute(xano, payload: dict, hide: list[str], pv="fetch") -> dict:
     return {"status": "ok", "alert": bool(r["alert"]), "cant": bool(r["cant"]), "stamp": str(r["stamp"]),
             "after_total": (r.get("after") or {}).get("total"), "hide": sorted(hide),
             "survivor": payload.get("survivor"), "refusals": refusals, "seconds": r.get("seconds"), "preview": pv,
+            # which reads were slow or failed (label, seconds, outcome): so a "can't compute" names the call, not just "Xano"
+            "transient": bool(r.get("transient")), "failed_read": r.get("failed_read") or "",
+            "reads": [list(x) for x in (r.get("reads") or [])][:20],
             # belt and braces: an alert always has a confirm text
             "confirm_text": b["confirm_text"] or ("The price couples see changes. Merge anyway?" if r["alert"] else None),
             "extra_blocks": extra, "detail": b["detail"]}
@@ -215,7 +250,7 @@ def price(xano, payload: dict, seconds: float | None = None, wait: float = WAIT,
     if xano is None or not getattr(xano, "token", "") or not hasattr(xano, "http"):
         return _failed("I can't read prices from here", payload, hide)
     if not _ONE.acquire(timeout=wait):
-        return _failed("other price checks were still running", payload, hide)
+        return _failed("other price checks were still running", payload, hide, transient=True)
     box: dict = {}
 
     def run():
@@ -230,7 +265,7 @@ def price(xano, payload: dict, seconds: float | None = None, wait: float = WAIT,
     t = threading.Thread(target=run, name="price-check", daemon=True)
     t.start()
     t.join((seconds if seconds is not None else _budget(pv == "fetch")[0]) + PREVIEW_TIMEOUT + 10)
-    return box.get("r") or _failed("the check took too long", payload, hide)
+    return box.get("r") or _failed("the check took too long", payload, hide, transient=True)
 
 
 def computing(payload: dict) -> dict:

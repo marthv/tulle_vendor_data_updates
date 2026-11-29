@@ -68,6 +68,9 @@ KINDS = ("can't compute", "price shown or not", "opening price", "opening room",
          "guest count", "hand-reviewed rule", "search filter")
 
 
+TRANSIENT = re.compile(r"Xano did not answer|ran out of time|HTTP (?:429|5\d\d)")
+
+
 class CantCompute(RuntimeError):
     pass
 
@@ -84,20 +87,28 @@ class Reader:
         self.deadline = deadline
         self.timeouts = tuple(timeouts)
         self.calls = 0
+        self.timeline: list = []        # (what was read, seconds, "ok" | error name | "HTTP 502"): which read is the slow one (2026-11-29)
+        self.failed_read = ""           # the read that ended the check, when one did
 
-    def _send(self, method, url, **kw):
+    def _send(self, method, url, label="", **kw):
         """One retry on a dropped, slow or 5xx read (measured: an occasional Xano read stalls past 12 s or answers 502)."""
         for i in range(2):
             left = self.deadline - time.monotonic()
             if left <= 0.2:
+                self.failed_read = self.failed_read or label
                 raise CantCompute("ran out of time")
             self.calls += 1
+            t1 = time.monotonic()
             try:
                 r = getattr(self.http, method)(url, timeout=min(self.timeouts[i], left), **kw)
             except OSError as e:          # requests exceptions are OSErrors
+                self.timeline.append((label, round(time.monotonic() - t1, 1), type(e).__name__))
                 if i == 1:
+                    self.failed_read = self.failed_read or label
                     raise CantCompute(f"Xano did not answer ({type(e).__name__})") from e
                 continue
+            self.timeline.append((label, round(time.monotonic() - t1, 1),
+                                  "ok" if r.status_code == 200 else f"HTTP {r.status_code}"))
             if i == 0 and r.status_code in (429, 502, 503, 504):
                 time.sleep(min(1.5, max(0.0, self.deadline - time.monotonic() - 0.3)))
                 continue
@@ -109,8 +120,8 @@ class Reader:
     def source(self, fid: int) -> dict:
         if fid not in FUNCTIONS:
             raise PermissionError(f"function {fid!r} is not readable here")
-        r = self._send("get", f"{self.root}/function/{int(fid)}", params={"include_xanoscript": "true"},
-                       headers=self._headers())
+        r = self._send("get", f"{self.root}/function/{int(fid)}", label=f"function {int(fid)} source",
+                       params={"include_xanoscript": "true"}, headers=self._headers())
         if r.status_code != 200:
             raise CantCompute(f"Xano source of function {fid}: HTTP {r.status_code}")
         d = r.json()
@@ -129,8 +140,8 @@ class Reader:
             return []
         out, seen = [], set()
         for page in range(1, MAX_PAGES + 1):
-            r = self._send("post", f"{self.root}/table/{table}/content/search", headers=self._headers(),
-                           json={"page": page, "per_page": PER_PAGE, "sort": {"id": "asc"},
+            r = self._send("post", f"{self.root}/table/{table}/content/search", label=f"table {table} search page {page}",
+                           headers=self._headers(), json={"page": page, "per_page": PER_PAGE, "sort": {"id": "asc"},
                                  "search": {f"{col}|in": vals}})
             if r.status_code != 200:
                 raise CantCompute(f"Xano table {table}: HTTP {r.status_code}")
@@ -147,7 +158,7 @@ class Reader:
 
     def page_payload(self, vendor_id: str) -> dict:
         # cache_v is part of ep231's 4-hour cache key: a fresh value reads today's figures, not a stored page
-        r = self._send("get", API_BASE + "/venue/pricing_intelligence",
+        r = self._send("get", API_BASE + "/venue/pricing_intelligence", label=f"live page of {vendor_id}",
                        params={"vendor_id": vendor_id, "cache_v": 900000 + int(time.time()) % 900000})
         if r.status_code != 200:
             raise CantCompute(f"venue page endpoint: HTTP {r.status_code}")
@@ -469,6 +480,10 @@ def compute(xano, survivor: str, losers: list[str], *, preview: dict | None = No
         default=str).encode()).hexdigest()[:16]
     out["seconds"] = round(time.monotonic() - t0, 2)
     out["calls"] = reader.calls if reader else 0
+    out["reads"] = list(reader.timeline) if reader else []
+    out["failed_read"] = reader.failed_read if reader else ""
+    # a slow or dropped Xano read (or running out of the time for them) says nothing about the price; asking again can answer
+    out["transient"] = any(TRANSIENT.search(c) for c in out["cant"])
     return out
 
 

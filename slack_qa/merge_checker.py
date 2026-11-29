@@ -380,7 +380,7 @@ def fn61(vid, par, t11row, dom, nam):
 T11_LITE = ('id', 'Vendor_ID', 'Name', 'Category', 'Validated_Data', 'Clicks_on_Venue', 'flt_states', 'mk_domain', 'mk_name_key')
 
 
-def snapshot(S, L, base=None, full=False, log=print):
+def snapshot(S, L, base=None, full=False, log=print, par=False):
     known_code()
     t0 = time.time()
     ids = [S] + L
@@ -418,7 +418,7 @@ def snapshot(S, L, base=None, full=False, log=print):
                 if r is not None or t not in (62, 71):
                     tables[t][i] = r
     snap = dict(S=S, L=L, rid=rid, t11_at=t0, taken=datetime.datetime.now(datetime.timezone.utc).isoformat(), tables={},
-                counts={str(t): count(t) for t in ALL_T + [11]})
+                counts=_counts(ALL_T + [11], par))
     snap['fresh'] = fresh(S, L, rid, tables, live=True)
     for t, rows in tables.items():
         snap['tables'][str(t)] = {str(i): (redact(t, r) if r else None) for i, r in sorted(rows.items())}
@@ -426,6 +426,14 @@ def snapshot(S, L, base=None, full=False, log=print):
         snap['manifest'] = manifest(log)
     snap['secs'], snap['timing'] = round(time.time() - t0, 1), timing
     return json.loads(json.dumps(snap))
+
+
+def _counts(tables, par=False):
+    """{table: row total}. par (MERGE_CHECK_FAST): the 26 one-row reads go four at a time instead of one after another; same values."""
+    if not par:
+        return {str(t): count(t) for t in tables}
+    with cf.ThreadPoolExecutor(4) as ex:
+        return {str(t): n for t, n in zip(tables, ex.map(count, tables))}
 
 
 def fresh(S, L, rid, tables, live, hits=None):
@@ -1053,17 +1061,40 @@ def precheck(B, preview=None, exact=()):
 
 
 # ---------------------------------------------------------------- drain / watch
-def drain(B, quiet=60, maxs=900):
-    """t36 trigger 3 runs per moved row, async; Xano keeps no trigger history here. Drained = no derived row of the pair rewritten for `quiet` s."""
+def _drain_sig(ids, par):
+    reads = [lambda: [(x['id'], x['flt_synced_at'], x['mk_keys_at']) for x in search(11, {'Vendor_ID|in': ids})],
+             lambda: [(x['id'], x['computed_at']) for x in search(62, {'VENDOR_ID|in': ids})],
+             lambda: [(x['id'], x['computed_at']) for x in search(71, {'VENDOR_ID|in': ids})]]
+    if par:                                          # same three reads, at once (a poll costs the slowest one, not the sum)
+        with cf.ThreadPoolExecutor(3) as ex:
+            return H(list(ex.map(lambda f: f(), reads)))
+    return H([f() for f in reads])
+
+
+def drain(B, quiet=60, maxs=900, poll=5, par=False, trace=None):
+    """t36 trigger 3 runs per moved row, async; Xano keeps no trigger history here. Drained = no derived row of the pair rewritten for `quiet` s.
+    poll / par / trace (2026-11-29, MERGE_CHECK_FAST): seconds between looks, the three reads of a look in parallel, and a dict that is
+    filled with what was seen (looks, seconds waited, seconds since the last rewrite, how many rewrites) so a later change of `quiet`
+    rests on measured numbers. With the defaults it waits exactly as before."""
     ids, last, t0, since = [B['S']] + B['L'], None, time.time(), time.time()
+    looks = changes = 0
+    tr = trace if trace is not None else {}
+    tr.update(quiet=quiet, poll=poll)
     while time.time() - t0 < maxs:
-        sig = H([[(x['id'], x['flt_synced_at'], x['mk_keys_at']) for x in search(11, {'Vendor_ID|in': ids})],
-                 [(x['id'], x['computed_at']) for x in search(62, {'VENDOR_ID|in': ids})], [(x['id'], x['computed_at']) for x in search(71, {'VENDOR_ID|in': ids})]])
-        if sig != last: last, since = sig, time.time()
+        sig = _drain_sig(ids, par)
+        looks += 1
+        if sig != last:
+            if last is not None:
+                changes += 1
+            last, since = sig, time.time()
         elif time.time() - since >= quiet:
+            tr.update(looks=looks, rewrites_seen=changes, waited=round(time.time() - t0, 1), drained=True,
+                      last_rewrite_after=round(since - t0, 1))
             print(f'drained: no rebuild write for {quiet}s (waited {time.time() - t0:.0f}s)')
             return 0
-        time.sleep(5)
+        time.sleep(poll)
+    tr.update(looks=looks, rewrites_seen=changes, waited=round(time.time() - t0, 1), drained=False,
+              last_rewrite_after=round(since - t0, 1))
     print('NOT drained')
     return 1
 
@@ -1143,6 +1174,34 @@ def lines(f):
     return out
 
 
+def after_check(B, secs, fast, quiet, put, J, hide, exact):
+    """Wait for the rebuild, read the state after the merge, verify it. Unchanged unless `fast` (MERGE_CHECK_FAST, 2026-11-29):
+    then the first look waits only `quiet` s without a rebuild write (not 60), polls every 2 s and reads in parallel, and
+    ANY FAIL on that look is not reported: the full 60 s window is waited and the state read and verified again, and that
+    second answer is the one returned. So a short wait can only cost time (a re-look), never turn a FAIL into a PASS, and
+    verify_applied is the same code on both looks. `drain` in the result says what each look saw."""
+    trace = {}
+
+    def look(q, poll, par, label):
+        tr = trace.setdefault(label, {})
+        if drain(B, quiet=q, maxs=secs, poll=poll, par=par, trace=tr):
+            raise CantRun('rebuilds were still running when the time was up')
+        A = snapshot(B['S'], B['L'], B, par=par)
+        put('after.json', A)
+        out = _report(verify_applied(B, A, hide, J, get_clicks(B, A), exact), 'after the merge')
+        out['watched'] = bool(J)
+        return out
+    if not fast:
+        out = look(60, 5, False, 'full')
+    else:
+        out = look(quiet, 2, True, 'fast')
+        if not out['ok']:
+            out = look(60, 5, True, 'full')
+            out['looked_again'] = True
+    out['drain'] = trace
+    return out
+
+
 def main(argv):
     ap = argparse.ArgumentParser()
     ap.add_argument('cmd', choices=['before', 'after', 'undone', 'watch'])
@@ -1155,6 +1214,8 @@ def main(argv):
     ap.add_argument('--conflicts')
     ap.add_argument('--of', default='before.json')
     ap.add_argument('--secs', type=int, default=600)
+    ap.add_argument('--fast', action='store_true')       # MERGE_CHECK_FAST: parallel reads, short first drain (after) 
+    ap.add_argument('--quiet', type=int, default=20)     # the short first drain's quiet seconds (only with --fast)
     x = ap.parse_args(argv)
     p = lambda n: os.path.join(x.dir, n)
     ld = lambda n: json.load(open(p(n), encoding='utf8'))
@@ -1178,21 +1239,18 @@ def main(argv):
         return watch(ld(x.of), p(name), x.secs)
     try:
         if x.cmd == 'before':
-            B = snapshot(x.a[0], x.a[1:])
+            B = snapshot(x.a[0], x.a[1:], par=x.fast)
             put('before.json', B)
             pv = json.load(open(x.preview, encoding='utf8')) if x.preview else None
             out = _report(precheck(B, pv, ids(x.exact)), 'before')
         else:
             B = ld('before.json')
-            if drain(B, maxs=x.secs):
-                raise CantRun('rebuilds were still running when the time was up')
             if x.cmd == 'after':
-                A = snapshot(B['S'], B['L'], B)
-                put('after.json', A)
-                J = p('journal.jsonl') if os.path.exists(p('journal.jsonl')) else None
-                out = _report(verify_applied(B, A, ids(x.hide), J, get_clicks(B, A), ids(x.exact)), 'after the merge')
-                out['watched'] = bool(J)
-            else:
+                out = after_check(B, x.secs, x.fast, x.quiet, put, p('journal.jsonl') if os.path.exists(p('journal.jsonl')) else None,
+                                  ids(x.hide), ids(x.exact))
+            elif drain(B, maxs=x.secs):
+                raise CantRun('rebuilds were still running when the time was up')
+            if x.cmd == 'undone':
                 if not all(os.path.exists(p(f)) for f in ('preundo.json', 'undo_journal.jsonl', 'undo_journal.jsonl.beat')):
                     raise CantRun('the undo was not watched, so an edit made meanwhile could have been lost unseen')
                 A, P = ld('after.json'), ld('preundo.json')

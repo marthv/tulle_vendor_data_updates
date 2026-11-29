@@ -308,6 +308,19 @@ def merge_queue_verify() -> bool:      # MERGE_QUEUE_VERIFY=0: queued merges are
     return _flag("MERGE_QUEUE_VERIFY", True)
 
 
+# --- merge speed (owner 2026-11-29 "make merges faster without weakening safety"; both flags default OFF = behaviour as before) ---
+def merge_check_fast() -> bool:        # MERGE_CHECK_FAST=1: the before/after checker reads in parallel, waits for the rebuild with a short
+    return _flag("MERGE_CHECK_FAST", False)   # quiet window first, and if that first look FAILS it waits the full window and looks again
+
+
+def merge_check_quiet() -> int:        # seconds of "no rebuild write" the fast first look needs (the full window is 60 s)
+    return max(10, int(_f("MERGE_CHECK_QUIET", 20)))
+
+
+def merge_price_retry() -> bool:       # MERGE_PRICE_RETRY=1: a card whose price check failed on a slow/dropped Xano read tries once more by itself
+    return _flag("MERGE_PRICE_RETRY", False)
+
+
 # When merges must not start (PILOT_RUNBOOK.md): :10-:20 past every hour (hourly sync) and 09:30-10:00 UTC (nightly rebuild).
 # "HH:MM-HH:MM" or "*:MM-*:MM" (every hour), comma-separated, UTC, end exclusive. MERGE_QUIET_WINDOWS=off = none.
 QUIET_DEFAULT = "*:10-*:20=the hourly sync,07:50-08:20=the early-morning job,09:30-10:00=the nightly rebuild"

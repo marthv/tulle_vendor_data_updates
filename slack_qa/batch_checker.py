@@ -49,6 +49,11 @@ class Checker:
         d.mkdir(parents=True, exist_ok=True)
         return d
 
+    @staticmethod
+    def _fast() -> list[str]:
+        """MERGE_CHECK_FAST (default off): parallel reads and a short first wait for the rebuild; see merge_checker.after_check."""
+        return ["--fast", "--quiet", str(config.merge_check_quiet())] if config.merge_check_fast() else []
+
     def _env(self) -> dict:
         return {k: os.environ[k] for k in ENV if k in os.environ}
 
@@ -79,7 +84,7 @@ class Checker:
         if not pv:
             return cant("no preview from Xano")
         (d / "preview.json").write_text(json.dumps(pv), encoding="utf-8")
-        args = ["before", payload["survivor"], *payload["losers"], "--preview", str(d / "preview.json")]
+        args = ["before", payload["survivor"], *payload["losers"], "--preview", str(d / "preview.json"), *self._fast()]
         if exact_ids(payload):
             args += ["--exact", ",".join(exact_ids(payload))]
         ans = self._call(args, d, "result_before.json", BEFORE_SECS)
@@ -110,7 +115,7 @@ class Checker:
         d = self.dir(bid, n)
         if not (d / "before.json").exists():
             return cant("the state before the merge is gone")
-        args = ["after", "--secs", str(DRAIN_SECS)]
+        args = ["after", "--secs", str(DRAIN_SECS), *self._fast()]
         for k, v in (("--hide", pdf_dupes.hide_ids(payload)), ("--exact", exact_ids(payload))):
             if v:
                 args += [k, ",".join(v)]
