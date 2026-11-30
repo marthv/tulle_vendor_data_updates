@@ -3711,6 +3711,12 @@ def ingest_batch_by_id(batch_id, wait_secs=0, only_pending=True):
             "timestamp":  timestamp,
             "category":   _category_of(vendor_categories, _vid),
         }
+        # 2026-11-29: the submit path stores pdf_link so ingest can re-download the PDF for
+        # the VERIFY step and the extras quote check. This recovery path dropped it, so every
+        # venue in the 2,459-PDF backlog ingested "figures UNVERIFIED, extras not stored".
+        _link = str(r.get('PDF_Link') or r.get('pdf_link') or '').strip()
+        if _link:
+            pdf_map[pid]["pdf_link"] = _link
     if missing:
         yield from emit(f"⚠ {len(missing)} PDF id(s) not in wptp_pdfs: {', '.join(sorted(missing)[:10])}")
     if already:
