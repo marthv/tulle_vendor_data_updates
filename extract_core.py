@@ -940,6 +940,12 @@ def _downsample_pdf(pdf_bytes, target_b64_mb=25):
     best = None
     # Lower DPI + free each pixmap immediately to bound memory — at 120 DPI with
     # many concurrent workers this OOM-killed the container (exit -9).
+    with reader_r2.FITZ_LOCK:
+        return _downsample_pdf_locked(fitz, pdf_bytes, target_raw)
+
+
+def _downsample_pdf_locked(fitz, pdf_bytes, target_raw):
+    best = None
     for dpi in (72, 60, 50):
         src = out = None
         try:
@@ -3487,9 +3493,9 @@ def process_batch_results(batch_id: str, pdf_map: dict, wait_secs: int = 30):
     # writes touch only its own rows, so N PDFs run at once; output stays grouped per PDF.
     # TULLE_BATCH_INGEST_WORKERS=1 restores the old one-at-a-time loop.
     try:
-        _workers = max(1, int(os.environ.get("TULLE_BATCH_INGEST_WORKERS", "6") or 6))
+        _workers = max(1, int(os.environ.get("TULLE_BATCH_INGEST_WORKERS", "3") or 3))
     except ValueError:
-        _workers = 6
+        _workers = 3
     if _workers == 1 or len(pdf_map) <= 1:
         for pdf_id, meta in pdf_map.items():
             yield from _ingest_one(pdf_id, meta)
@@ -3500,36 +3506,56 @@ def process_batch_results(batch_id: str, pdf_map: dict, wait_secs: int = 30):
                 for item in _ingest_one(pid, m):
                     out.append(item)
             except Exception as ex:   # one bad PDF must not stop the batch; its row stays batch_submitted
-                line = f"  {pid} — ingest error, left for a re-run: {type(ex).__name__}: {ex}"
-                log.append(line)
+                line = (f"  {pid} — ERROR, not finished (left as batch_submitted; re-run with "
+                        f"'Ingest a batch by ID', which skips finished PDFs): {type(ex).__name__}: {ex}")
                 out.append(line)
+                results_log.append({"pdf_id": pid, "venue_name": (m or {}).get("venue_name", ""),
+                                    "status": "ERROR", "reason": f"{type(ex).__name__}: {ex}"[:300],
+                                    "cost_usd": 0})
             return out
+        if reader_r3.verify_enabled():
+            try:
+                reader_r3._ocr_engine()   # load OCR once before the threads start
+            except Exception:
+                pass
+        _log_start = len(log)
+        _grouped = []
         _pool = ThreadPoolExecutor(max_workers=_workers)
         try:
             _futs = [_pool.submit(_drain, pid, m) for pid, m in pdf_map.items()]
             for _f in as_completed(_futs):
-                for _item in _f.result():
+                _out = _f.result()
+                _grouped.extend(x for x in _out if isinstance(x, str))
+                for _item in _out:
                     yield _item
         finally:
             # Page closed / generator stopped: don't start new PDFs; let the few in flight finish
             # so none is left half-written (its status write is the last step).
             _pool.shutdown(wait=True, cancel_futures=True)
+            log[_log_start:] = _grouped   # saved run log grouped per PDF, like the screen
 
 
     ok_c   = sum(1 for r in results_log if r["status"] == "OK")
     part_c = sum(1 for r in results_log if r["status"] == "PARTIAL")
     fail_c = sum(1 for r in results_log if r["status"] == "FAILED")
     skip_c = sum(1 for r in results_log if r["status"] == "SKIPPED")
+    err_ids = [r["pdf_id"] for r in results_log if r["status"] == "ERROR"]
     batch_tokens = {"input": 0, "output": 0, "cache_read": 0, "cache_create": 0}
     for _u in usage.values():
         for _k in batch_tokens:
             batch_tokens[_k] += _u.get(_k, 0)
     batch_cost = _compute_cost(batch_tokens) * _BATCH_DISCOUNT
-    yield from emit(f"Done — {ok_c} extracted, {part_c} partial, {skip_c} skipped, {fail_c} failed")
+    yield from emit(f"Done — {ok_c} extracted, {part_c} partial, {skip_c} skipped, {fail_c} failed"
+                    + (f", {len(err_ids)} ERROR (not finished)" if err_ids else ""))
+    if err_ids:
+        yield from emit(f"⚠ Not finished, still batch_submitted: {', '.join(err_ids[:30])}"
+                        f"{' …' if len(err_ids) > 30 else ''}. Re-run 'Ingest a batch by ID' "
+                        f"(it skips finished PDFs) to pick them up.")
     yield from emit(f"💰 Batch cost: ${batch_cost:.4f} across {len(usage)} PDFs "
                     f"(50% Batch API discount applied)")
     yield {"batch_done": True, "ok": ok_c, "partial": part_c, "failed": fail_c,
-           "skipped": skip_c, "cost_usd": batch_cost, "tokens": batch_tokens,
+           "skipped": skip_c, "errors": len(err_ids), "error_ids": err_ids,
+           "cost_usd": batch_cost, "tokens": batch_tokens,
            "results": results_log, "credit_exhausted": False, "log": log}
 
 

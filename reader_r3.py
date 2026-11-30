@@ -836,7 +836,7 @@ def pdf_pages_text(pdf_bytes, max_chars=400000):
     try:
         kw = {"filetype": "pdf"} if bytes(pdf_bytes[:5]) == b"%PDF-" else {}
         out, n = [], 0
-        with fitz.open(stream=pdf_bytes, **kw) as d:
+        with reader_r2.FITZ_LOCK, fitz.open(stream=pdf_bytes, **kw) as d:
             for page in d:
                 t = page.get_text() or ""
                 out.append(t)
@@ -849,18 +849,20 @@ def pdf_pages_text(pdf_bytes, max_chars=400000):
 
 
 _OCR_ENGINE = {"obj": None, "tried": False}
+_OCR_ENGINE_LOCK = __import__("threading").Lock()
 
 
 def _ocr_engine():
     """rapidocr-onnxruntime: pip only (the models ship inside the wheel), no system binary, so it runs
     on Railway as-is. Loaded once per process. None when it is not installed."""
-    if not _OCR_ENGINE["tried"]:
-        _OCR_ENGINE["tried"] = True
-        try:
-            from rapidocr_onnxruntime import RapidOCR
-            _OCR_ENGINE["obj"] = RapidOCR()
-        except Exception:
-            _OCR_ENGINE["obj"] = None
+    with _OCR_ENGINE_LOCK:   # parallel ingest: one load, and no thread sees None while it loads
+        if not _OCR_ENGINE["tried"]:
+            try:
+                from rapidocr_onnxruntime import RapidOCR
+                _OCR_ENGINE["obj"] = RapidOCR()
+            except Exception:
+                _OCR_ENGINE["obj"] = None
+            _OCR_ENGINE["tried"] = True
     return _OCR_ENGINE["obj"]
 
 
@@ -900,20 +902,27 @@ def ocr_image_pages(pdf_bytes, page_indexes, max_pages=40, dpi=200, engine=None)
         import fitz
     except Exception:
         return None
-    out = {}
+    out, arrays = {}, {}
     try:
-        with fitz.open(stream=pdf_bytes, filetype="pdf") as d:
+        # Render under the PyMuPDF lock; run OCR outside it so threads only queue for rendering.
+        with reader_r2.FITZ_LOCK, fitz.open(stream=pdf_bytes, filetype="pdf") as d:
             for i in list(page_indexes)[:max_pages]:
                 if i >= len(d):
                     continue
                 try:
                     pix = d[i].get_pixmap(dpi=dpi, colorspace=fitz.csRGB, alpha=False)
                     arr = np.frombuffer(pix.samples, dtype=np.uint8).reshape(pix.height, pix.width, 3)
-                    out[i] = _ocr_lines(engine, arr[:, :, ::-1].copy())     # engine expects BGR
+                    arrays[i] = arr[:, :, ::-1].copy()     # engine expects BGR; copy owns its memory
+                    pix = None
                 except Exception:
                     continue
     except Exception:
         return None
+    for i, arr in arrays.items():
+        try:
+            out[i] = _ocr_lines(engine, arr)
+        except Exception:
+            continue
     return out or None
 
 

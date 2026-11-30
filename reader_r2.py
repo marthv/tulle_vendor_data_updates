@@ -17,6 +17,13 @@ and invented 12 outside-caterer / 6 lodging answers).
 
 Pure functions, no network, no model calls: testable on stored rows.
 """
+import threading as _threading
+
+# PyMuPDF (fitz) is not thread-safe, even on separate documents, and a crash takes the whole
+# process down. Batch ingest runs several PDFs at once (2026-11-30), so every fitz block in
+# extract_core / reader_fixes / reader_r3 holds this one lock. RLock: nested use is fine.
+FITZ_LOCK = _threading.RLock()
+
 import io
 import json
 import os

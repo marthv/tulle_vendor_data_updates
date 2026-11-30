@@ -111,7 +111,7 @@ def call_timeout_for(max_tokens):
 def pdf_page_count(pdf_bytes):
     try:
         import fitz  # PyMuPDF, already used by _downsample_pdf
-        with fitz.open(stream=pdf_bytes, filetype="pdf") as d:
+        with reader_r2.FITZ_LOCK, fitz.open(stream=pdf_bytes, filetype="pdf") as d:
             return d.page_count
     except Exception:
         return None
@@ -121,7 +121,7 @@ def pdf_text(pdf_bytes, max_chars=200000):
     """Plain text of the PDF for currency detection, or '' if it cannot be read."""
     try:
         import fitz
-        with fitz.open(stream=pdf_bytes, filetype="pdf") as d:
+        with reader_r2.FITZ_LOCK, fitz.open(stream=pdf_bytes, filetype="pdf") as d:
             out = []
             n = 0
             for page in d:
