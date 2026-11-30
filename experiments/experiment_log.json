@@ -6348,6 +6348,11 @@
           "date": "2026-11-28",
           "what": "ww-price-report 9176a64 (pushed; live on staging/production only after owner activates + publishes): every room with a rankable fee now shows a score (min 5 comparable rooms, small groups rounded, single server-ranked fee stands in when no fair all-in comparison; per-guest-only and no-fee rooms 'Estimate only'); quieter design (smaller headline, no 'About typical' pill, row tags removed, neutral bar instead of green-red, explanation below table); 'Rooms - each has its own score'; minimum-based scores read 'or higher'. Changes what free couples see in the locked view -> read before/after separately.",
           "by": "T0"
+        },
+        {
+          "date": "2026-11-30",
+          "what": "Production publish ~15:40 UTC: ww-price-report 5c9652d adds a grey placeholder card while the pricing call is in flight (max 8 s) and a price_report_ready Mixpanel event. The placeholder sits outside the arm branches, so both arms get it equally. Same publish: tulle-tour 8ffc6be (tour starts sooner) and a Cyber Monday banner on every core page until 2026-12-01 23:59 ET (sends traffic to /pricing; may lift pay rates in both arms for ~1.5 days).",
+          "confounds": "both arms equally; banner window 11-30..12-01"
         }
       ],
       "exposure": {
