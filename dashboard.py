@@ -1178,6 +1178,51 @@ with tab2:
 
     st.markdown("---")
 
+    # Whole range, batched automatically (2026-11-29). One call over ~1,200 IDs times out
+    # partway; the endpoints resume (they only pick empty slots), so we walk small chunks
+    # and retry a chunk that fails. See image_chunks.py.
+    st.markdown("**Whole range, batched automatically** (recommended for big ranges)")
+    img_chunk = st.number_input("IDs per batch", min_value=10, max_value=150, value=50, step=10,
+                                key="img_chunk",
+                                help="Smaller = fewer timeouts. 50 is safe; failed batches are retried.")
+    if st.button("▶ Run All 3 Images — whole range, auto-batched", type="primary",
+                 use_container_width=True, key="img_auto_chunk"):
+        from image_chunks import run_images_in_chunks
+
+        def _call(slot, a, b):
+            endpoint = f"{XANO_BASE}/update_vendor_image_{['one','two','three'][slot-1]}"
+            try:
+                r = requests.post(endpoint, json={"starting_index": a, "ending_index": b},
+                                  params={"secret": EXPORT_SECRET}, timeout=300)
+                ok_json = r.headers.get("content-type", "").startswith("application/json")
+                return r.status_code, (r.json() if ok_json else r.text)
+            except requests.exceptions.Timeout:
+                return None, "timeout"
+            except Exception as e:
+                return None, str(e)
+
+        bar = st.progress(0.0)
+        status = st.empty()
+
+        def _progress(step, total, msg):
+            bar.progress(step / total if total else 1.0)
+            status.caption(f"{step}/{total} — {msg}")
+
+        res = run_images_in_chunks(_call, int(img_start), int(img_end),
+                                   chunk_size=int(img_chunk), on_progress=_progress)
+        bar.progress(1.0)
+        if res["failed"]:
+            st.warning(f"Finished with {len(res['failed'])} batch(es) still failing after 3 tries. "
+                       "Press the button again with the same range: it only does what's missing.")
+            st.dataframe(pd.DataFrame(res["failed"]), use_container_width=True)
+        else:
+            st.success(f"Done — {res['chunks']} batches × 3 images, {res['retries']} retries, nothing left failing.")
+        st.caption("Vendors checked per image (not photos written): "
+                   + ", ".join(f"image {s}: {n}" for s, n in res["candidates"].items())
+                   + ". Vendors with fewer than 3 Google photos keep an empty slot; that's expected.")
+
+    st.markdown("---")
+
     # Run all 3 in sequence
     if st.button("▶ Run All 3 Images in Sequence", type="primary", use_container_width=True):
         for slot in [1, 2, 3]:
