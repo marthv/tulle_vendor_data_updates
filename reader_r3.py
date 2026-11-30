@@ -902,27 +902,38 @@ def ocr_image_pages(pdf_bytes, page_indexes, max_pages=40, dpi=200, engine=None)
         import fitz
     except Exception:
         return None
-    out, arrays = {}, {}
+    out, d = {}, None
     try:
-        # Render under the PyMuPDF lock; run OCR outside it so threads only queue for rendering.
-        with reader_r2.FITZ_LOCK, fitz.open(stream=pdf_bytes, filetype="pdf") as d:
-            for i in list(page_indexes)[:max_pages]:
-                if i >= len(d):
-                    continue
-                try:
+        # Lock per page: render + copy one page under the PyMuPDF lock, OCR it outside the lock,
+        # then the next page, so only one page image is in memory at a time (container OOM history).
+        with reader_r2.FITZ_LOCK:
+            d = fitz.open(stream=pdf_bytes, filetype="pdf")
+            n_pages = len(d)
+        for i in list(page_indexes)[:max_pages]:
+            if i >= n_pages:
+                continue
+            try:
+                with reader_r2.FITZ_LOCK:
                     pix = d[i].get_pixmap(dpi=dpi, colorspace=fitz.csRGB, alpha=False)
                     arr = np.frombuffer(pix.samples, dtype=np.uint8).reshape(pix.height, pix.width, 3)
-                    arrays[i] = arr[:, :, ::-1].copy()     # engine expects BGR; copy owns its memory
+                    arr = arr[:, :, ::-1].copy()     # engine expects BGR; copy owns its memory
                     pix = None
-                except Exception:
-                    continue
+            except Exception:
+                continue
+            try:
+                out[i] = _ocr_lines(engine, arr)
+            except Exception:
+                pass
+            arr = None
     except Exception:
         return None
-    for i, arr in arrays.items():
-        try:
-            out[i] = _ocr_lines(engine, arr)
-        except Exception:
-            continue
+    finally:
+        if d is not None:
+            with reader_r2.FITZ_LOCK:
+                try:
+                    d.close()
+                except Exception:
+                    pass
     return out or None
 
 

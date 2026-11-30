@@ -1783,7 +1783,12 @@ with tab5:
                 if batch_result:
                     if batch_result.get("batch_done"):
                         ok = batch_result.get("ok", 0); fail = batch_result.get("failed", 0)
-                        st.success(f"Batch complete — {ok} extracted, {fail} failed")
+                        errn = batch_result.get("errors", 0)
+                        st.success(f"Batch complete — {ok} extracted, {fail} failed"
+                                   + (f", {errn} not finished" if errn else ""))
+                        if errn:
+                            st.warning(f"{errn} PDF(s) not finished (an error mid-way): run "
+                                       "'Ingest a batch by ID' with this batch id; it skips finished PDFs.")
                         # Remember this batch is done so the resume prompt won't
                         # re-offer it (re-checking would re-write its rows).
                         st.session_state.setdefault("pl_checked_batches", set()).add(_bid)
@@ -1826,8 +1831,13 @@ with tab5:
                                     unsafe_allow_html=True)
                 if rec_result and rec_result.get("batch_done"):
                     ok = rec_result.get("ok", 0); fail = rec_result.get("failed", 0)
-                    st.success(f"Ingested — {ok} extracted, {fail} failed. "
-                               "Refresh status to see the rows update.")
+                    errn = rec_result.get("errors", 0)
+                    st.success(f"Ingested — {ok} extracted, {fail} failed"
+                               + (f", {errn} not finished" if errn else "")
+                               + ". Refresh status to see the rows update.")
+                    if errn:
+                        st.warning(f"{errn} PDF(s) not finished (an error mid-way): press "
+                                   "Ingest again with the same batch id; it skips finished PDFs.")
                     st.session_state["pl_data"] = get_pipeline_status()
                 elif rec_result:
                     st.warning(f"Could not ingest: {rec_result.get('error', 'still processing or no mapping')}")
@@ -1865,9 +1875,10 @@ with tab5:
                 category = r.get("category", "")
                 attrs    = r.get("attributes", "")
 
-                card_class = "run-card" if status == "OK" else ("run-card failed" if status == "FAILED" else "run-card partial")
+                card_class = "run-card" if status == "OK" else ("run-card failed" if status in ("FAILED", "ERROR") else "run-card partial")
                 badge      = ('<span class="run-card-badge badge-green">✓ extracted</span>' if status == "OK"
                               else '<span class="run-card-badge badge-red">✗ failed</span>' if status == "FAILED"
+                              else '<span class="run-card-badge badge-red">✗ not finished</span>' if status == "ERROR"
                               else '<span class="run-card-badge badge-amber">⚠ partial</span>')
 
                 detail_parts = []

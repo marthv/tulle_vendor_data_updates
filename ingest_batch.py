@@ -131,7 +131,7 @@ def main():
     print(
         f"INGESTED batch {batch_id} - "
         f"ok={final.get('ok')} partial={final.get('partial')} "
-        f"failed={final.get('failed')} skipped={final.get('skipped')} "
+        f"failed={final.get('failed')} skipped={final.get('skipped')} errors={final.get('errors', 0)} "
         f"cost=${final.get('cost_usd', 0):.4f} (already batch-discounted)",
         flush=True,
     )
