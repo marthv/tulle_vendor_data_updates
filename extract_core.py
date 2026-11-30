@@ -3156,14 +3156,19 @@ _INGEST_DRIVE = {}
 def _ingest_pdf_bytes(meta):
     """PDF bytes re-downloaded at ingest (None if it cannot be read)."""
     link = (meta or {}).get("pdf_link")
+    _INGEST_DRIVE["last_err"] = ""
     if not link:
+        _INGEST_DRIVE["last_err"] = "no PDF link"
         return None
     try:
         if "svc" not in _INGEST_DRIVE:
             _INGEST_DRIVE["svc"] = get_drive_service()
         data, _err = download_pdf(link, _INGEST_DRIVE["svc"])
+        if not data:
+            _INGEST_DRIVE["last_err"] = str(_err or "download returned nothing")[:200]
         return data or None
-    except Exception:
+    except Exception as e:
+        _INGEST_DRIVE["last_err"] = f"{type(e).__name__}: {e}"[:200]
         return None
 
 
@@ -3435,7 +3440,8 @@ def process_batch_results(batch_id: str, pdf_map: dict, wait_secs: int = 30):
                 pricing_data = [pricing_data]
             _vb = _ingest_pdf_bytes(meta)
             if not _vb:
-                yield from emit("    verify: PDF could not be re-read at ingest - figures UNVERIFIED, extras not stored")
+                yield from emit("    verify: PDF could not be re-read at ingest - figures UNVERIFIED, extras not stored"
+                                 f" ({_INGEST_DRIVE.get('last_err') or 'unknown'})")
             else:
                 try:
                     _vl, _vo, _vu = _run_verify_step(
