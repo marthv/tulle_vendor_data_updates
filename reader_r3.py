@@ -848,7 +848,7 @@ def pdf_pages_text(pdf_bytes, max_chars=400000):
         raise RuntimeError("PDF text layer could not be read (%s: %s)" % (type(e).__name__, str(e)[:120]))
 
 
-_OCR_ENGINE = {"obj": None, "tried": False}
+_OCR_ENGINE = {"obj": None, "tried": False, "err": ""}
 _OCR_ENGINE_LOCK = __import__("threading").Lock()
 
 
@@ -860,8 +860,12 @@ def _ocr_engine():
             try:
                 from rapidocr_onnxruntime import RapidOCR
                 _OCR_ENGINE["obj"] = RapidOCR()
-            except Exception:
+            except Exception as e:
                 _OCR_ENGINE["obj"] = None
+                # say WHY, once per process (11-30: every image page logged "no independent OCR available"
+                # with no reason; the likely cause is cv2 failing on a missing libGL.so.1)
+                _OCR_ENGINE["err"] = "%s: %s" % (type(e).__name__, str(e)[:300])
+                print("[reader_r3] local OCR unavailable - %s" % _OCR_ENGINE["err"], file=__import__("sys").stderr, flush=True)
             _OCR_ENGINE["tried"] = True
     return _OCR_ENGINE["obj"]
 
