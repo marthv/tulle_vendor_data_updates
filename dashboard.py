@@ -1190,9 +1190,9 @@ with tab2:
     if st.button("▶ Run All 3 Images — whole range, auto-batched", type="primary",
                  use_container_width=True, key="img_auto_chunk"):
         from image_chunks import run_images_in_chunks
-        if int(img_end) < int(img_start):
+        _bad_range = int(img_end) < int(img_start)
+        if _bad_range:
             st.error("Ending index is below the starting index.")
-            st.stop()
 
         def _call(slot, a, b):
             endpoint = f"{XANO_BASE}/update_vendor_image_{['one','two','three'][slot-1]}"
@@ -1206,15 +1206,18 @@ with tab2:
             except Exception as e:
                 return None, str(e)
 
-        bar = st.progress(0.0)
+        bar = st.progress(0.0) if not _bad_range else None
         status = st.empty()
 
         def _progress(step, total, msg):
             bar.progress(step / total if total else 1.0)
             status.caption(f"{step}/{total} — {msg}")
 
-        res = run_images_in_chunks(_call, int(img_start), int(img_end),
-                                   chunk_size=int(img_chunk), on_progress=_progress)
+        res = None if _bad_range else run_images_in_chunks(
+            _call, int(img_start), int(img_end), chunk_size=int(img_chunk), on_progress=_progress)
+    else:
+        res = None
+    if res is not None:
         bar.progress(1.0)
         if res["failed"]:
             st.warning(f"Finished with {len(res['failed'])} batch(es) still failing after 3 tries. "
