@@ -14,6 +14,8 @@ Required env vars:
 
 import re
 import os
+import threading
+from concurrent.futures import ThreadPoolExecutor, as_completed
 import json
 import collections
 import base64
@@ -3150,25 +3152,33 @@ def list_recent_batches(limit: int = 20):
     return out
 
 
-_INGEST_DRIVE = {}
+_INGEST_TL = threading.local()
+
+
+def _ingest_drive():
+    """Per-thread Drive service + last re-read error (parallel ingest; Drive clients are not thread-safe)."""
+    d = getattr(_INGEST_TL, "d", None)
+    if d is None:
+        d = _INGEST_TL.d = {}
+    return d
 
 
 def _ingest_pdf_bytes(meta):
     """PDF bytes re-downloaded at ingest (None if it cannot be read)."""
     link = (meta or {}).get("pdf_link")
-    _INGEST_DRIVE["last_err"] = ""
+    _ingest_drive()["last_err"] = ""
     if not link:
-        _INGEST_DRIVE["last_err"] = "no PDF link"
+        _ingest_drive()["last_err"] = "no PDF link"
         return None
     try:
-        if "svc" not in _INGEST_DRIVE:
-            _INGEST_DRIVE["svc"] = get_drive_service()
-        data, _err = download_pdf(link, _INGEST_DRIVE["svc"])
+        if "svc" not in _ingest_drive():
+            _ingest_drive()["svc"] = get_drive_service()
+        data, _err = download_pdf(link, _ingest_drive()["svc"])
         if not data:
-            _INGEST_DRIVE["last_err"] = str(_err or "download returned nothing")[:200]
+            _ingest_drive()["last_err"] = str(_err or "download returned nothing")[:200]
         return data or None
     except Exception as e:
-        _INGEST_DRIVE["last_err"] = f"{type(e).__name__}: {e}"[:200]
+        _ingest_drive()["last_err"] = f"{type(e).__name__}: {e}"[:200]
         return None
 
 
@@ -3179,9 +3189,9 @@ def _ingest_pdf_text(meta):
     if not link:
         return ""
     try:
-        if "svc" not in _INGEST_DRIVE:
-            _INGEST_DRIVE["svc"] = get_drive_service()
-        data, _err = download_pdf(link, _INGEST_DRIVE["svc"])
+        if "svc" not in _ingest_drive():
+            _ingest_drive()["svc"] = get_drive_service()
+        data, _err = download_pdf(link, _ingest_drive()["svc"])
         return reader_fixes.pdf_text(data) if data else ""
     except Exception:
         return ""
@@ -3311,7 +3321,7 @@ def process_batch_results(batch_id: str, pdf_map: dict, wait_secs: int = 30):
     _ingest_vendor_categories = _load_vendor_categories() or {}
 
     results_log = []
-    for pdf_id, meta in pdf_map.items():
+    def _ingest_one(pdf_id, meta):
         vendor_id  = meta["vendor_id"]
         venue_name = meta["venue_name"]
         xano_id    = meta["xano_id"]
@@ -3341,7 +3351,7 @@ def process_batch_results(batch_id: str, pdf_map: dict, wait_secs: int = 30):
                 results_log.append({"pdf_id": pdf_id, "venue_name": venue_name,
                                     "status": "SKIPPED", "reason": reason,
                                     "cost_usd": row_cost, "category": category})
-                continue
+                return
             if not entries:
                 reason = "; ".join(errs) or (f"no packages parsed{note}")
                 yield from emit(f"    Failed: {reason}")
@@ -3349,7 +3359,7 @@ def process_batch_results(batch_id: str, pdf_map: dict, wait_secs: int = 30):
                 results_log.append({"pdf_id": pdf_id, "venue_name": venue_name,
                                     "status": "FAILED", "reason": reason,
                                     "cost_usd": row_cost, "category": category})
-                continue
+                return
             blank = _blank_row_reason(entries, category)
             if blank:
                 yield from emit(f"    Failed: {blank}")
@@ -3357,7 +3367,7 @@ def process_batch_results(batch_id: str, pdf_map: dict, wait_secs: int = 30):
                 results_log.append({"pdf_id": pdf_id, "venue_name": venue_name,
                                     "status": "FAILED", "reason": blank,
                                     "cost_usd": row_cost, "category": category})
-                continue
+                return
             pkg_notes = []
             ok_k, fail_k = _post_packages(entries, timestamp, log=pkg_notes.append)
             for _m in pkg_notes:
@@ -3379,7 +3389,7 @@ def process_batch_results(batch_id: str, pdf_map: dict, wait_secs: int = 30):
                                     "PARTIAL" if status == "partial" else "FAILED"),
                                 "summary_rows": ok_k, "pricing_rows": 0,
                                 "cost_usd": row_cost, "category": category})
-            continue
+            return
 
         if not summary_data:
             reason = "; ".join(errs) or "p1 missing"
@@ -3387,7 +3397,7 @@ def process_batch_results(batch_id: str, pdf_map: dict, wait_secs: int = 30):
             _update_pdf_status(xano_id, "failed", error=reason, cost_usd=row_cost)
             results_log.append({"pdf_id": pdf_id, "venue_name": venue_name,
                                  "status": "FAILED", "reason": reason, "cost_usd": row_cost})
-            continue
+            return
 
         if isinstance(summary_data, dict) and summary_data.get('__non_venue__'):
             cat = summary_data.get('category', 'unknown')
@@ -3395,7 +3405,7 @@ def process_batch_results(batch_id: str, pdf_map: dict, wait_secs: int = 30):
             _update_pdf_status(xano_id, "skipped_non_venue", error=f"non-venue: {cat}", cost_usd=row_cost)
             results_log.append({"pdf_id": pdf_id, "venue_name": venue_name,
                                  "status": "SKIPPED", "reason": f"non-venue: {cat}", "cost_usd": row_cost})
-            continue
+            return
 
         if isinstance(summary_data, dict):
             summary_data = [summary_data]
@@ -3412,7 +3422,7 @@ def process_batch_results(batch_id: str, pdf_map: dict, wait_secs: int = 30):
             _update_pdf_status(xano_id, "failed", error=reason, cost_usd=row_cost)
             results_log.append({"pdf_id": pdf_id, "venue_name": venue_name,
                                 "status": "FAILED", "reason": reason, "cost_usd": row_cost})
-            continue
+            return
 
         if reader_r2.quotes_enabled() and pricing_data:
             if isinstance(pricing_data, dict):
@@ -3441,7 +3451,7 @@ def process_batch_results(batch_id: str, pdf_map: dict, wait_secs: int = 30):
             _vb = _ingest_pdf_bytes(meta)
             if not _vb:
                 yield from emit("    verify: PDF could not be re-read at ingest - figures UNVERIFIED, extras not stored"
-                                 f" ({_INGEST_DRIVE.get('last_err') or 'unknown'})")
+                                 f" ({_ingest_drive().get('last_err') or 'unknown'})")
             else:
                 try:
                     _vl, _vo, _vu = _run_verify_step(
@@ -3471,6 +3481,40 @@ def process_batch_results(batch_id: str, pdf_map: dict, wait_secs: int = 30):
         results_log.append({"pdf_id": pdf_id, "venue_name": venue_name,
                              "status": result_status, "summary_rows": ok_s,
                              "pricing_rows": ok_p, "cost_usd": row_cost, "category": "Venue"})
+
+    # Parallel ingest (owner 2026-11-30). The VERIFY step downloads each venue PDF and makes one
+    # more model call, ~1 PDF/min one at a time, so a 2,400-PDF backlog took a day. Each PDF's
+    # writes touch only its own rows, so N PDFs run at once; output stays grouped per PDF.
+    # TULLE_BATCH_INGEST_WORKERS=1 restores the old one-at-a-time loop.
+    try:
+        _workers = max(1, int(os.environ.get("TULLE_BATCH_INGEST_WORKERS", "6") or 6))
+    except ValueError:
+        _workers = 6
+    if _workers == 1 or len(pdf_map) <= 1:
+        for pdf_id, meta in pdf_map.items():
+            yield from _ingest_one(pdf_id, meta)
+    else:
+        def _drain(pid, m):
+            out = []
+            try:
+                for item in _ingest_one(pid, m):
+                    out.append(item)
+            except Exception as ex:   # one bad PDF must not stop the batch; its row stays batch_submitted
+                line = f"  {pid} — ingest error, left for a re-run: {type(ex).__name__}: {ex}"
+                log.append(line)
+                out.append(line)
+            return out
+        _pool = ThreadPoolExecutor(max_workers=_workers)
+        try:
+            _futs = [_pool.submit(_drain, pid, m) for pid, m in pdf_map.items()]
+            for _f in as_completed(_futs):
+                for _item in _f.result():
+                    yield _item
+        finally:
+            # Page closed / generator stopped: don't start new PDFs; let the few in flight finish
+            # so none is left half-written (its status write is the last step).
+            _pool.shutdown(wait=True, cancel_futures=True)
+
 
     ok_c   = sum(1 for r in results_log if r["status"] == "OK")
     part_c = sum(1 for r in results_log if r["status"] == "PARTIAL")
