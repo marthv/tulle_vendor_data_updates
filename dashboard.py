@@ -1182,12 +1182,17 @@ with tab2:
     # partway; the endpoints resume (they only pick empty slots), so we walk small chunks
     # and retry a chunk that fails. See image_chunks.py.
     st.markdown("**Whole range, batched automatically** (recommended for big ranges)")
+    st.caption("Leave this page alone while it runs: clicking another button stops it, and two runs at "
+               "once pay Google twice. If it stops, press it again; it only does what's missing.")
     img_chunk = st.number_input("IDs per batch", min_value=10, max_value=150, value=50, step=10,
                                 key="img_chunk",
                                 help="Smaller = fewer timeouts. 50 is safe; failed batches are retried.")
     if st.button("▶ Run All 3 Images — whole range, auto-batched", type="primary",
                  use_container_width=True, key="img_auto_chunk"):
         from image_chunks import run_images_in_chunks
+        if int(img_end) < int(img_start):
+            st.error("Ending index is below the starting index.")
+            st.stop()
 
         def _call(slot, a, b):
             endpoint = f"{XANO_BASE}/update_vendor_image_{['one','two','three'][slot-1]}"
@@ -1216,7 +1221,9 @@ with tab2:
                        "Press the button again with the same range: it only does what's missing.")
             st.dataframe(pd.DataFrame(res["failed"]), use_container_width=True)
         else:
-            st.success(f"Done — {res['chunks']} batches × 3 images, {res['retries']} retries, nothing left failing.")
+            st.success(f"Done — {res['chunks']} batches × 3 images, {res['retries']} retries, no batch errors. "
+                       "Some vendors may still lack photos (Google had none, or a photo failed inside Xano); "
+                       "pressing again only retries those.")
         st.caption("Vendors checked per image (not photos written): "
                    + ", ".join(f"image {s}: {n}" for s, n in res["candidates"].items())
                    + ". Vendors with fewer than 3 Google photos keep an empty slot; that's expected.")
