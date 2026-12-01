@@ -201,12 +201,8 @@ class VendorReview:
         return self._decide(sid, action, "", payload, chan, ts, thread, user)
 
     def _open_reject(self, payload, sid, chan, ts, thread, user) -> str:
-        row, why = core.fresh_submission(sid, get=self._get)
-        if not row or core.check_decision(row, "reject", "x"):      # already decided / gone: say so, redraw, no form
-            self._tell(chan, user, why or core.check_decision(row, "reject", "x"), thread)
-            if row:
-                self._redraw(chan, ts, row)
-            return "noop:reject-not-pending"
+        # Open the form FIRST: Slack's trigger_id dies after ~3 s, and a slow Xano read used to eat that. The row is
+        # re-read when the form is submitted (core.decide), so an already-decided row is still refused there.
         res = self.slack.open_view(payload.get("trigger_id") or "", reject_modal(sid, chan, ts))
         if not res.get("ok"):
             self._tell(chan, user, "I couldn't open the reject form. Try again, or use the admin dash.", thread)
