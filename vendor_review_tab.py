@@ -66,18 +66,62 @@ def _after(res: dict) -> None:
         st.error(res.get("message") or "Not saved.")
 
 
-def _claim_picker(sub: dict) -> None:
-    """DESIGN ONLY: pick the existing Tulle page this business belongs to. Hidden unless VENDOR_REVIEW_CLAIM_PICKER=1,
-    and saving needs the Xano change in docs/vendor_review_design.md (ep252 accepting vendor_id)."""
+NO_PAGE = "No Tulle page yet"
+
+
+def _page_label(h: dict) -> str:
+    return f"{h['name']} - {h['vendor_id']} - {h['state'] or '?'} - {h['category'] or '?'}"
+
+
+def _claim_picker(sub: dict, prefix: str = "p") -> str | None:
+    """'Which Tulle page is this business?' Returns None (no choice made), 'none' (No Tulle page yet) or 'V123'.
+    Searching runs only when the reviewer presses the button (never on a rerun). Every label is escaped plain text.
+    Off when VENDOR_REVIEW_CLAIM_PICKER=0."""
     if not core.claim_picker_enabled() or sub.get("kind") != "business_profile":
+        return None
+    sid = sub["id"]
+    pl = sub.get("payload") if isinstance(sub.get("payload"), dict) else {}
+    st.markdown("**Which Tulle page is this business?**")
+    st.caption("Optional. Approving with a page chosen links this business to it (one business account per page). "
+               "If you choose nothing, the link is left exactly as it is.")
+    m = pl.get("matched") if isinstance(pl.get("matched"), dict) else None
+    suggestion = str(m.get("key")) if m and m.get("source") == "tulle" and core.LINK_RE.match(str(m.get("key") or "")) else ""
+    q = st.text_input("Search by name", value=str(pl.get("name") or ""), key=f"vrev_q_{prefix}{sid}")
+    hits_key = f"vrev_hits_{prefix}{sid}"
+    if st.button("Search Tulle pages", key=f"vrev_search_{prefix}{sid}"):
+        st.session_state[hits_key] = core.search_pages(q, sub.get("kind"))
+    hits = st.session_state.get(hits_key)
+    options: list[tuple[str, str]] = []                  # (label, value)
+    if suggestion:
+        options.append((f"Vendor's own pick at sign-up, UNVERIFIED - {suggestion}", suggestion))
+    for h in hits or []:
+        if h["vendor_id"] != suggestion:
+            options.append((_page_label(h), h["vendor_id"]))
+    options.append((NO_PAGE, "none"))
+    if hits is not None and not hits:
+        st.caption("No match for that search.")
+    cur = str(sub.get("vendor_id") or "")
+    if cur:
+        st.text(f"Currently linked / picked by the vendor: {cur}")
+    labels = [o[0] for o in options]
+    pick = st.radio("Tulle page", labels, index=None, key=f"vrev_pick_{prefix}{sid}", format_func=_md_esc)
+    return dict(options).get(pick) if pick else None
+
+
+def _history_link(sub: dict, actor: str) -> None:
+    """History: an approved business profile shows its linked page and Change link / Remove link."""
+    if sub.get("kind") != "business_profile" or sub.get("status") not in ("approved", "applied"):
         return
-    st.markdown("**Which Tulle page is this business?** (design preview: searching works, saving does not exist yet)")
-    q = st.text_input("Search by name", value=(sub.get("payload") or {}).get("name") or "", key=f"vrev_q_{sub['id']}")
-    hits = core.search_pages(q, sub.get("kind"))
-    for h in hits:
-        st.text(f"{h['name']} - {h['vendor_id']} ({h['state']}, {h['category']})")
-    if not hits:
-        st.caption("No match. A page can only be linked to one business account.")
+    cur = str(sub.get("vendor_id") or "")
+    st.text(f"Linked Tulle page: {cur or 'none'}")
+    if sub.get("status") != "approved":
+        return                                           # applied rows can't be re-sent from here
+    if cur and st.button("Remove link", key=f"vrev_unlink_{sub['id']}"):
+        _after(core.decide(sub["id"], "link", actor, "", source="dash", link_vendor_id="none"))
+    if st.toggle("Change link", key=f"vrev_chg_{sub['id']}"):
+        choice = _claim_picker(sub, "h")
+        if st.button("Save link", key=f"vrev_savelink_{sub['id']}", disabled=choice is None):
+            _after(core.decide(sub["id"], "link", actor, "", source="dash", link_vendor_id=choice))
 
 
 def render_vendor_review_tab(user_email: str = "") -> None:
@@ -121,11 +165,11 @@ def render_vendor_review_tab(user_email: str = "") -> None:
                 continue
             with st.expander(f"#{s['id']} - {_md_esc(d['title'])} - {core.fmt_dt(s.get('created_at'))}", expanded=False):
                 _render_submission(s, acct, labels, actor)
-                _claim_picker(s)
+                link = _claim_picker(s)
                 note = st.text_area("Note (required to reject; the vendor sees it)", key=f"vrev_note_{s['id']}", max_chars=core.NOTE_MAX)
                 b1, b2, _ = st.columns([1, 1, 4])
                 if b1.button("Approve", key=f"vrev_ok_{s['id']}", type="primary"):
-                    _after(core.decide(s["id"], "approve", actor, note, source="dash"))
+                    _after(core.decide(s["id"], "approve", actor, note, source="dash", link_vendor_id=link))
                 if b2.button("Reject", key=f"vrev_no_{s['id']}"):
                     _after(core.decide(s["id"], "reject", actor, note, source="dash"))
 
@@ -142,6 +186,7 @@ def render_vendor_review_tab(user_email: str = "") -> None:
                 continue
             with st.expander(f"#{s['id']} - {_md_esc(d['title'])} - {STATUS_LABEL.get(s.get('status'), s.get('status'))}", expanded=False):
                 _render_submission(s, acct, labels, actor)
+                _history_link(s, actor)
                 if s.get("status") in core.UNDO_FROM and st.button("Undo (set back to pending)", key=f"vrev_undo_{s['id']}"):
                     _after(core.decide(s["id"], "undo", actor, "", source="dash"))
         log = core.read_decisions(50)

@@ -37,6 +37,7 @@ class FakeXano:
         self.rows = {r["id"]: copy.deepcopy(r) for r in rows}
         self.posts = []
         self.gets = 0
+        self.fail = None                      # (http code, server message) -> every post is refused like ep252 would
 
     class _R:
         def __init__(self, data, code=200):
@@ -53,8 +54,14 @@ class FakeXano:
 
     def post(self, url, json=None, timeout=None):
         self.posts.append((url, dict(json)))
+        if self.fail:
+            return self._R({"code": "ERROR_CODE_INPUT_ERROR", "message": self.fail[1], "payload": ""}, self.fail[0])
         r = self.rows[json["submission_id"]]
+        if "link_vendor_id" in json:
+            r["vendor_id"] = "" if json["link_vendor_id"] == "none" else json["link_vendor_id"]
         r["status"], r["reviewed_by"], r["reviewed_at"] = json["status"], json.get("actor", ""), 1796200000000
         if "review_note" in json:
             r["review_note"] = json["review_note"]
+        elif json["status"] in ("pending", "approved"):
+            r["review_note"] = ""             # ep252: pending, and approved without a note, always clear review_note
         return self._R(r)

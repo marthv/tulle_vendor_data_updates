@@ -323,3 +323,19 @@ def test_interactions_hands_vendor_review_clicks_to_the_new_handler(monkeypatch)
     assert x.posts[0][1]["status"] == "approved"
     # and the old approver-only path is untouched: a merge card button from a non-approver is still refused
     assert i.handle(click("tb_approve", "p1", user=STRANGER)).startswith(("denied", "ignored", "missing"))
+
+
+def test_business_profile_card_points_to_the_dash_for_linking_and_venue_intel_does_not():
+    _, blocks = vr.render(BIZ)
+    assert "To link this business to its Tulle page, approve it from the admin dash." in json.dumps(blocks)
+    _, intel_blocks = vr.render(INTEL)
+    assert "approve it from the admin dash" not in json.dumps(intel_blocks)
+    _, done = vr.render(dict(BIZ, status="approved", reviewed_by="x"))
+    assert "approve it from the admin dash" not in json.dumps(done)
+
+
+def test_slack_approve_never_sends_a_link(monkeypatch):
+    live(monkeypatch)
+    h, slack, x = make(BIZ)
+    assert h.handle(click(vr.ACTION_APPROVE, 55)) == "done:approve"
+    assert "link_vendor_id" not in x.posts[0][1]

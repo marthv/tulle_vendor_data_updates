@@ -107,6 +107,8 @@ def render(sub: dict, account: dict | None = None) -> tuple[str, list[dict]]:
              "text": {"type": "plain_text", "text": "Reject"}},
         ]})
         state = "Waiting for a reviewer. Full answers and history are on the admin dash (Vendor review tab)."
+        if sub.get("kind") == "business_profile":
+            state += "\nTo link this business to its Tulle page, approve it from the admin dash."
     else:
         by = sub.get("reviewed_by") or "someone"
         when = core.fmt_dt(sub.get("reviewed_at"))

@@ -260,4 +260,116 @@ def test_search_pages_filters_to_tulle_pages_and_is_read_only():
     assert core.search_pages("x", "venue_intel", get=get) == []
     core.search_pages("fl", "venue_intel", get=get)
     assert seen["url"].endswith("vendor/venues/search")
+    assert core.claim_picker_enabled() is True          # on by default; VENDOR_REVIEW_CLAIM_PICKER=0 turns it off
+
+
+def test_claim_picker_flag_off_only_when_explicit(monkeypatch):
+    monkeypatch.setenv("VENDOR_REVIEW_CLAIM_PICKER", "0")
     assert core.claim_picker_enabled() is False
+
+
+# --- claim link ---------------------------------------------------------------------------------------------------------------
+def approved_biz(**kw):
+    return dict(BIZ, status="approved", reviewed_by="dash:des", vendor_id="V12", **kw)
+
+
+def test_link_is_sent_only_when_chosen(monkeypatch):
+    live(monkeypatch)
+    x = FakeXano(BIZ)
+    core.decide(55, "approve", "dash:des", "", get=x.get, post=x.post)
+    assert "link_vendor_id" not in x.posts[0][1]                      # not chosen -> not in the request body at all
+    x2 = FakeXano(BIZ)
+    res = core.decide(55, "approve", "dash:des", "", get=x2.get, post=x2.post, link_vendor_id="V123")
+    assert res["ok"] and x2.posts[0][1]["link_vendor_id"] == "V123" and x2.posts[0][1]["status"] == "approved"
+    assert x2.rows[55]["vendor_id"] == "V123"
+
+
+def test_none_clears_the_link_via_link_action_and_resends_the_existing_vendor_note(monkeypatch):
+    live(monkeypatch)
+    x = FakeXano(approved_biz(review_note="Looks good"))
+    res = core.decide(55, "link", "dash:des", "", get=x.get, post=x.post, link_vendor_id="none")
+    body = x.posts[0][1]
+    assert res["ok"] and body["link_vendor_id"] == "none" and body["status"] == "approved"
+    assert body["review_note"] == "Looks good" and x.rows[55]["review_note"] == "Looks good"   # ep252 would blank a missing note
+    assert x.rows[55]["vendor_id"] == ""
+
+
+@pytest.mark.parametrize("bad", ["v12", "V", "12", "V12; drop", "V1 2", " V12", "NONE", "", "../V1"])
+def test_bad_link_shape_is_refused_before_any_request(monkeypatch, bad):
+    live(monkeypatch)
+    x = FakeXano(BIZ)
+    res = core.decide(55, "approve", "a", "", get=x.get, post=x.post, link_vendor_id=bad)
+    assert not res["ok"] and not x.posts and "V123" in res["message"]
+    direct = core.send_update(55, "approved", "a", "", post=x.post, link_vendor_id=bad)
+    assert not direct["ok"] and not x.posts
+
+
+def test_link_with_reject_or_undo_is_refused(monkeypatch):
+    live(monkeypatch)
+    x = FakeXano(BIZ)
+    assert not core.decide(55, "reject", "a", "Because", get=x.get, post=x.post, link_vendor_id="V1")["ok"]
+    assert not core.send_update(55, "rejected", "a", "x", post=x.post, link_vendor_id="V1")["ok"]
+    y = FakeXano(approved_biz())
+    assert not core.decide(55, "undo", "a", "", get=y.get, post=y.post, link_vendor_id="V1")["ok"]
+    assert not x.posts and not y.posts
+
+
+def test_link_on_venue_intel_is_refused(monkeypatch):
+    live(monkeypatch)
+    x = FakeXano(INTEL, dict(INTEL, id=57, status="approved"))
+    assert "business profile" in core.decide(56, "approve", "a", "", get=x.get, post=x.post, link_vendor_id="V1")["message"]
+    assert not core.decide(57, "link", "a", "", get=x.get, post=x.post, link_vendor_id="none")["ok"]
+    assert not x.posts
+
+
+def test_link_action_needs_an_approved_row(monkeypatch):
+    live(monkeypatch)
+    x = FakeXano(BIZ, dict(approved_biz(), id=60, status="applied"))
+    assert not core.decide(55, "link", "a", "", get=x.get, post=x.post, link_vendor_id="V1")["ok"]       # still pending
+    assert "applied" in core.decide(60, "link", "a", "", get=x.get, post=x.post, link_vendor_id="V1")["message"]
+    assert not core.decide(55, "link", "a", "", get=x.get, post=x.post)["ok"]                               # no link given
+    assert not x.posts
+
+
+def test_server_error_message_is_shown_verbatim_without_the_secret(monkeypatch):
+    live(monkeypatch)
+    x = FakeXano(BIZ)
+    x.fail = (400, "That Tulle page is already linked to another vendor account (#9).")
+    res = core.decide(55, "approve", "a", "", get=x.get, post=x.post, link_vendor_id="V123")
+    assert not res["ok"] and not res["changed"]
+    assert "That Tulle page is already linked to another vendor account (#9)." in res["message"] and SECRET not in res["message"]
+    assert len(x.posts) == 1                                                                           # 4xx is not retried
+
+
+def test_dry_run_with_a_link_sends_nothing_and_says_so():
+    def post(*a, **k):
+        raise AssertionError("dry run must not call the network")
+    res = core.send_update(55, "approved", "dash:des", "", post=post, link_vendor_id="V123", before_link="")
+    assert res["ok"] and not res["changed"] and "link it to V123" in res["message"]
+    assert res["request"]["link_vendor_id"] == "V123" and res["request"]["secret"] == "[secret]"
+
+
+def test_decisions_log_records_old_and_new_link(monkeypatch):
+    live(monkeypatch)
+    x = FakeXano(approved_biz())
+    core.decide(55, "link", "dash:des", "", get=x.get, post=x.post, link_vendor_id="V999")
+    core.decide(55, "link", "dash:des", "", get=x.get, post=x.post, link_vendor_id="none")
+    last, first = core.read_decisions()[:2]
+    assert (first["link_from"], first["link_to"]) == ("V12", "V999")
+    assert (last["link_from"], last["link_to"]) == ("V999", "none")
+    plain = FakeXano(BIZ)
+    core.decide(55, "approve", "dash:des", "", get=plain.get, post=plain.post)
+    assert "link_to" not in core.read_decisions()[0]
+
+
+# --- review_note: the client still sends "" so ep252 can clear an old reason -----------------------------------------------------
+def test_undo_and_approve_without_note_still_send_an_empty_review_note(monkeypatch):
+    live(monkeypatch)
+    x = FakeXano(dict(BIZ, status="rejected", review_note="this is a test"))
+    core.decide(55, "undo", "a", "", get=x.get, post=x.post)
+    assert x.posts[0][1]["review_note"] == "" and x.rows[55]["review_note"] == ""
+    core.decide(55, "approve", "a", "", get=x.get, post=x.post)
+    assert x.posts[1][1]["review_note"] == ""
+    core.decide(55, "undo", "a", "", get=x.get, post=x.post)
+    core.decide(55, "reject", "a", "Needs a website", get=x.get, post=x.post)
+    assert x.posts[-1][1]["review_note"] == "Needs a website"

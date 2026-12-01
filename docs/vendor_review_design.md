@@ -39,16 +39,42 @@ reason (form check plus server check). `applied` and `withdrawn` can never be se
   Xano keeps reviewed_by and reviewed_at.
 - **Undo a wrong click:** Undo sets the row back to `pending` via the same endpoint. The vendor may already have seen the note.
 
-## Claim link (design only, no Xano change made)
+## Claim link (built 2026-12-01; ep252 updated live, owner-approved)
 
-Which existing Tulle page a business belongs to: store it in `vendor_submission.vendor_id` on the business_profile row
-(blank today). Reviewer picks it through the public `vendor/network/businesses?q=` (or `vendor/venues/search`); one account
-per page; set by the reviewer, never the vendor. Xano change needed: ep252 gets an optional `vendor_id` input that, on
-`approved`, checks the id exists in table 11 and is not held by another account's approved profile, then adds it to the
-patch. The picker is in the dash behind `VENDOR_REVIEW_CLAIM_PICKER=1` (default off; search only, cannot save).
+Which existing Tulle page a business belongs to: stored in `vendor_submission.vendor_id` on the business_profile row. Set
+only by a reviewer, never the vendor; one business account per page.
+
+**ep252 (Xano) now takes an optional `link_vendor_id`.** Not sent or blank: nothing about the link changes. `"none"`:
+clears it (`vendor_id` = ""). `V123`: must be a business_profile row; the id is resolved one merge hop through
+"WPTP Updated Mappings" (like ep588 `venue/intel`) and must exist there ("No Tulle page with that id."); the status in the
+same call must be `approved`, or the row already approved/applied with the status unchanged ("Link a page only when
+approving."); and no OTHER vendor account may already hold that page on an approved/applied business_profile ("That Tulle
+page is already linked to another vendor account (#id)."). The link is written in the same patch as the status. Nothing is
+appended to `review_note` (the vendor sees that). The secret check is untouched.
+
+**ep252 `review_note` rule (same update).** `pending` always sets `review_note` to "" (an Undo must not leave an old
+rejection reason). `approved` with no non-empty note also sets "". Any other status (rejected, applied) stores the note
+sent, if one was sent. The client therefore still sends `review_note: ""` on Undo and on Approve-without-note, and a
+link-only change re-sends the note already on the row so it is not blanked.
+
+**Dash tab.** In a pending business_profile expander: "Which Tulle page is this business?" with a search box (pre-filled with
+the business name), a "Search Tulle pages" button (the search runs only when pressed), and a radio of results as plain
+text (name - id - state - category), the vendor's own sign-up pick labelled UNVERIFIED, and "No Tulle page yet". Choosing
+nothing leaves the link as it is. Approve sends the chosen link with the approval. In History an approved profile shows
+its linked page with "Change link" and "Remove link" (a `link` action: status re-sent as approved, link only). Applied rows
+show the link but cannot be changed from here (`applied` is never sent). Off only with `VENDOR_REVIEW_CLAIM_PICKER=0`.
+**Slack card:** no picker; business_profile cards say "To link this business to its Tulle page, approve it from the admin
+dash." The decisions log records `link_from` / `link_to`.
+
+**How to undo.** Per row: send `link_vendor_id: "none"` (dash "Remove link"). The whole change: restore ep252 from
+`.claude/xano_backups/api252_g13_pre_claim_link_2026-12-01.xs` in the tulletogether repo (local only, holds the secret,
+never commit it).
 
 ## Risks and unknowns
 
+- The vendor's own sign-up pick is already stored in `vendor_id` on a pending business_profile (and ep569 copies the
+  previous row's `vendor_id` forward). Approving with NO choice leaves that value in place, and ep252 only runs the
+  one-account-per-page check when a link is sent. So an unverified pick can sit on an approved row unchecked.
 - ep252 has no compare-and-set: two reviewers within the same second could both pass the re-read; the later write wins.
 - review_note is vendor-visible; reasons must be written for the vendor.
 - Xano MCP was down: ep249/ep252 source is from the 2026-10-28 backup. Unconfirmed live: the current ep249 shape, the

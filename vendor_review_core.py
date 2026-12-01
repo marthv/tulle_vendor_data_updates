@@ -22,6 +22,7 @@ from __future__ import annotations
 import json
 import logging
 import os
+import re
 import threading
 import time
 from datetime import datetime, timezone
@@ -84,9 +85,20 @@ def writes_enabled() -> bool:
 
 
 def claim_picker_enabled() -> bool:
-    """Design-only flag (default OFF): the 'which Tulle page is this business?' picker. Needs the Xano change in
-    docs/vendor_review_design.md before it can save anything."""
-    return _flag("VENDOR_REVIEW_CLAIM_PICKER", False)
+    """The 'which Tulle page is this business?' picker in the dash. ON unless VENDOR_REVIEW_CLAIM_PICKER=0."""
+    return _flag("VENDOR_REVIEW_CLAIM_PICKER", True)
+
+
+LINK_RE = re.compile(r"^V[0-9]+$")
+
+
+def check_link(link) -> str:
+    """'' if `link` is a sendable claim link (None = not sent, 'none' = clear, 'V123' = link), else a plain reason."""
+    if link is None:
+        return ""
+    if not isinstance(link, str) or not (link == "none" or LINK_RE.match(link)):
+        return "That isn't a Tulle page id (it should look like V123)."
+    return ""
 
 
 def decisions_log_path() -> Path:
@@ -181,11 +193,28 @@ def file_url(f) -> str:
 
 
 # --- the decision rules -----------------------------------------------------------------------------------------------
-def check_decision(row: dict | None, action: str, note: str = "") -> str:
-    """'' if the click may go ahead, otherwise a plain-English reason. action: approve | reject | undo."""
+def check_decision(row: dict | None, action: str, note: str = "", link=None) -> str:
+    """'' if the click may go ahead, otherwise a plain-English reason. action: approve | reject | undo | link.
+    `link` (claim link: None / 'none' / 'V123') is only allowed with approve, or with 'link' on an approved row."""
     if row is None:
         return "That submission isn't in the queue any more."
     status = row.get("status")
+    why = check_link(link)
+    if why:
+        return why
+    if link is not None:
+        if action not in ("approve", "link"):
+            return "A Tulle page can only be linked when approving."
+        if row.get("kind") != "business_profile":
+            return "A Tulle page can only be linked to a business profile."
+    if action == "link":
+        if link is None:
+            return "Choose a Tulle page (or none) to link."
+        if status == "applied":
+            return f"Submission #{row.get('id')} is already applied to live data, so its link can't be changed from here."
+        if status != "approved":
+            return f"Submission #{row.get('id')} is {status}; a page can only be linked on an approved profile."
+        return ""
     if action in ("approve", "reject"):
         if status != "pending":
             by = f" by {row['reviewed_by']}" if row.get("reviewed_by") else ""
@@ -200,7 +229,7 @@ def check_decision(row: dict | None, action: str, note: str = "") -> str:
     return f"Unknown action '{action}'."
 
 
-ACTION_STATUS = {"approve": "approved", "reject": "rejected", "undo": "pending"}
+ACTION_STATUS = {"approve": "approved", "reject": "rejected", "undo": "pending", "link": "approved"}
 
 
 _LOCKS: dict[int, threading.Lock] = {}
@@ -213,7 +242,7 @@ def _lock_for(sid: int) -> threading.Lock:
 
 
 def decide(submission_id, action: str, actor: str, note: str = "", *, get=None, post=None,
-           source: str = "dash") -> dict:
+           source: str = "dash", link_vendor_id: str | None = None) -> dict:
     """Re-read the row, check the rule, then (one call) send_update. Returns
     {"ok": bool, "changed": bool, "dry_run": bool, "message": str, "row": dict|None}.
     A per-submission lock makes a double click in this process a no-op for the second click."""
@@ -225,19 +254,23 @@ def decide(submission_id, action: str, actor: str, note: str = "", *, get=None, 
         row, why = fresh_submission(sid, get=get)
         if why:
             return {"ok": False, "changed": False, "dry_run": dry_run(), "message": why, "row": None}
-        why = check_decision(row, action, note)
+        why = check_decision(row, action, note, link_vendor_id)
         if why:
             return {"ok": False, "changed": False, "dry_run": dry_run(), "message": why, "row": row}
         new = ACTION_STATUS[action]
-        res = send_update(sid, new, actor, note if action == "reject" else (note or ""), post=post,
-                          before=row.get("status"), source=source)
+        # ep252 clears review_note whenever it is empty on pending / approved, so a link-only change re-sends the note
+        # that is already on the row (the vendor's text is unchanged); everything else always sends its own note.
+        send_note = (row.get("review_note") or "") if action == "link" else (note if action == "reject" else (note or ""))
+        res = send_update(sid, new, actor, send_note, post=post, before=row.get("status"), source=source,
+                          link_vendor_id=link_vendor_id, before_link=row.get("vendor_id") or "")
         res["row"] = row
         return res
 
 
 # --- THE ONE WRITE ----------------------------------------------------------------------------------------------------
 def send_update(submission_id, status: str, actor: str, review_note: str | None = None, *, post=None,
-                before: str | None = None, source: str = "dash", timeout: int = 30) -> dict:
+                before: str | None = None, source: str = "dash", timeout: int = 30,
+                link_vendor_id: str | None = None, before_link: str | None = None) -> dict:
     """The only data-changing call. POST vendor_admin/submission_update (ep252).
 
     Honours VENDOR_REVIEW_DRY_RUN (default ON: nothing is sent) and VENDOR_REVIEW_ENABLED (kill switch). Every attempt,
@@ -254,24 +287,35 @@ def send_update(submission_id, status: str, actor: str, review_note: str | None 
         return out
     note = None if review_note is None else str(review_note).strip()[:NOTE_MAX]
     actor = (str(actor or "").strip() or "unknown")[:120]
+    why = check_link(link_vendor_id)                       # refused before any request, dry run included
+    if not why and link_vendor_id is not None and status != "approved":
+        why = "A Tulle page can only be linked when approving."
+    if why:
+        out["message"] = why
+        return out
     body = {"submission_id": sid, "status": status, "actor": actor}
     if note is not None:
         body["review_note"] = note
+    if link_vendor_id is not None:
+        body["link_vendor_id"] = link_vendor_id
+    link = (before_link or "", link_vendor_id) if link_vendor_id is not None else None
     out["request"] = dict(body, secret=REDACTED)          # what a human may see; the real body is built below
 
     if not writes_enabled():
         out["message"] = "Vendor review writes are switched off (VENDOR_REVIEW_ENABLED=0). Nothing was changed."
-        _record(sid, before, status, actor, note, source, out)
+        _record(sid, before, status, actor, note, source, out, link)
         return out
     if out["dry_run"]:
         out["ok"] = True
-        out["message"] = f"DRY RUN: would set submission #{sid} to {status} as {actor}. Nothing was changed."
+        extra = f" and link it to {link_vendor_id}" if link_vendor_id not in (None, "none") else (
+            " and clear its Tulle page link" if link_vendor_id == "none" else "")
+        out["message"] = f"DRY RUN: would set submission #{sid} to {status}{extra} as {actor}. Nothing was changed."
         log.info("DRY RUN vendor_admin/submission_update %s", json.dumps(out["request"]))
-        _record(sid, before, status, actor, note, source, out)
+        _record(sid, before, status, actor, note, source, out, link)
         return out
     if not secret():
         out["message"] = "The Xano review secret isn't configured here (ANALYTICS_EXPORT_SECRET). Nothing was changed."
-        _record(sid, before, status, actor, note, source, out)
+        _record(sid, before, status, actor, note, source, out, link)
         return out
 
     post = post or requests.post
@@ -286,6 +330,12 @@ def send_update(submission_id, status: str, actor: str, review_note: str | None 
                 break
             if code < 500:
                 last = f"HTTP {code}"
+                try:                                   # show the server's own reason (e.g. "That Tulle page is already linked ...")
+                    msg = r.json().get("message")
+                    if isinstance(msg, str) and msg.strip():
+                        last = msg.strip()[:300]
+                except Exception:  # noqa: BLE001
+                    pass
                 break
             last = f"HTTP {code}"
         except Exception as e:  # noqa: BLE001 - exception text can carry the URL/body; keep only the type
@@ -295,14 +345,17 @@ def send_update(submission_id, status: str, actor: str, review_note: str | None 
     if not out["ok"]:
         out["message"] = f"The change was NOT saved ({redact(last)}). Check the row before trying again."
     log.info("vendor_admin/submission_update #%s -> %s ok=%s", sid, status, out["ok"])
-    _record(sid, before, status, actor, note, source, out)
+    _record(sid, before, status, actor, note, source, out, link)
     return out
 
 
-def _record(sid, before, after, actor, note, source, out) -> None:
+def _record(sid, before, after, actor, note, source, out, link=None) -> None:
     rec = {"at": datetime.now(timezone.utc).isoformat(timespec="seconds"), "submission_id": sid, "from": before,
            "to": after, "actor": actor, "note": note, "source": source, "dry_run": bool(out.get("dry_run")),
            "ok": bool(out.get("ok")), "changed": bool(out.get("changed"))}
+    if link:                                              # (old link, new link): "" / "none" both mean no link
+        rec["link_from"] = link[0] or "none"
+        rec["link_to"] = link[1]
     try:
         p = decisions_log_path()
         p.parent.mkdir(parents=True, exist_ok=True)
@@ -467,7 +520,7 @@ def short_summary(sub: dict, account: dict | None = None, labels: dict | None = 
     return "\n".join(lines[:max_lines])
 
 
-# --- claim picker (DESIGN ONLY; behind VENDOR_REVIEW_CLAIM_PICKER, default off; reads only) ---------------------------
+# --- claim picker (reads only; the save goes through decide()/send_update) ---------------------------------------------
 def search_pages(q: str, kind: str, *, get=None, timeout: int = 15) -> list[dict]:
     """Candidates for 'which Tulle page is this?': venues -> vendor/venues/search, everything else -> vendor/network/businesses.
     Public GET reads. Returns [{vendor_id, name, state, category}]. Never writes."""
