@@ -117,6 +117,10 @@ class Slack:
         text, blocks = scrub(text), scrub(blocks)
         return self._call("chat.update", http="POST", channel=channel, ts=ts, text=text, blocks=blocks)
 
+    def open_view(self, trigger_id: str, view: dict) -> dict:
+        """views.open (a modal). trigger_id is only valid for ~3 s after the click."""
+        return self._call("views.open", http="POST", trigger_id=trigger_id, view=view)
+
     def post_ephemeral(self, channel: str, user: str, text: str, thread_ts: str | None = None) -> dict:
         from sanitize import scrub
         params = {"channel": channel, "user": user, "text": scrub(text)}

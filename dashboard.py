@@ -50,6 +50,7 @@ from extract_core import (run_extraction, get_pipeline_status,
 from job_status import post_job_status
 from cohorts import render_cohorts_tab
 from endpoint_health import render_endpoint_health
+from vendor_review_tab import render_vendor_review_tab
 from perf_digest import render_perf_digest, render_health_report
 from drive_protect import render_drive_protect_panel
 from experiments_tab import (auth_url_params, callback_keep, focus_exp_id, render_experiments_tab,
@@ -750,18 +751,23 @@ EXPORT_SECRET = os.environ.get(
 # and feedback_triage.py). tab_vp below is Venue Pricing — a different, long-standing tab.
 # The 🗺️ Roadmap Orders tab was removed 2026-09-27 — the Budget Roadmap offer was killed.
 # roadmap_orders.py is kept on disk so it can be re-wired if the offer ever comes back.
+# 🏛️ Vendor review (2026-12-01): the vendor-submission review queue, back as its own tab (vendor_review_tab.py).
 _TAB_LABELS = ["📈 Cohorts", "🧪 Experiments",
-               "💰 Venue Pricing", "🔍 Google Data & Images", "📄 PDF Extraction", "🩺 Health"]
+               "💰 Venue Pricing", "🔍 Google Data & Images", "📄 PDF Extraction", "🏛️ Vendor review", "🩺 Health"]
 # ?exp=<EXPERIMENT_ID> (2026-11-27, Slack links): Streamlit can't pick the open tab, so the
 # Experiments tab goes first (st.tabs opens the first one) and opens that experiment.
 _exp_focus = focus_exp_id()
 _tab_order = tab_order(_TAB_LABELS, _exp_focus)
 _tabs_by_label = dict(zip(_tab_order, st.tabs(_tab_order)))
-tab_co, tab_exp, tab_vp, tab2, tab5, tab_health = (_tabs_by_label[t] for t in _TAB_LABELS)
+tab_co, tab_exp, tab_vp, tab2, tab5, tab_vr, tab_health = (_tabs_by_label[t] for t in _TAB_LABELS)
 
 # Experiment registry (2026-10-25): reads experiments/experiment_log.json only, no network calls.
 with tab_exp:
     render_experiments_tab(focus=_exp_focus)
+
+# Vendor submissions waiting for a decision. Reads Xano ep249 (cached 30 s); writes are a dry run until VENDOR_REVIEW_DRY_RUN=0.
+with tab_vr:
+    render_vendor_review_tab(user_email)
 
 # Health lives in its own tab (2026-09-27, was above every tab). All three panels are
 # collapsed and button-driven: they page Xano's request history, which is too expensive to

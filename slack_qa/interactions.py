@@ -135,6 +135,9 @@ class Interactions:
         return out
 
     def handle(self, payload: dict) -> str:
+        import vendor_review                          # vendor submission review buttons (own flag, own reviewers, own log)
+        if vendor_review.is_vendor_review(payload):
+            return vendor_review.VendorReview(self.slack).handle(payload)
         if payload.get("type") != "block_actions":
             return f"ignored:type:{payload.get('type')}"
         team = (payload.get("team") or {}).get("id") or (payload.get("user") or {}).get("team_id")

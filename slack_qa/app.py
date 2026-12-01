@@ -61,6 +61,12 @@ async def lifespan(_app):
             except Exception:  # noqa: BLE001
                 log.exception("merge list failed")
             try:
+                if config.vendor_review_slack():        # VENDOR_REVIEW_SLACK=1: a review card per new pending vendor submission
+                    import vendor_review
+                    vendor_review.VendorReview(get_bot().slack).poll()
+            except Exception:  # noqa: BLE001
+                log.exception("vendor review poll failed")
+            try:
                 import merge_auto
                 merge_auto.AutoMerger(get_interactions()).refresh()      # today's automatic-merge message follows queued items to done
             except Exception:  # noqa: BLE001
@@ -196,5 +202,9 @@ async def slack_interactions(request: Request, background: BackgroundTasks):
         return JSONResponse({"ok": False, "error": "bad_payload"}, status_code=400)
     if not config.enabled():
         return Response(status_code=200)
+    import vendor_review
+    errs = vendor_review.modal_errors(payload)        # the reject form needs a reason: Slack must be answered synchronously
+    if errs:
+        return JSONResponse({"response_action": "errors", "errors": errs})
     background.add_task(get_interactions().handle_safe, payload)
     return Response(status_code=200)          # empty 200 = ack; the card is updated via chat.update

@@ -1,0 +1,1123 @@
+{
+ "categories": [
+  {
+   "key": "load_in",
+   "title": "Load-in & access",
+   "questions": [
+    {
+     "key": "vendor_entry",
+     "label": "How do vendors get in?",
+     "type": "multi",
+     "options": [
+      {
+       "key": "street_level",
+       "label": "Street-level"
+      },
+      {
+       "key": "loading_dock",
+       "label": "Loading dock"
+      },
+      {
+       "key": "freight_service_elevator",
+       "label": "Freight/service elevator"
+      },
+      {
+       "key": "stairs_only",
+       "label": "Stairs only"
+      },
+      {
+       "key": "long_carry_from_parking",
+       "label": "Long carry from parking"
+      }
+     ]
+    },
+    {
+     "key": "load_in_window",
+     "label": "Load-in window before the ceremony",
+     "type": "single",
+     "options": [
+      {
+       "key": "under_2_hrs",
+       "label": "Under 2 hrs"
+      },
+      {
+       "key": "2_4_hrs",
+       "label": "2–4 hrs"
+      },
+      {
+       "key": "4plus_hrs",
+       "label": "4+ hrs"
+      },
+      {
+       "key": "not_sure",
+       "label": "Not sure"
+      }
+     ]
+    },
+    {
+     "key": "load_in_tags",
+     "label": "Tap all that apply",
+     "type": "multi",
+     "options": [
+      {
+       "key": "tight_load_in_window",
+       "label": "Tight load-in window"
+      },
+      {
+       "key": "shared_with_hotel_or_other_events",
+       "label": "Shared with hotel or other events"
+      },
+      {
+       "key": "security_check_in",
+       "label": "Security check-in"
+      },
+      {
+       "key": "easy_access",
+       "label": "Easy access"
+      }
+     ]
+    }
+   ]
+  },
+  {
+   "key": "timing",
+   "title": "Timing & curfew",
+   "questions": [
+    {
+     "key": "music_end",
+     "label": "Music must end by",
+     "type": "single",
+     "options": [
+      {
+       "key": "10pm",
+       "label": "10pm"
+      },
+      {
+       "key": "11pm",
+       "label": "11pm"
+      },
+      {
+       "key": "midnight",
+       "label": "Midnight"
+      },
+      {
+       "key": "1am_or_later",
+       "label": "1am or later"
+      },
+      {
+       "key": "not_sure",
+       "label": "Not sure"
+      }
+     ]
+    },
+    {
+     "key": "end_strictness",
+     "label": "How strict is the end time?",
+     "type": "single",
+     "options": [
+      {
+       "key": "very_strict",
+       "label": "Very strict"
+      },
+      {
+       "key": "some_flexibility",
+       "label": "Some flexibility"
+      },
+      {
+       "key": "flexible",
+       "label": "Flexible"
+      },
+      {
+       "key": "not_sure",
+       "label": "Not sure"
+      }
+     ]
+    },
+    {
+     "key": "overtime",
+     "label": "Is overtime available?",
+     "type": "single",
+     "options": [
+      {
+       "key": "yes_pre_approved_only",
+       "label": "Yes, pre-approved only"
+      },
+      {
+       "key": "yes_day_of",
+       "label": "Yes, day-of"
+      },
+      {
+       "key": "no",
+       "label": "No"
+      },
+      {
+       "key": "not_sure",
+       "label": "Not sure"
+      }
+     ]
+    }
+   ]
+  },
+  {
+   "key": "decor",
+   "title": "Décor rules",
+   "questions": [
+    {
+     "key": "candles",
+     "label": "Candles",
+     "type": "single",
+     "options": [
+      {
+       "key": "open_flame_ok",
+       "label": "Open flame OK"
+      },
+      {
+       "key": "enclosed_only",
+       "label": "Enclosed only"
+      },
+      {
+       "key": "no_candles",
+       "label": "No candles"
+      },
+      {
+       "key": "not_sure",
+       "label": "Not sure"
+      }
+     ]
+    },
+    {
+     "key": "allowed",
+     "label": "Which of these are allowed?",
+     "type": "multi",
+     "options": [
+      {
+       "key": "confetti",
+       "label": "Confetti"
+      },
+      {
+       "key": "petal_toss",
+       "label": "Petal toss"
+      },
+      {
+       "key": "sparkler_exit",
+       "label": "Sparkler exit"
+      },
+      {
+       "key": "hanging_from_ceiling",
+       "label": "Hanging from ceiling"
+      },
+      {
+       "key": "tape_on_walls",
+       "label": "Tape on walls"
+      }
+     ]
+    },
+    {
+     "key": "ceiling_installs",
+     "label": "Ceiling installs",
+     "type": "single",
+     "options": [
+      {
+       "key": "own_riggers_allowed",
+       "label": "Own riggers allowed"
+      },
+      {
+       "key": "house_team_only",
+       "label": "House team only"
+      },
+      {
+       "key": "not_allowed",
+       "label": "Not allowed"
+      },
+      {
+       "key": "not_sure",
+       "label": "Not sure"
+      }
+     ]
+    }
+   ]
+  },
+  {
+   "key": "power_tech",
+   "title": "Power & tech",
+   "questions": [
+    {
+     "key": "power_tags",
+     "label": "Tap all that apply",
+     "type": "multi",
+     "options": [
+      {
+       "key": "built_in_av",
+       "label": "Built-in AV"
+      },
+      {
+       "key": "house_av_required",
+       "label": "House AV required"
+      },
+      {
+       "key": "plenty_of_outlets",
+       "label": "Plenty of outlets"
+      },
+      {
+       "key": "sound_limit_enforced",
+       "label": "Sound limit enforced"
+      },
+      {
+       "key": "lighting_control",
+       "label": "Lighting control"
+      }
+     ]
+    }
+   ]
+  },
+  {
+   "key": "rain_plan",
+   "title": "Rain plan",
+   "questions": [
+    {
+     "key": "rain_included",
+     "label": "Is a rain plan included with the venue?",
+     "type": "single",
+     "options": [
+      {
+       "key": "yes",
+       "label": "Yes"
+      },
+      {
+       "key": "no_couple_arranges_their_own",
+       "label": "No, couple arranges their own"
+      },
+      {
+       "key": "not_sure",
+       "label": "Not sure"
+      }
+     ]
+    },
+    {
+     "key": "rain_vs_main",
+     "label": "Compared to the main plan",
+     "type": "single",
+     "options": [
+      {
+       "key": "just_as_nice",
+       "label": "Just as nice"
+      },
+      {
+       "key": "slightly_less_nice",
+       "label": "Slightly less nice"
+      },
+      {
+       "key": "noticeably_worse",
+       "label": "Noticeably worse"
+      }
+     ]
+    },
+    {
+     "key": "rain_tags",
+     "label": "Tap all that apply",
+     "type": "multi",
+     "options": [
+      {
+       "key": "fits_the_full_guest_count",
+       "label": "Fits the full guest count"
+      },
+      {
+       "key": "tight_at_full_capacity",
+       "label": "Tight at full capacity"
+      },
+      {
+       "key": "requires_a_flip",
+       "label": "Requires a flip"
+      },
+      {
+       "key": "loses_the_view",
+       "label": "Loses the view"
+      },
+      {
+       "key": "feels_cramped",
+       "label": "Feels cramped"
+      },
+      {
+       "key": "low_natural_light",
+       "label": "Low natural light"
+      }
+     ]
+    }
+   ]
+  },
+  {
+   "key": "bathrooms",
+   "title": "Bathrooms",
+   "questions": [
+    {
+     "key": "stalls",
+     "label": "Number of guest stalls/toilets",
+     "type": "number",
+     "options": []
+    },
+    {
+     "key": "same_floor",
+     "label": "On the same floor as the reception?",
+     "type": "single",
+     "options": [
+      {
+       "key": "yes",
+       "label": "Yes"
+      },
+      {
+       "key": "no",
+       "label": "No"
+      },
+      {
+       "key": "some",
+       "label": "Some"
+      }
+     ]
+    },
+    {
+     "key": "type",
+     "label": "Type",
+     "type": "single",
+     "options": [
+      {
+       "key": "built_in",
+       "label": "Built-in"
+      },
+      {
+       "key": "portable_trailer",
+       "label": "Portable/trailer"
+      },
+      {
+       "key": "mix",
+       "label": "Mix"
+      }
+     ]
+    },
+    {
+     "key": "condition",
+     "label": "Condition",
+     "type": "single",
+     "options": [
+      {
+       "key": "recently_renovated",
+       "label": "Recently renovated"
+      },
+      {
+       "key": "clean_and_fine",
+       "label": "Clean and fine"
+      },
+      {
+       "key": "dated",
+       "label": "Dated"
+      },
+      {
+       "key": "needs_work",
+       "label": "Needs work"
+      }
+     ]
+    },
+    {
+     "key": "feel",
+     "label": "Feel",
+     "type": "single",
+     "options": [
+      {
+       "key": "upscale_spa_like",
+       "label": "Upscale/spa-like"
+      },
+      {
+       "key": "standard",
+       "label": "Standard"
+      },
+      {
+       "key": "institutional_think_school_office",
+       "label": "Institutional (think school/office)"
+      }
+     ]
+    },
+    {
+     "key": "bathroom_tags",
+     "label": "Tap all that apply",
+     "type": "multi",
+     "options": [
+      {
+       "key": "attendant_available",
+       "label": "Attendant available"
+      },
+      {
+       "key": "bridal_suite_has_its_own",
+       "label": "Bridal suite has its own"
+      },
+      {
+       "key": "line_issues_at_peak_times",
+       "label": "Line issues at peak times"
+      }
+     ]
+    }
+   ]
+  },
+  {
+   "key": "accessibility",
+   "title": "Accessibility",
+   "questions": [
+    {
+     "key": "ceremony",
+     "label": "Ceremony",
+     "type": "single",
+     "options": [
+      {
+       "key": "yes_step_free",
+       "label": "Yes, step-free"
+      },
+      {
+       "key": "yes_with_help",
+       "label": "Yes, with help"
+      },
+      {
+       "key": "no_stairs_only",
+       "label": "No, stairs only"
+      },
+      {
+       "key": "not_sure",
+       "label": "Not sure"
+      }
+     ]
+    },
+    {
+     "key": "reception",
+     "label": "Reception",
+     "type": "single",
+     "options": [
+      {
+       "key": "yes_step_free",
+       "label": "Yes, step-free"
+      },
+      {
+       "key": "yes_with_help",
+       "label": "Yes, with help"
+      },
+      {
+       "key": "no_stairs_only",
+       "label": "No, stairs only"
+      },
+      {
+       "key": "not_sure",
+       "label": "Not sure"
+      }
+     ]
+    },
+    {
+     "key": "guest_bathrooms",
+     "label": "Guest bathrooms",
+     "type": "single",
+     "options": [
+      {
+       "key": "yes_step_free",
+       "label": "Yes, step-free"
+      },
+      {
+       "key": "yes_with_help",
+       "label": "Yes, with help"
+      },
+      {
+       "key": "no_stairs_only",
+       "label": "No, stairs only"
+      },
+      {
+       "key": "not_sure",
+       "label": "Not sure"
+      }
+     ]
+    },
+    {
+     "key": "getting_ready",
+     "label": "Getting-ready rooms",
+     "type": "single",
+     "options": [
+      {
+       "key": "yes_step_free",
+       "label": "Yes, step-free"
+      },
+      {
+       "key": "yes_with_help",
+       "label": "Yes, with help"
+      },
+      {
+       "key": "no_stairs_only",
+       "label": "No, stairs only"
+      },
+      {
+       "key": "not_sure",
+       "label": "Not sure"
+      }
+     ]
+    },
+    {
+     "key": "getting_around",
+     "label": "Getting around",
+     "type": "multi",
+     "options": [
+      {
+       "key": "long_walk_from_drop_off",
+       "label": "Long walk from drop-off"
+      },
+      {
+       "key": "uneven_ground",
+       "label": "Uneven ground"
+      },
+      {
+       "key": "hills_or_slopes",
+       "label": "Hills or slopes"
+      },
+      {
+       "key": "lots_of_standing",
+       "label": "Lots of standing"
+      }
+     ]
+    },
+    {
+     "key": "helpful_features",
+     "label": "Helpful features",
+     "type": "multi",
+     "options": [
+      {
+       "key": "elevator",
+       "label": "Elevator"
+      },
+      {
+       "key": "close_drop_off_at_the_door",
+       "label": "Close drop-off at the door"
+      },
+      {
+       "key": "golf_cart_or_shuttle",
+       "label": "Golf cart or shuttle"
+      },
+      {
+       "key": "seating_everywhere",
+       "label": "Seating everywhere"
+      },
+      {
+       "key": "grab_bars",
+       "label": "Grab bars"
+      }
+     ]
+    }
+   ]
+  },
+  {
+   "key": "climate",
+   "title": "Climate & comfort",
+   "questions": [
+    {
+     "key": "climate_controlled",
+     "label": "Is the main space climate-controlled?",
+     "type": "single",
+     "options": [
+      {
+       "key": "yes",
+       "label": "Yes"
+      },
+      {
+       "key": "partly",
+       "label": "Partly"
+      },
+      {
+       "key": "no",
+       "label": "No"
+      },
+      {
+       "key": "not_sure",
+       "label": "Not sure"
+      }
+     ]
+    },
+    {
+     "key": "climate_tags",
+     "label": "Tap all that apply",
+     "type": "multi",
+     "options": [
+      {
+       "key": "runs_warm_when_full",
+       "label": "Runs warm when full"
+      },
+      {
+       "key": "drafty_or_cold",
+       "label": "Drafty or cold"
+      },
+      {
+       "key": "outdoor_shade",
+       "label": "Outdoor shade"
+      },
+      {
+       "key": "bugs",
+       "label": "Bugs"
+      },
+      {
+       "key": "street_noise",
+       "label": "Street noise"
+      },
+      {
+       "key": "can_hear_other_events",
+       "label": "Can hear other events"
+      }
+     ]
+    }
+   ]
+  },
+  {
+   "key": "getting_ready",
+   "title": "Getting-ready spaces",
+   "questions": [
+    {
+     "key": "capacity",
+     "label": "How many people fit comfortably in the main room?",
+     "type": "number",
+     "options": []
+    },
+    {
+     "key": "natural_light",
+     "label": "Natural light",
+     "type": "single",
+     "options": [
+      {
+       "key": "good",
+       "label": "Good"
+      },
+      {
+       "key": "some",
+       "label": "Some"
+      },
+      {
+       "key": "none",
+       "label": "None"
+      }
+     ]
+    },
+    {
+     "key": "ready_tags",
+     "label": "Tap all that apply",
+     "type": "multi",
+     "options": [
+      {
+       "key": "full_length_mirror",
+       "label": "Full-length mirror"
+      },
+      {
+       "key": "private_bathroom",
+       "label": "Private bathroom"
+      },
+      {
+       "key": "close_to_ceremony",
+       "label": "Close to ceremony"
+      },
+      {
+       "key": "separate_room_for_partner",
+       "label": "Separate room for partner"
+      }
+     ]
+    },
+    {
+     "key": "included",
+     "label": "Is it included?",
+     "type": "single",
+     "options": [
+      {
+       "key": "included",
+       "label": "Included"
+      },
+      {
+       "key": "extra_fee",
+       "label": "Extra fee"
+      },
+      {
+       "key": "not_sure",
+       "label": "Not sure"
+      }
+     ]
+    }
+   ]
+  },
+  {
+   "key": "guest_arrival",
+   "title": "Guest arrival",
+   "questions": [
+    {
+     "key": "parking",
+     "label": "Parking",
+     "type": "single",
+     "options": [
+      {
+       "key": "free_lot",
+       "label": "Free lot"
+      },
+      {
+       "key": "paid_lot",
+       "label": "Paid lot"
+      },
+      {
+       "key": "valet_only",
+       "label": "Valet only"
+      },
+      {
+       "key": "street_only",
+       "label": "Street only"
+      },
+      {
+       "key": "none",
+       "label": "None"
+      }
+     ]
+    },
+    {
+     "key": "arrival_tags",
+     "label": "Tap all that apply",
+     "type": "multi",
+     "options": [
+      {
+       "key": "easy_rideshare_drop_off",
+       "label": "Easy rideshare drop-off"
+      },
+      {
+       "key": "hard_to_find_entrance",
+       "label": "Hard-to-find entrance"
+      },
+      {
+       "key": "shuttle_recommended",
+       "label": "Shuttle recommended"
+      },
+      {
+       "key": "long_walk_from_parking",
+       "label": "Long walk from parking"
+      }
+     ]
+    }
+   ]
+  },
+  {
+   "key": "coordinator",
+   "title": "Coordinator & staff",
+   "questions": [
+    {
+     "key": "on_the_day",
+     "label": "Venue coordinator on the day",
+     "type": "single",
+     "options": [
+      {
+       "key": "on_site_all_night",
+       "label": "On-site all night"
+      },
+      {
+       "key": "hands_off_after_ceremony",
+       "label": "Hands off after ceremony"
+      },
+      {
+       "key": "not_on_site",
+       "label": "Not on-site"
+      },
+      {
+       "key": "not_sure",
+       "label": "Not sure"
+      }
+     ]
+    },
+    {
+     "key": "staff_tags",
+     "label": "Tap all that apply",
+     "type": "multi",
+     "options": [
+      {
+       "key": "handles_the_timeline",
+       "label": "Handles the timeline"
+      },
+      {
+       "key": "responsive_before_the_wedding",
+       "label": "Responsive before the wedding"
+      },
+      {
+       "key": "banquet_captain_is_main_contact",
+       "label": "Banquet captain is main contact"
+      },
+      {
+       "key": "strict_about_rules",
+       "label": "Strict about rules"
+      }
+     ]
+    }
+   ]
+  },
+  {
+   "key": "catering",
+   "title": "Catering & kitchen",
+   "questions": [
+    {
+     "key": "catering_policy",
+     "label": "Catering",
+     "type": "single",
+     "options": [
+      {
+       "key": "in_house_only",
+       "label": "In-house only"
+      },
+      {
+       "key": "preferred_list",
+       "label": "Preferred list"
+      },
+      {
+       "key": "any_licensed_caterer",
+       "label": "Any licensed caterer"
+      }
+     ]
+    },
+    {
+     "key": "kitchen_tags",
+     "label": "Tap all that apply",
+     "type": "multi",
+     "options": [
+      {
+       "key": "kitchen_access_for_outside_caterers",
+       "label": "Kitchen access for outside caterers"
+      },
+      {
+       "key": "tasting_included",
+       "label": "Tasting included"
+      },
+      {
+       "key": "vendor_meals_provided",
+       "label": "Vendor meals provided"
+      }
+     ]
+    }
+   ]
+  },
+  {
+   "key": "inclusivity",
+   "title": "Inclusivity",
+   "questions": [
+    {
+     "key": "seen_here",
+     "label": "Experience you have seen here",
+     "type": "multi",
+     "options": [
+      {
+       "key": "lgbtqplus_weddings",
+       "label": "LGBTQ+ weddings"
+      },
+      {
+       "key": "south_asian_weddings",
+       "label": "South Asian weddings"
+      },
+      {
+       "key": "baraat_arrival",
+       "label": "Baraat arrival"
+      },
+      {
+       "key": "jewish_ceremonies",
+       "label": "Jewish ceremonies"
+      },
+      {
+       "key": "tea_ceremonies",
+       "label": "Tea ceremonies"
+      },
+      {
+       "key": "interfaith_ceremonies",
+       "label": "Interfaith ceremonies"
+      },
+      {
+       "key": "kosher_catering",
+       "label": "Kosher catering"
+      }
+     ]
+    }
+   ]
+  },
+  {
+   "key": "other_fees",
+   "title": "Other fees",
+   "questions": [
+    {
+     "key": "surprise_fees",
+     "label": "Fees couples get surprised by",
+     "type": "multi",
+     "options": [
+      {
+       "key": "cake_cutting",
+       "label": "Cake cutting"
+      },
+      {
+       "key": "security",
+       "label": "Security"
+      },
+      {
+       "key": "cleaning",
+       "label": "Cleaning"
+      },
+      {
+       "key": "coat_check",
+       "label": "Coat check"
+      },
+      {
+       "key": "ceremony_fee",
+       "label": "Ceremony fee"
+      },
+      {
+       "key": "corkage",
+       "label": "Corkage"
+      }
+     ]
+    }
+   ]
+  }
+ ],
+ "knowledge": [
+  {
+   "key": "toured",
+   "label": "Toured it",
+   "sub": "No weddings yet"
+  },
+  {
+   "key": "1plus",
+   "label": "1+ weddings",
+   "sub": "Worked here"
+  },
+  {
+   "key": "5plus",
+   "label": "5+ weddings",
+   "sub": "Regular"
+  },
+  {
+   "key": "10plus",
+   "label": "10+ weddings",
+   "sub": "Worked here many times"
+  }
+ ],
+ "years": [
+  {
+   "key": "lt2",
+   "label": "Under 2 years"
+  },
+  {
+   "key": "2_5",
+   "label": "2–5 years"
+  },
+  {
+   "key": "6_10",
+   "label": "6–10 years"
+  },
+  {
+   "key": "10plus",
+   "label": "10+ years"
+  }
+ ],
+ "weddings": [
+  {
+   "key": "lt25",
+   "label": "Under 25"
+  },
+  {
+   "key": "25_50",
+   "label": "25–50"
+  },
+  {
+   "key": "51_100",
+   "label": "51–100"
+  },
+  {
+   "key": "100_250",
+   "label": "100–250"
+  },
+  {
+   "key": "250plus",
+   "label": "250+"
+  }
+ ],
+ "guests": [
+  {
+   "key": "lt50",
+   "label": "Under 50"
+  },
+  {
+   "key": "50_100",
+   "label": "50–100"
+  },
+  {
+   "key": "100_150",
+   "label": "100–150"
+  },
+  {
+   "key": "150_250",
+   "label": "150–250"
+  },
+  {
+   "key": "250plus",
+   "label": "250+"
+  }
+ ],
+ "specialties": [
+  {
+   "key": "south_asian",
+   "label": "South Asian weddings"
+  },
+  {
+   "key": "lgbtq",
+   "label": "LGBTQ+ weddings"
+  },
+  {
+   "key": "jewish",
+   "label": "Jewish ceremonies"
+  },
+  {
+   "key": "elopements",
+   "label": "Elopements"
+  },
+  {
+   "key": "multicultural",
+   "label": "Multicultural weddings"
+  },
+  {
+   "key": "destination",
+   "label": "Destination weddings"
+  },
+  {
+   "key": "micro",
+   "label": "Micro weddings"
+  },
+  {
+   "key": "outdoor",
+   "label": "Outdoor weddings"
+  }
+ ],
+ "pricing_bases": [
+  {
+   "key": "minimum_spend",
+   "label": "Minimum spend"
+  },
+  {
+   "key": "starting_package",
+   "label": "Starting package price"
+  },
+  {
+   "key": "per_hour",
+   "label": "Per hour"
+  },
+  {
+   "key": "per_person",
+   "label": "Per person"
+  }
+ ],
+ "business_categories": [
+  "Planner",
+  "Photographer",
+  "Videographer",
+  "Florist",
+  "Caterer",
+  "Band",
+  "DJ",
+  "Hair & makeup",
+  "Officiant",
+  "Rentals",
+  "Cake & desserts",
+  "Stationery",
+  "Other"
+ ],
+ "source": "components/vendor-profile/src/questions.js (tulletogether repo), generated 2026-12-01"
+}

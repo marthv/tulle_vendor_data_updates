@@ -8,10 +8,14 @@
 #     Start          : cd slack_qa && uvicorn app:app --host 0.0.0.0 --port $PORT
 #     Healthcheck    : /health
 #     Volume         : mount at /data  (mute settings + daily spend ledger; STATE_DIR=/data)
-#     Watch paths    : slack_qa/**, experiments/experiment_log.json, experiments_engine/**  (registry edits redeploy the
+#     Watch paths    : slack_qa/**, experiments/experiment_log.json, experiments_engine/**, vendor_review_core.py,
+#                      vendor_review_labels.json  (the last two are the vendor review core shared with the admin dash)  (registry edits redeploy the
 #                      bot; experiments_engine holds the read lock it imports. SET ON THE SERVICE BY HAND, see NOTE)
 #     Public domain  : generate one; Slack Request URL = https://<domain>/slack/events
 #
+# Vendor review buttons (docs/vendor_review_design.md), all optional, OFF/dry-run by default:
+#     VENDOR_REVIEW_SLACK=1 (cards on)  VENDOR_REVIEW_DRY_RUN=0 (clicks real)  VENDOR_REVIEWERS=U...  VENDOR_REVIEW_CHANNEL
+#     ANALYTICS_EXPORT_SECRET (same value as the admin dash; Railway reference variable, never typed here)
 # Variables:
 #     SLACK_SIGNING_SECRET = Tulle Bot app -> Basic Information -> Signing Secret
 #     SLACK_BOT_TOKEN      = Tulle Bot app -> OAuth & Permissions -> Bot User OAuth Token (xoxb-...)
@@ -28,7 +32,7 @@
 [build]
 builder = "NIXPACKS"
 buildCommand = "pip install -r slack_qa/requirements.txt"
-watchPatterns = ["slack_qa/**", "experiments/experiment_log.json", "experiments_engine/**"]
+watchPatterns = ["slack_qa/**", "experiments/experiment_log.json", "experiments_engine/**", "vendor_review_core.py", "vendor_review_labels.json"]
 
 [deploy]
 startCommand = "cd slack_qa && uvicorn app:app --host 0.0.0.0 --port $PORT"

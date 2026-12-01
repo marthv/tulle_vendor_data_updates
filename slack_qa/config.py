@@ -369,3 +369,25 @@ def merge_hold() -> str:               # MERGE_HOLD="<why>" (e.g. a PDF batch jo
 
 def merge_list_small_price_ok() -> bool:   # MERGE_LIST_SMALL_PRICE_OK=1: merge lists also merge pairs whose only price change is a headline
     return _flag("MERGE_LIST_SMALL_PRICE_OK", False)  # move under MERGE_AUTO_MAX_PRICE_PCT (same rule as auto-merge). Off by default.
+
+
+# --- vendor submission review buttons (vendor_review.py; shares vendor_review_core.py at the repo root) -----------------
+def vendor_review_slack() -> bool:     # VENDOR_REVIEW_SLACK=1 -> the bot posts review cards for new pending submissions. OFF by default.
+    return _flag("VENDOR_REVIEW_SLACK", False)
+
+
+def vendor_review_channel() -> str:    # #tulle-vendors (private); the bot must be a member
+    return _s("VENDOR_REVIEW_CHANNEL", "C0BQF1ALZFH")
+
+
+def vendor_reviewers() -> list[str]:   # VENDOR_REVIEWERS="U...,U...": who may press Approve / Reject / Undo (default = QA_APPROVERS)
+    raw = _s("VENDOR_REVIEWERS")
+    return [u.strip() for u in raw.split(",") if u.strip()] if raw else approvers()
+
+
+def vendor_review_max_cards() -> int:  # cards posted per poll (a flood guard)
+    return int(_f("VENDOR_REVIEW_MAX_CARDS", 5))
+
+
+def vendor_review_max_age_h() -> float:   # only submissions newer than this get a card (no backlog flood when first switched on)
+    return _f("VENDOR_REVIEW_MAX_AGE_H", 72.0)

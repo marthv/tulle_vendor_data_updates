@@ -90,7 +90,7 @@ import ast  # noqa: E402
 
 DASH = os.path.join(os.path.dirname(os.path.dirname(os.path.abspath(__file__))), "dashboard.py")
 BASE = {"client_id": "cid", "redirect_uri": "https://dash.example/", "response_type": "code"}
-LABELS = ["📈 Cohorts", "🧪 Experiments", "💰 Venue Pricing", "🔍 Google Data & Images", "📄 PDF Extraction", "🩺 Health"]
+LABELS = ["📈 Cohorts", "🧪 Experiments", "💰 Venue Pricing", "🔍 Google Data & Images", "📄 PDF Extraction", "🏛️ Vendor review", "🩺 Health"]
 
 
 def test_auth_params_carry_the_id_in_state_only():
