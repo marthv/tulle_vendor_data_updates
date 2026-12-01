@@ -89,14 +89,15 @@ def claim_picker_enabled() -> bool:
     return _flag("VENDOR_REVIEW_CLAIM_PICKER", True)
 
 
-LINK_RE = re.compile(r"^V[0-9]+$")
+LINK_RE = re.compile(r"V[0-9]+")                      # always used with .fullmatch
+NEEDS_PAGE = "Choose the Tulle page for this business, or 'no page yet', in the admin dash before approving."
 
 
 def check_link(link) -> str:
     """'' if `link` is a sendable claim link (None = not sent, 'none' = clear, 'V123' = link), else a plain reason."""
     if link is None:
         return ""
-    if not isinstance(link, str) or not (link == "none" or LINK_RE.match(link)):
+    if not isinstance(link, str) or not (link == "none" or LINK_RE.fullmatch(link)):
         return "That isn't a Tulle page id (it should look like V123)."
     return ""
 
@@ -207,6 +208,8 @@ def check_decision(row: dict | None, action: str, note: str = "", link=None) -> 
             return "A Tulle page can only be linked when approving."
         if row.get("kind") != "business_profile":
             return "A Tulle page can only be linked to a business profile."
+    if action == "approve" and row.get("kind") == "business_profile" and link is None and status == "pending":
+        return NEEDS_PAGE                                    # a business profile is never approved without a page choice
     if action == "link":
         if link is None:
             return "Choose a Tulle page (or none) to link."

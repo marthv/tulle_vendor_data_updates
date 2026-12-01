@@ -66,6 +66,18 @@ show the link but cannot be changed from here (`applied` is never sent). Off onl
 **Slack card:** no picker; business_profile cards say "To link this business to its Tulle page, approve it from the admin
 dash." The decisions log records `link_from` / `link_to`.
 
+**Required page choice (owner rule, same day).** Every approval of a business profile must name a Tulle page or say
+"no page yet". ep252: a business_profile that is not already approved/applied cannot go to `approved` without
+`link_vendor_id` (a V-id or `"none"`): "Choose the Tulle page for this business, or 'no page yet', in the admin dash before
+approving." A link target whose Category is "Venue" is refused ("That id is a venue page. A business profile can only be
+linked to a vendor page."), and the one-account refusal is now the fixed text "That Tulle page is already linked to another
+vendor account." The dash enforces the same before sending anything: nothing is pre-selected; the options are the search
+results, "No Tulle page yet" and, when the row already holds a `vendor_id`, "Keep <id> (picked by the vendor at sign-up, not
+verified)", which sends that id as the link (so it gets the one-account and venue checks). Slack: business_profile cards have
+Reject only plus "Approve this one from the admin dash, where you choose its Tulle page."; an old card's Approve click is
+refused with that sentence and sends nothing. venue_intel cards are unchanged. A link-only change ("link" action) still sets
+`reviewed_by` / `reviewed_at` to the person who changed the link, because ep252 always writes them.
+
 **How to undo.** Per row: send `link_vendor_id: "none"` (dash "Remove link"). The whole change: restore ep252 from
 `.claude/xano_backups/api252_g13_pre_claim_link_2026-12-01.xs` in the tulletogether repo (local only, holds the secret,
 never commit it).
@@ -73,8 +85,9 @@ never commit it).
 ## Risks and unknowns
 
 - The vendor's own sign-up pick is already stored in `vendor_id` on a pending business_profile (and ep569 copies the
-  previous row's `vendor_id` forward). Approving with NO choice leaves that value in place, and ep252 only runs the
-  one-account-per-page check when a link is sent. So an unverified pick can sit on an approved row unchecked.
+  previous row's `vendor_id` forward). Since the required-choice rule, approving a business profile always sends a link, so
+  that value is either replaced or re-sent as "Keep" and checked. A later vendor edit (ep569) still copies the old
+  `vendor_id` onto its new pending row; that is then re-chosen when it is approved.
 - ep252 has no compare-and-set: two reviewers within the same second could both pass the re-read; the later write wins.
 - review_note is vendor-visible; reasons must be written for the vendor.
 - Xano MCP was down: ep249/ep252 source is from the 2026-10-28 backup. Unconfirmed live: the current ep249 shape, the

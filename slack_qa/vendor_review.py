@@ -34,6 +34,7 @@ import vendor_review_core as core  # noqa: E402
 log = logging.getLogger("slack_qa.vendor_review")
 
 ACTION_APPROVE, ACTION_REJECT, ACTION_UNDO = "vr_approve", "vr_reject", "vr_undo"
+BP_APPROVE_SENTENCE = "Approve this one from the admin dash, where you choose its Tulle page."
 ACTIONS = (ACTION_APPROVE, ACTION_REJECT, ACTION_UNDO)
 MODAL_ID = "vr_reject_modal"
 NOTE_BLOCK, NOTE_ACTION = "note", "v"
@@ -97,18 +98,18 @@ def render(sub: dict, account: dict | None = None) -> tuple[str, list[dict]]:
         {"type": "section", "text": {"type": "mrkdwn", "text": cards.clip(text, cards.MAX_SECTION)}},
     ]
     if status == "pending":
-        blocks.append({"type": "actions", "block_id": f"vr_{sid}", "elements": [
-            {"type": "button", "action_id": ACTION_APPROVE, "value": str(sid), "style": "primary",
-             "text": {"type": "plain_text", "text": "Approve"},
-             "confirm": {"title": {"type": "plain_text", "text": "Approve?"},
-                         "text": {"type": "plain_text", "text": f"Mark submission #{sid} approved. This does not publish anything."},
-                         "confirm": {"type": "plain_text", "text": "Approve"}, "deny": {"type": "plain_text", "text": "Cancel"}}},
-            {"type": "button", "action_id": ACTION_REJECT, "value": str(sid), "style": "danger",
-             "text": {"type": "plain_text", "text": "Reject"}},
-        ]})
+        buttons = [{"type": "button", "action_id": ACTION_REJECT, "value": str(sid), "style": "danger",
+                    "text": {"type": "plain_text", "text": "Reject"}}]
+        if sub.get("kind") != "business_profile":          # business profiles are approved on the dash, where the page is chosen
+            buttons.insert(0, {"type": "button", "action_id": ACTION_APPROVE, "value": str(sid), "style": "primary",
+                               "text": {"type": "plain_text", "text": "Approve"},
+                               "confirm": {"title": {"type": "plain_text", "text": "Approve?"},
+                                           "text": {"type": "plain_text", "text": f"Mark submission #{sid} approved. This does not publish anything."},
+                                           "confirm": {"type": "plain_text", "text": "Approve"}, "deny": {"type": "plain_text", "text": "Cancel"}}})
+        blocks.append({"type": "actions", "block_id": f"vr_{sid}", "elements": buttons})
         state = "Waiting for a reviewer. Full answers and history are on the admin dash (Vendor review tab)."
         if sub.get("kind") == "business_profile":
-            state += "\nTo link this business to its Tulle page, approve it from the admin dash."
+            state += "\n" + BP_APPROVE_SENTENCE
     else:
         by = sub.get("reviewed_by") or "someone"
         when = core.fmt_dt(sub.get("reviewed_at"))
@@ -226,7 +227,10 @@ class VendorReview:
         res = core.decide(sid, action, actor, note, get=self._get, post=self._post, source="slack")
         row = res.get("row")
         if not res["ok"]:
-            self._tell(chan, user, res["message"], thread)
+            msg = res["message"]
+            if action == "approve" and row and row.get("kind") == "business_profile" and row.get("status") == "pending":
+                msg = BP_APPROVE_SENTENCE                        # an old card's Approve button: refused, nothing sent
+            self._tell(chan, user, msg, thread)
             if row:
                 self._redraw(chan, ts, row)                      # show the real, current state
             return "noop:" + ("already" if row else "missing")

@@ -52,7 +52,8 @@ def test_fetch_queue_failure_is_none_and_never_logs_secret(caplog):
 
 # --- rules ------------------------------------------------------------------------------------------------------------------
 def test_check_decision_rules():
-    assert core.check_decision(BIZ, "approve") == ""
+    assert core.check_decision(INTEL, "approve") == ""
+    assert core.check_decision(BIZ, "approve", link="V1") == "" and core.check_decision(BIZ, "approve", link="none") == ""
     assert "reason" in core.check_decision(BIZ, "reject", "  ")
     assert core.check_decision(BIZ, "reject", "Needs a real website") == ""
     done = dict(BIZ, status="approved", reviewed_by="slack:Des")
@@ -166,10 +167,10 @@ def test_every_attempt_is_logged_with_who_and_when(monkeypatch):
 def test_decide_approve_then_double_click_is_a_noop(monkeypatch):
     live(monkeypatch)
     x = FakeXano(BIZ, INTEL)
-    a = core.decide(55, "approve", "slack:Des (U1)", get=x.get, post=x.post)
-    b = core.decide(55, "approve", "slack:Des (U1)", get=x.get, post=x.post)
+    a = core.decide(56, "approve", "slack:Des (U1)", get=x.get, post=x.post)
+    b = core.decide(56, "approve", "slack:Des (U1)", get=x.get, post=x.post)
     assert a["ok"] and a["changed"] and not b["ok"] and "already approved" in b["message"]
-    assert len(x.posts) == 1 and x.posts[0][1]["submission_id"] == 55
+    assert len(x.posts) == 1 and x.posts[0][1]["submission_id"] == 56
 
 
 def test_decide_reject_needs_note_and_sends_nothing_without_it(monkeypatch):
@@ -275,8 +276,8 @@ def approved_biz(**kw):
 
 def test_link_is_sent_only_when_chosen(monkeypatch):
     live(monkeypatch)
-    x = FakeXano(BIZ)
-    core.decide(55, "approve", "dash:des", "", get=x.get, post=x.post)
+    x = FakeXano(INTEL)
+    core.decide(56, "approve", "dash:des", "", get=x.get, post=x.post)
     assert "link_vendor_id" not in x.posts[0][1]                      # not chosen -> not in the request body at all
     x2 = FakeXano(BIZ)
     res = core.decide(55, "approve", "dash:des", "", get=x2.get, post=x2.post, link_vendor_id="V123")
@@ -357,8 +358,8 @@ def test_decisions_log_records_old_and_new_link(monkeypatch):
     last, first = core.read_decisions()[:2]
     assert (first["link_from"], first["link_to"]) == ("V12", "V999")
     assert (last["link_from"], last["link_to"]) == ("V999", "none")
-    plain = FakeXano(BIZ)
-    core.decide(55, "approve", "dash:des", "", get=plain.get, post=plain.post)
+    plain = FakeXano(INTEL)
+    core.decide(56, "approve", "dash:des", "", get=plain.get, post=plain.post)
     assert "link_to" not in core.read_decisions()[0]
 
 
@@ -368,8 +369,38 @@ def test_undo_and_approve_without_note_still_send_an_empty_review_note(monkeypat
     x = FakeXano(dict(BIZ, status="rejected", review_note="this is a test"))
     core.decide(55, "undo", "a", "", get=x.get, post=x.post)
     assert x.posts[0][1]["review_note"] == "" and x.rows[55]["review_note"] == ""
-    core.decide(55, "approve", "a", "", get=x.get, post=x.post)
+    core.decide(55, "approve", "a", "", get=x.get, post=x.post, link_vendor_id="none")
     assert x.posts[1][1]["review_note"] == ""
     core.decide(55, "undo", "a", "", get=x.get, post=x.post)
     core.decide(55, "reject", "a", "Needs a website", get=x.get, post=x.post)
     assert x.posts[-1][1]["review_note"] == "Needs a website"
+
+
+# --- every business-profile approval names a page (or "none") -----------------------------------------------------------------------------
+def test_business_profile_approve_without_a_choice_is_refused_before_any_request(monkeypatch):
+    live(monkeypatch)
+    x = FakeXano(BIZ)
+    res = core.decide(55, "approve", "dash:des", "", get=x.get, post=x.post)
+    assert not res["ok"] and res["message"] == core.NEEDS_PAGE and not x.posts and x.rows[55]["status"] == "pending"
+    assert core.check_decision(BIZ, "approve", link=None) == core.NEEDS_PAGE
+
+
+def test_business_profile_approve_with_none_or_a_page_goes_through(monkeypatch):
+    live(monkeypatch)
+    x = FakeXano(BIZ, dict(BIZ, id=61))
+    assert core.decide(55, "approve", "a", "", get=x.get, post=x.post, link_vendor_id="none")["changed"]
+    assert core.decide(61, "approve", "a", "", get=x.get, post=x.post, link_vendor_id="V9")["changed"]
+    assert [p[1]["link_vendor_id"] for p in x.posts] == ["none", "V9"]
+
+
+def test_reject_of_a_business_profile_still_needs_no_page(monkeypatch):
+    live(monkeypatch)
+    x = FakeXano(BIZ)
+    assert core.decide(55, "reject", "a", "Needs a real website", get=x.get, post=x.post)["changed"]
+    assert "link_vendor_id" not in x.posts[0][1]
+
+
+def test_link_shape_must_match_the_whole_string():
+    assert core.check_link("V12") == "" and core.check_link("none") == ""
+    for bad in ("V12\n", "V12 ", "xV12", "V12x", "V"):
+        assert core.check_link(bad) != ""

@@ -69,16 +69,27 @@ def test_results_are_plain_text_and_approve_sends_the_chosen_link(world):
     assert body["status"] == "approved" and body["link_vendor_id"] == "V77" and body["actor"] == "dash:des@example.invalid"
 
 
-def test_approve_without_a_choice_sends_no_link_and_no_choice_for_none_sends_none(world):
+def test_approve_without_a_choice_sends_nothing_and_none_sends_none(world):
     x, _ = world
     at = run()
     at.button(key="vrev_ok_55").click().run()
-    assert "link_vendor_id" not in x.posts[0][1]
-    x.rows[55]["status"] = "pending"
-    at = run()
+    assert x.posts == [] and x.rows[55]["status"] == "pending"        # plain message, no request
+    assert any(core.NEEDS_PAGE in w.value for w in at.warning)
     at.radio(key="vrev_pick_p55").set_value("No Tulle page yet").run()
     at.button(key="vrev_ok_55").click().run()
-    assert x.posts[1][1]["link_vendor_id"] == "none"
+    assert x.posts[0][1]["link_vendor_id"] == "none" and x.rows[55]["status"] == "approved"
+
+
+def test_keep_option_sends_the_existing_vendor_id(world):
+    x, _ = world
+    x.rows[55]["vendor_id"] = "V1593"
+    at = run()
+    opts = at.radio(key="vrev_pick_p55").options
+    assert "Keep V1593" in opts[0] and "not verified" in opts[0]
+    assert at.radio(key="vrev_pick_p55").value is None               # nothing pre-selected
+    at.radio(key="vrev_pick_p55").set_value("Keep V1593 (picked by the vendor at sign-up, not verified)").run()
+    at.button(key="vrev_ok_55").click().run()
+    assert x.posts[0][1]["link_vendor_id"] == "V1593" and x.rows[55]["vendor_id"] == "V1593"
 
 
 def test_vendors_own_pick_is_shown_as_an_unverified_suggestion(world):

@@ -325,17 +325,33 @@ def test_interactions_hands_vendor_review_clicks_to_the_new_handler(monkeypatch)
     assert i.handle(click("tb_approve", "p1", user=STRANGER)).startswith(("denied", "ignored", "missing"))
 
 
-def test_business_profile_card_points_to_the_dash_for_linking_and_venue_intel_does_not():
+def _buttons(blocks):
+    return [e["action_id"] for b in blocks if b.get("type") == "actions" for e in b["elements"]]
+
+
+def test_business_profile_card_has_reject_only_and_points_to_the_dash():
     _, blocks = vr.render(BIZ)
-    assert "To link this business to its Tulle page, approve it from the admin dash." in json.dumps(blocks)
-    _, intel_blocks = vr.render(INTEL)
-    assert "approve it from the admin dash" not in json.dumps(intel_blocks)
+    assert _buttons(blocks) == [vr.ACTION_REJECT]
+    assert "Approve this one from the admin dash, where you choose its Tulle page." in json.dumps(blocks)
+    _, intel = vr.render(INTEL)
+    assert _buttons(intel) == [vr.ACTION_APPROVE, vr.ACTION_REJECT]                # venue_intel unchanged
+    assert "admin dash, where you choose" not in json.dumps(intel)
     _, done = vr.render(dict(BIZ, status="approved", reviewed_by="x"))
-    assert "approve it from the admin dash" not in json.dumps(done)
+    assert "admin dash, where you choose" not in json.dumps(done) and _buttons(done) == [vr.ACTION_UNDO]
 
 
-def test_slack_approve_never_sends_a_link(monkeypatch):
+def test_old_approve_button_on_a_business_profile_is_refused_and_sends_nothing(monkeypatch):
     live(monkeypatch)
     h, slack, x = make(BIZ)
-    assert h.handle(click(vr.ACTION_APPROVE, 55)) == "done:approve"
-    assert "link_vendor_id" not in x.posts[0][1]
+    assert h.handle(click(vr.ACTION_APPROVE, 55)) == "noop:already"
+    assert x.posts == [] and x.rows[55]["status"] == "pending"
+    sent = json.dumps(slack.of("chat.postEphemeral"))
+    assert "Approve this one from the admin dash, where you choose its Tulle page." in sent
+    assert _buttons(slack.of("chat.update")[0]["blocks"]) == [vr.ACTION_REJECT]    # the old card is redrawn without Approve
+
+
+def test_business_profile_can_still_be_rejected_from_slack(monkeypatch):
+    live(monkeypatch)
+    h, slack, x = make(BIZ)
+    assert h.handle(modal(55, "Site is down")) == "done:reject"
+    assert x.posts[0][1]["status"] == "rejected" and "link_vendor_id" not in x.posts[0][1]

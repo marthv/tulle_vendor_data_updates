@@ -82,27 +82,31 @@ def _claim_picker(sub: dict, prefix: str = "p") -> str | None:
     sid = sub["id"]
     pl = sub.get("payload") if isinstance(sub.get("payload"), dict) else {}
     st.markdown("**Which Tulle page is this business?**")
-    st.caption("Optional. Approving with a page chosen links this business to it (one business account per page). "
-               "If you choose nothing, the link is left exactly as it is.")
+    st.caption("Required before you can approve: choose the page this business is, or 'No Tulle page yet'. "
+               "One business account per page.")
     m = pl.get("matched") if isinstance(pl.get("matched"), dict) else None
-    suggestion = str(m.get("key")) if m and m.get("source") == "tulle" and core.LINK_RE.match(str(m.get("key") or "")) else ""
+    cur = str(sub.get("vendor_id") or "")
+    keep = cur if core.LINK_RE.fullmatch(cur) else ""            # already on the row (the vendor's own pick, or a saved link)
+    suggestion = str(m.get("key")) if m and m.get("source") == "tulle" and core.LINK_RE.fullmatch(str(m.get("key") or "")) else ""
+    if keep:
+        suggestion = ""
     q = st.text_input("Search by name", value=str(pl.get("name") or ""), key=f"vrev_q_{prefix}{sid}")
     hits_key = f"vrev_hits_{prefix}{sid}"
     if st.button("Search Tulle pages", key=f"vrev_search_{prefix}{sid}"):
         st.session_state[hits_key] = core.search_pages(q, sub.get("kind"))
     hits = st.session_state.get(hits_key)
     options: list[tuple[str, str]] = []                  # (label, value)
+    if keep:
+        what = "picked by the vendor at sign-up, not verified" if prefix == "p" else "the current link"
+        options.append((f"Keep {keep} ({what})", keep))
     if suggestion:
         options.append((f"Vendor's own pick at sign-up, UNVERIFIED - {suggestion}", suggestion))
     for h in hits or []:
-        if h["vendor_id"] != suggestion:
+        if h["vendor_id"] not in (suggestion, keep):
             options.append((_page_label(h), h["vendor_id"]))
     options.append((NO_PAGE, "none"))
     if hits is not None and not hits:
         st.caption("No match for that search.")
-    cur = str(sub.get("vendor_id") or "")
-    if cur:
-        st.text(f"Currently linked / picked by the vendor: {cur}")
     labels = [o[0] for o in options]
     pick = st.radio("Tulle page", labels, index=None, key=f"vrev_pick_{prefix}{sid}", format_func=_md_esc)
     return dict(options).get(pick) if pick else None
@@ -169,7 +173,10 @@ def render_vendor_review_tab(user_email: str = "") -> None:
                 note = st.text_area("Note (required to reject; the vendor sees it)", key=f"vrev_note_{s['id']}", max_chars=core.NOTE_MAX)
                 b1, b2, _ = st.columns([1, 1, 4])
                 if b1.button("Approve", key=f"vrev_ok_{s['id']}", type="primary"):
-                    _after(core.decide(s["id"], "approve", actor, note, source="dash", link_vendor_id=link))
+                    if s.get("kind") == "business_profile" and link is None:
+                        st.warning(core.NEEDS_PAGE)               # nothing is sent until a page (or 'No Tulle page yet') is chosen
+                    else:
+                        _after(core.decide(s["id"], "approve", actor, note, source="dash", link_vendor_id=link))
                 if b2.button("Reject", key=f"vrev_no_{s['id']}"):
                     _after(core.decide(s["id"], "reject", actor, note, source="dash"))
 
