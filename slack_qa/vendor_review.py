@@ -16,6 +16,7 @@ This module never touches Xano directly. Off by default: VENDOR_REVIEW_SLACK=1 t
 from __future__ import annotations
 
 import json
+import re
 import logging
 import sys
 import threading
@@ -244,12 +245,18 @@ class VendorReview:
         return "error:not-saved"
 
     # polling: one card per new pending submission ----------------------------------------------------------------------
+    def _posted_ids(self) -> set:
+        """Submission ids this object has already posted a card for (in memory; backs up the card store on disk)."""
+        if not hasattr(self, "_posted_mem"):
+            self._posted_mem = set()
+        return self._posted_mem
+
     def find_notice_ts(self, channel: str, sid) -> str | None:
         """ts of Xano's own notice for this submission, so the card can sit in its thread. Fail-soft: [] without the history scope."""
-        needle = f"vendor_submission #{sid}"
+        needle = re.compile(rf"vendor_submission #{re.escape(str(sid))}(?!\d)")
         try:
             for m in self.slack.history(channel, limit=100, days=3):
-                if needle in (m.get("text") or "") and m.get("thread_ts", m.get("ts")) == m.get("ts"):
+                if needle.search(m.get("text") or "") and m.get("thread_ts", m.get("ts")) == m.get("ts"):
                     return m.get("ts")
         except Exception:  # noqa: BLE001
             return None
@@ -270,16 +277,25 @@ class VendorReview:
                 break
             if sub.get("status") != "pending" or sub.get("kind") not in core.REVIEW_KINDS:
                 continue
-            if (sub.get("created_at") or 0) < horizon or self.cards.get(sub["id"]):
+            if (sub.get("created_at") or 0) < horizon or self.cards.get(sub["id"]) or sub["id"] in self._posted_ids():
                 continue
-            text, blocks = render(sub, q["accounts"].get(sub.get("vendor_account_id")))
+            try:
+                text, blocks = render(sub, q["accounts"].get(sub.get("vendor_account_id")))
+            except Exception as e:  # noqa: BLE001 - one malformed submission must not block cards for the others
+                log.error("vendor review card %s could not be built: %s", sub.get("id"), type(e).__name__)
+                continue
             if cards.validate(blocks):
                 log.error("vendor review card %s invalid: %s", sub["id"], cards.validate(blocks))
                 continue
             res = self.slack.post_blocks(channel, text, blocks, thread_ts=self.find_notice_ts(channel, sub["id"]))
             if res.get("ok"):
-                self.cards.put(sub["id"], res.get("channel") or channel, res.get("ts"))
+                self._posted_ids().add(sub["id"])          # remembered in memory first, so a failed save cannot re-post
                 posted.append(str(sub["id"]))
+                try:
+                    self.cards.put(sub["id"], res.get("channel") or channel, res.get("ts"))
+                except Exception as e:  # noqa: BLE001
+                    log.error("vendor review: card %s posted but not saved (%s); stopping this poll", sub["id"], type(e).__name__)
+                    break
             else:
                 log.warning("vendor review card %s not posted: %s", sub["id"], res.get("error"))
         return posted

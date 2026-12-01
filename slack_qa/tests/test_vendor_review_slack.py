@@ -90,7 +90,7 @@ def test_approve_click_sends_one_correct_request_and_updates_the_card(monkeypatc
     url, body = x.posts[0]
     assert url.endswith("/vendor_admin/submission_update")
     assert (body["submission_id"], body["status"], body["actor"]) == (56, "approved", "slack:Des (UDES)")
-    assert "review_note" not in body                       # an approval sends no note
+    assert body["review_note"] == ""                       # an approval with no note clears any old reason
     assert x.rows[55]["status"] == "pending"                  # the other row is untouched
     upd = slack.of("chat.update")[0]
     assert upd["ts"] == "170.1" and "Approved" in json.dumps(upd["blocks"]) and "slack:Des (UDES)" in json.dumps(upd["blocks"])

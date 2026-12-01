@@ -767,7 +767,10 @@ with tab_exp:
 
 # Vendor submissions waiting for a decision. Reads Xano ep249 (cached 30 s); writes are a dry run until VENDOR_REVIEW_DRY_RUN=0.
 with tab_vr:
-    render_vendor_review_tab(user_email)
+    try:
+        render_vendor_review_tab(user_email)
+    except Exception as _vr_err:  # noqa: BLE001 - this tab must never stop Health, Extraction, Venue Pricing or Cohorts
+        st.error(f"Vendor review could not be shown ({type(_vr_err).__name__}). The other tabs are unaffected.")
 
 # Health lives in its own tab (2026-09-27, was above every tab). All three panels are
 # collapsed and button-driven: they page Xano's request history, which is too expensive to

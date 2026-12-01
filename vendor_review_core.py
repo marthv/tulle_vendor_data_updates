@@ -229,7 +229,7 @@ def decide(submission_id, action: str, actor: str, note: str = "", *, get=None, 
         if why:
             return {"ok": False, "changed": False, "dry_run": dry_run(), "message": why, "row": row}
         new = ACTION_STATUS[action]
-        res = send_update(sid, new, actor, note if action == "reject" else (note or None), post=post,
+        res = send_update(sid, new, actor, note if action == "reject" else (note or ""), post=post,
                           before=row.get("status"), source=source)
         res["row"] = row
         return res
@@ -397,8 +397,9 @@ def describe(sub: dict, account: dict | None = None, labels: dict | None = None)
                 rows.append((lab, _opt_label(labels.get(mk), p[key])))
         if p.get("travels_to"):
             rows.append(("Travels to", str(p["travels_to"])))
-        if p.get("specialties"):
-            rows.append(("Specialties", ", ".join(_opt_label(labels.get("specialties"), k) for k in p["specialties"])))
+        if isinstance(p.get("specialties"), list) and p["specialties"]:
+            rows.append(("Specialties", ", ".join(str(_opt_label(labels.get("specialties"), k)) for k in p["specialties"]
+                                                  if isinstance(k, str))))
         sections.append(("Business", rows))
         if p.get("website"):
             links.append(("Website", p["website"]))
@@ -418,7 +419,7 @@ def describe(sub: dict, account: dict | None = None, labels: dict | None = None)
                 links.append(("Pricing guide (file)", u))
         m = p.get("matched")
         sections.append(("Tulle page", [("Matched by vendor", "no match recorded" if not m else json.dumps(m, ensure_ascii=False)),
-                                         ("Page linked by reviewer", sub.get("vendor_id") or "not linked yet")]))
+                                         ("Tulle page the vendor picked at sign-up (id checked by Xano, ownership NOT verified)", sub.get("vendor_id") or "none")]))
     elif kind == "venue_intel":
         v = p.get("venue") if isinstance(p.get("venue"), dict) else {}
         title = f"{v.get('name') or sub.get('vendor_id') or 'Venue'} (venue intel)"

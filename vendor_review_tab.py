@@ -22,7 +22,15 @@ STATUS_LABEL = {"pending": "Pending review", "approved": "Approved (not yet appl
 
 @st.cache_data(ttl=30, show_spinner=False)
 def _load():
-    return core.fetch_queue()
+    return core.fetch_queue(timeout=8)
+
+
+def _md_esc(v) -> str:
+    """Vendor-typed text used inside a Markdown context (expander titles, captions): escape every Markdown control char."""
+    out = []
+    for ch in str(v if v is not None else ""):
+        out.append("\\" + ch if ch in "\\`*_{}[]()#+-.!<>|~$:" else ch)
+    return "".join(out).replace("\n", " ")
 
 
 def filter_submissions(subs: list[dict], kinds: list[str] | None, statuses: list[str] | None) -> list[dict]:
@@ -35,14 +43,17 @@ def _render_submission(sub: dict, account: dict | None, labels: dict, actor: str
     for head, rows in d["sections"]:
         st.markdown(f"**{head}**")
         for lab, txt in rows:
-            st.write(f"{lab.rstrip('?')}: {txt}")
+            st.text(f"{lab.rstrip('?')}: {txt}")          # plain text: vendor-typed values are never rendered as Markdown
     if d["links"]:
         st.markdown("**Links for the reviewer**")
         for lab, url in d["links"]:
-            st.markdown(f"- [{lab}]({url})" if str(url).lower().startswith(("http://", "https://")) else f"- {lab}: {url}")
+            if str(url).lower().startswith(("http://", "https://")):
+                st.link_button(str(lab), str(url))
+            else:
+                st.text(f"{lab}: {url}")
     if sub.get("status") != "pending" and (sub.get("reviewed_by") or sub.get("review_note")):
-        st.caption(f"Decision: {STATUS_LABEL.get(sub.get('status'), sub.get('status'))} by {sub.get('reviewed_by') or '-'} "
-                   f"at {core.fmt_dt(sub.get('reviewed_at'))}" + (f". Note the vendor sees: {sub['review_note']}" if sub.get("review_note") else ""))
+        st.text(f"Decision: {STATUS_LABEL.get(sub.get('status'), sub.get('status'))} by {sub.get('reviewed_by') or '-'} "
+                f"at {core.fmt_dt(sub.get('reviewed_at'))}" + (f". Note the vendor sees: {sub['review_note']}" if sub.get("review_note") else ""))
 
 
 def _after(res: dict) -> None:
@@ -64,7 +75,7 @@ def _claim_picker(sub: dict) -> None:
     q = st.text_input("Search by name", value=(sub.get("payload") or {}).get("name") or "", key=f"vrev_q_{sub['id']}")
     hits = core.search_pages(q, sub.get("kind"))
     for h in hits:
-        st.write(f"{h['name']} - {h['vendor_id']} ({h['state']}, {h['category']})")
+        st.text(f"{h['name']} - {h['vendor_id']} ({h['state']}, {h['category']})")
     if not hits:
         st.caption("No match. A page can only be linked to one business account.")
 
@@ -77,8 +88,15 @@ def render_vendor_review_tab(user_email: str = "") -> None:
         st.warning("DRY RUN is on: Approve / Reject / Undo are logged but change nothing in Xano. "
                    "Set VENDOR_REVIEW_DRY_RUN=0 on this service to make decisions real.")
     st.caption("Approving records a decision and a note. It does not copy anything into live pricing; that stays a manual step.")
+    # Streamlit runs every tab's code on every page load. Nothing is fetched from Xano until someone asks for it here,
+    # so this tab can never slow down or break the other tabs.
+    if not st.session_state.get("vrev_open"):
+        if st.button("Load the review queue", key="vrev_load", type="primary"):
+            st.session_state["vrev_open"] = True
+        else:
+            return
     if st.button("Refresh", key="vrev_refresh"):
-        st.cache_data.clear()
+        _load.clear()
     q = _load()
     if q is None:
         st.error("Couldn't read the vendor review queue (Xano). Check ANALYTICS_EXPORT_SECRET and the Xano vendor group.")
@@ -96,8 +114,12 @@ def render_vendor_review_tab(user_email: str = "") -> None:
             st.info("Nothing waiting.")
         for s in todo:
             acct = accounts.get(s.get("vendor_account_id"))
-            d = core.describe(s, acct, labels)
-            with st.expander(f"#{s['id']} - {d['title']} - {core.fmt_dt(s.get('created_at'))}", expanded=False):
+            try:
+                d = core.describe(s, acct, labels)
+            except Exception as e:  # noqa: BLE001 - one malformed submission must not hide the rest
+                st.error(f"Submission #{s.get('id')} could not be shown ({type(e).__name__}). Open it in Xano.")
+                continue
+            with st.expander(f"#{s['id']} - {_md_esc(d['title'])} - {core.fmt_dt(s.get('created_at'))}", expanded=False):
                 _render_submission(s, acct, labels, actor)
                 _claim_picker(s)
                 note = st.text_area("Note (required to reject; the vendor sees it)", key=f"vrev_note_{s['id']}", max_chars=core.NOTE_MAX)
@@ -113,8 +135,12 @@ def render_vendor_review_tab(user_email: str = "") -> None:
         st.caption(f"{len(done)} shown")
         for s in done:
             acct = accounts.get(s.get("vendor_account_id"))
-            d = core.describe(s, acct, labels)
-            with st.expander(f"#{s['id']} - {d['title']} - {STATUS_LABEL.get(s.get('status'), s.get('status'))}", expanded=False):
+            try:
+                d = core.describe(s, acct, labels)
+            except Exception as e:  # noqa: BLE001
+                st.error(f"Submission #{s.get('id')} could not be shown ({type(e).__name__}). Open it in Xano.")
+                continue
+            with st.expander(f"#{s['id']} - {_md_esc(d['title'])} - {STATUS_LABEL.get(s.get('status'), s.get('status'))}", expanded=False):
                 _render_submission(s, acct, labels, actor)
                 if s.get("status") in core.UNDO_FROM and st.button("Undo (set back to pending)", key=f"vrev_undo_{s['id']}"):
                     _after(core.decide(s["id"], "undo", actor, "", source="dash"))

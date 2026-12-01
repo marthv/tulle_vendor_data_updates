@@ -191,7 +191,7 @@ def test_undo_returns_to_pending(monkeypatch):
     x = FakeXano(dict(BIZ, status="approved"))
     res = core.decide(55, "undo", "slack:Des", get=x.get, post=x.post)
     assert res["changed"] and x.rows[55]["status"] == "pending" and x.posts[0][1]["status"] == "pending"
-    assert "review_note" not in x.posts[0][1]
+    assert x.posts[0][1]["review_note"] == ""           # undo clears any old rejection reason explicitly
 
 
 def test_decide_when_queue_unreadable_writes_nothing(monkeypatch):
@@ -226,7 +226,7 @@ def test_describe_business_profile_shows_pricing_and_guide():
     flat = {(h, l): t for h, rows in d["sections"] for l, t in rows}
     assert flat[("Pricing", "Starting price")] == "$4,500" and flat[("Pricing", "Basis")] == "Minimum spend"
     assert flat[("Business", "Years in business")] == "2-5 years".replace("-", "–")
-    assert flat[("Tulle page", "Page linked by reviewer")] == "not linked yet"
+    assert flat[("Tulle page", "Tulle page the vendor picked at sign-up (id checked by Xano, ownership NOT verified)")] == "none"
     assert ("Pricing guide (link)", "https://tulletogether.app/qa-guide") in d["links"]
     assert any(l == "Pricing guide (file)" for l, _ in d["links"])
 
