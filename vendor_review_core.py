@@ -474,8 +474,12 @@ def describe(sub: dict, account: dict | None = None, labels: dict | None = None)
             if u:
                 links.append(("Pricing guide (file)", u))
         m = p.get("matched")
-        sections.append(("Tulle page", [("Matched by vendor", "no match recorded" if not m else json.dumps(m, ensure_ascii=False)),
-                                         ("Tulle page the vendor picked at sign-up (id checked by Xano, ownership NOT verified)", sub.get("vendor_id") or "none")]))
+        # The vendor_id column holds the reviewer's choice once a profile is approved (ep252 requires one); before that it
+        # can only be the vendor's own sign-up pick, copied forward. Label it for what it is in each state.
+        decided = sub.get("status") in ("approved", "applied")
+        page_label = "Linked Tulle page (chosen by a reviewer)" if decided else "Page on this submission before review (the vendor's own pick, not verified)"
+        sections.append(("Tulle page", [("Vendor's own pick at sign-up (not verified)", "none recorded" if not m else json.dumps(m, ensure_ascii=False)),
+                                         (page_label, sub.get("vendor_id") or "none")]))
     elif kind == "venue_intel":
         v = p.get("venue") if isinstance(p.get("venue"), dict) else {}
         title = f"{v.get('name') or sub.get('vendor_id') or 'Venue'} (venue intel)"

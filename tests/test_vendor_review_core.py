@@ -227,7 +227,7 @@ def test_describe_business_profile_shows_pricing_and_guide():
     flat = {(h, l): t for h, rows in d["sections"] for l, t in rows}
     assert flat[("Pricing", "Starting price")] == "$4,500" and flat[("Pricing", "Basis")] == "Minimum spend"
     assert flat[("Business", "Years in business")] == "2-5 years".replace("-", "–")
-    assert flat[("Tulle page", "Tulle page the vendor picked at sign-up (id checked by Xano, ownership NOT verified)")] == "none"
+    assert flat[("Tulle page", "Page on this submission before review (the vendor's own pick, not verified)")] == "none"
     assert ("Pricing guide (link)", "https://tulletogether.app/qa-guide") in d["links"]
     assert any(l == "Pricing guide (file)" for l, _ in d["links"])
 
