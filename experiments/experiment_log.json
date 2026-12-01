@@ -2470,7 +2470,7 @@
         },
         {
           "date": "2026-12-01",
-          "note": "Owner 2026-12-01: \"$89 test was negative, it didn't work for us.\" Texas-only Forever switched back to $135 at ~14:50 UTC (revert_geo_pricing.py --tx-off: table 17 row 16 Product_ID 13 -> 113; state report shows Texas-only $89 OFF, other arms unchanged). Rendered plans page for a Texas-only profile not checked."
+          "note": "Owner 2026-12-01: \"$89 test was negative, it didn't work for us.\" Texas-only Forever switched back to $135 at ~14:20 UTC (revert_geo_pricing.py --tx-off: table 17 row 16 Product_ID 13 -> 113; state report shows Texas-only $89 OFF, other arms unchanged). Rendered plans page for a Texas-only profile not checked."
         }
       ],
       "stat_sig": "not computed",
@@ -4960,7 +4960,7 @@
       "guardrail": "7-day return",
       "start_date": "2026-11-19",
       "end_date": null,
-      "review_date": "2026-12-03",
+      "review_date": "2026-12-15",
       "dates_note": "Editor switch var pdfLimitRedirect d304d5ca (default false); 6 limit triggers branch to /pricing?src=pdf_limit; record .claude/xano_backups/weweb_pdf_limit_redirect_build_2026-11-18.json. Source: memory project_payment_dip_2026-11-18. 2026-11-20 check: LIVE - production cacheVersion 1404 (asset Last-Modified 2026-11-19 05:04:29 UTC) has variable pdfLimitRedirect d304d5ca defaultValue true on both vendor pages (e49b4e74, d1d9bbf6) with the 'Redirect experiment on?' branches, and the plans-page bar a29f0974 / Keep browsing 33b41289; #deployment staging build 1404 (05:05 UTC) announced the bar. The owner's 'go' is not in memory.",
       "design": "pre/post",
       "results": [
@@ -4975,6 +4975,10 @@
         {
           "date": "2026-11-25",
           "note": "Owner 2026-11-25: bring the popup back for everyone, stabilise, maybe reintroduce the redirect later; keep every PDF-limit version on this one card (family_history). Independent read (payment log, first-ever limit hitters, internal and prior payers out, PDF leak excluded): paid in 24 h plain popup 2/60 = 3.3% [0.9, 11.4], venue popup 10/101 = 9.9% [5.5, 17.3], redirect 4/82 = 4.9% [1.9, 11.9]; venue minus redirect +5.0 pts [-3.3, +13.0], venue minus plain +6.6 [-2.6, +14.3]; 7-day gap vs plain +1.0 [-9.8, +10.3]. Verdict LEAD, not proven: non-hitters' 24 h pay rate also fell 1.1% -> 0.5%. Clean split test: ~359 per arm, ~7 weeks for 4.5% vs 9.9%. Status stays live until the publish that carries the switch is verified."
+        },
+        {
+          "date": "2026-12-01",
+          "note": "Owner 2026-12-01: keep the redirect and keep collecting data; the limit popup is NOT coming back (reverses the 11-25 note). Checked the same day: variable pdfLimitRedirect d304d5ca defaultValue true on the live site and on staging build 1411. From the EXP-2026-12-planner-members-only publish on, the two changes overlap for free couples."
         }
       ],
       "decision": "",
@@ -5073,7 +5077,7 @@
           "from": null,
           "to": null,
           "entry": "EXP-2026-11-pdf-limit-soft-redirect",
-          "outcome": "owner 2026-11-25; starts at the next publish (real time to be filled in)"
+          "outcome": "cancelled by the owner 2026-12-01: the redirect stays"
         },
         {
           "version": "Popup with plan cards and buy buttons",
@@ -5500,7 +5504,7 @@
       "id": "EXP-2026-11-planner-package-totals",
       "category": "Data & extraction",
       "name": "Planner all-in matches the venue card for the 25 package spaces",
-      "status": "live",
+      "status": "shipped",
       "framework_version": 2,
       "owner": "Vivek",
       "launched_by": null,
@@ -5562,15 +5566,21 @@
         {
           "date": "2026-11-22",
           "note": "Live 2026-11-22T21:25Z (flag read back true on /rec/status). Package: live test-token call says Celestine about $45,580 = card (was $64,130). QA 11-22: 5/5 package spaces match card; free filter tightened (no digits or number words in verdict sentences)."
+        },
+        {
+          "date": "2026-12-01",
+          "note": "Called shipped by the owner on 2026-12-01. Kept: an accuracy fix for package venues with no comparison arm (Planner totals match the venue card)."
         }
       ],
-      "decision": "",
+      "decision": "Owner call 2026-12-01: Kept: an accuracy fix for package venues with no comparison arm (Planner totals match the venue card). Learning: correctness fixes are logged as rollouts, not tests.",
       "spec_gaps": [],
       "links": [
         "tulle_vendor_data_updates branch planner-three-changes-1122",
         "cherry-picks 3142398 (never pushed)",
         "tulletogether .claude/inclusive_pkg_2026-11-20/fn56_v29_quickfixes.xs"
-      ]
+      ],
+      "outcome": "shipped",
+      "decided_on": "2026-12-01"
     },
     {
       "id": "EXP-2026-11-planner-compare",
@@ -5800,7 +5810,7 @@
     {
       "id": "EXP-2026-11-search-box-fit",
       "category": "Search & Discovery",
-      "status": "live",
+      "status": "shipped",
       "framework_version": 2,
       "owner": "Vivek",
       "launched_by": null,
@@ -5823,11 +5833,15 @@
         {
           "date": "2026-11-29",
           "note": "Marked live. Verified live 2026-11-29 15:48 UTC from tulletogether.app: main-B-ms2tJR.js and the page HTML Last-Modified Sat 2026-11-28 22:24:46 UTC (that is the publish time used here), page data cacheVersion 1408. Evidence: Discovery page data (0d69d71b): the three search inputs (d00e176b, bebbdc79, 40eab76a) now have autocomplete false (were true in the 2026-11-22 backup), desktop input flex '1 1 0' (was '1 1 auto'), search container no longer sets flexWrap. UNVERIFIED: no wrapping and no browser suggestions in a real browser."
+        },
+        {
+          "date": "2026-12-01",
+          "note": "Called shipped by the owner on 2026-12-01. Kept: a layout cleanup on the Discovery search box; not worth a separate read."
         }
       ],
-      "decision": "",
-      "decided_on": null,
-      "outcome": null,
+      "decision": "Owner call 2026-12-01: Kept: a layout cleanup on the Discovery search box; not worth a separate read. Learning: small layout fixes ship as logged changes.",
+      "decided_on": "2026-12-01",
+      "outcome": "shipped",
       "spec_gaps": [],
       "links": [
         "tulletogether .claude/onboarding_2026-11-22/LAUNCH.md"
@@ -5886,7 +5900,7 @@
     {
       "id": "EXP-2026-11-signup-ad-attribution",
       "category": "Growth & ads",
-      "status": "planned",
+      "status": "live",
       "framework_version": 2,
       "owner": "Vivek",
       "launched_by": null,
@@ -5903,9 +5917,14 @@
         "ship_p": 0.9,
         "stop_p": 0.1
       },
-      "start_date": null,
+      "start_date": "2026-11-28",
       "reporting": "manual",
-      "results": [],
+      "results": [
+        {
+          "date": "2026-12-01",
+          "note": "Marked live. Live Sign Up page data has tt_attr_first. Xano table 1, newest 250 accounts (created 11-29 16:50 .. 12-01 14:51 UTC): 238 have a stored utm, fbclid or landing page (was 1 of 263 before). Internal accounts not excluded in this count. Meta ads started 2026-12-01."
+        }
+      ],
       "decision": "",
       "decided_on": null,
       "outcome": null,
@@ -5949,14 +5968,22 @@
           "2026-11-09",
           "2026-11-22"
         ],
-        "post_start": "2026-11-25T15:00Z",
-        "note": "PROVISIONAL post_start = the real publish time, reset at launch."
+        "post_start": "2026-11-28T22:24Z",
+        "note": "post_start = the 2026-11-28 22:24 UTC production publish (the first publish after the editor change); inferred from the publish history, the live Sign Up page carries tt_attr_first (read 2026-12-01)."
       },
       "planned_days": 7,
       "max_days": 14,
       "review_date": "2026-12-02",
       "rollback": "Remove the attribution field from Sign Up v2 signUp and the attribution lines in the Google return action, publish.",
-      "dates_note": "Known limit: since 11-17 tulletogether.com tags its own links utm_source=tulletogether.com, which can replace the couple's real first source. Fix or exclude that before reading ad results."
+      "dates_note": "Known limit: since 11-17 tulletogether.com tags its own links utm_source=tulletogether.com, which can replace the couple's real first source. Fix or exclude that before reading ad results.",
+      "exposure": {
+        "source": "xano:table1",
+        "surfaces": [
+          "weweb:sign-up",
+          "weweb:google-return",
+          "xano:table1"
+        ]
+      }
     },
     {
       "id": "EXP-2026-11-bubble-context-first",
@@ -6034,7 +6061,7 @@
     {
       "id": "EXP-2026-11-planner-links-q",
       "category": "Assistant",
-      "status": "planned",
+      "status": "shipped",
       "framework_version": 2,
       "owner": "Vivek",
       "launched_by": null,
@@ -6051,12 +6078,17 @@
         "ship_p": 0.9,
         "stop_p": 0.1
       },
-      "start_date": null,
+      "start_date": "2026-11-28",
       "reporting": "manual",
-      "results": [],
-      "decision": "",
-      "decided_on": null,
-      "outcome": null,
+      "results": [
+        {
+          "date": "2026-12-01",
+          "note": "Called shipped by the owner on 2026-12-01. Kept: the live Planner page (read 2026-12-01) has startMessage = query 'ask' or 'q'. The table 79 opening-row count was not re-read."
+        }
+      ],
+      "decision": "Owner call 2026-12-01: Kept: the live Planner page (read 2026-12-01) has startMessage = query 'ask' or 'q'. The table 79 opening-row count was not re-read. Learning: infra change confirmed from the live page data.",
+      "decided_on": "2026-12-01",
+      "outcome": "shipped",
       "spec_gaps": [],
       "links": [
         "tulletogether .claude/onboarding_2026-11-22/LAUNCH.md"
@@ -6183,7 +6215,7 @@
     {
       "id": "EXP-2026-11-signup-source-profile",
       "category": "Growth & ads",
-      "status": "live",
+      "status": "shipped",
       "framework_version": 2,
       "owner": "Vivek",
       "launched_by": null,
@@ -6202,10 +6234,15 @@
       },
       "start_date": "2026-11-23",
       "reporting": "manual",
-      "results": [],
-      "decision": "",
-      "decided_on": null,
-      "outcome": null,
+      "results": [
+        {
+          "date": "2026-12-01",
+          "note": "Called shipped by the owner on 2026-12-01. Kept: sign-up answers go to the Mixpanel profile. The blank-source share was NOT re-read before this call."
+        }
+      ],
+      "decision": "Owner call 2026-12-01: Kept: sign-up answers go to the Mixpanel profile. The blank-source share was NOT re-read before this call. Learning: infra changes are called on a read-back of the data, which is still owed here.",
+      "decided_on": "2026-12-01",
+      "outcome": "shipped",
       "spec_gaps": [],
       "links": [
         "tulletogether .claude/onboarding_2026-11-22/LAUNCH.md"
@@ -6717,7 +6754,7 @@
       "start_date": null,
       "end_date": null,
       "review_date": "2026-12-08",
-      "dates_note": "Built in the WeWeb editor 2026-12-01, owner previewed gated and unlocked views and the purchase-complete page; goes live at the owner's publish (start_date and assignment.post_start to be filled with the real time). Server gate (rec-engine REC_FOREVER_ONLY=1 + REC_BETA_AUDIENCE=paid) is switched on right after the publish. Day-7 read is directional; the call is at 28 days.",
+      "dates_note": "Built in the WeWeb editor 2026-12-01; owner previewed gated and unlocked views and the purchase-complete page; published to STAGING 2026-12-01 (build 1411, verified from staging page data) for Kate and Des to QA. Goes live at the owner's production publish (start_date and assignment.post_start to be filled with the real time). Owner 2026-12-01: NO server gate - the rec-engine keeps the free allowance (3 questions, then 1 a day) for anyone who still reaches it; count those at the day-7 read. Day-7 read is directional; the call is at 28 days.",
       "design": "pre/post (no holdout): every couple without paid access gets the change.",
       "results": [],
       "decision": "",
@@ -6738,8 +6775,7 @@
         "weweb:vendor-page",
         "weweb:other-vendors-page",
         "weweb:planner",
-        "weweb:purchase-complete",
-        "rec-engine"
+        "weweb:purchase-complete"
       ],
       "audience": {
         "segment": "signed-in couples without paid access (and signed-out visitors for the Compare pill and Cost Research row)",
@@ -6784,13 +6820,14 @@
       "planned_days": 28,
       "max_days": 35,
       "reporting": "auto",
-      "rollback": "Restore the WeWeb elements from .claude/xano_backups/weweb_planner_entry_points_pre_hide_for_free_2026-12-01.json, weweb_planner_page_pre_member_card_2026-12-01.json and weweb_tour_picker_cards_pre_hide_for_free_2026-12-01.json, publish, and set REC_FOREVER_ONLY / REC_BETA_AUDIENCE back.",
+      "rollback": "Restore the WeWeb elements from .claude/xano_backups/weweb_planner_entry_points_pre_hide_for_free_2026-12-01.json, weweb_planner_page_pre_member_card_2026-12-01.json and weweb_tour_picker_cards_pre_hide_for_free_2026-12-01.json (tulletogether repo), then publish.",
       "how_we_call_note": "Owner bar 2026-12-01: 4.5 real payments a day over the first 28 days = worked. Share of sign-ups paying within 7 days is read alongside (baseline 2.3%): below 1.3% over 4 weeks = revert. If payments reach 4.5 a day but that share has not moved, sign-up volume (Meta ads from 12-01) did it, not this change. Owner wants strong suspicions within a week: day-7 look at View Plans clicks on the /planner card (Mixpanel planner_member_card_view_plans_clicked), pricing-page views and checkout opens per 100 sign-ups.",
       "confounds_noted": [
         "Meta ads start 2026-12-01 ($100 a day for 2 weeks): more sign-ups raise payments per day regardless",
         "Texas-only Forever back to $135 the same day (about 1 in 10 sign-ups): report with and without Texas-only",
         "December seasonality: Nov 2025 ran about 22% below Sep-Oct; the weeks of 12-22 and 12-29 had 22 and 25 payments",
-        "EXP-2026-11-planner-context-first, EXP-2026-11-free-budget-fit and the planned bubble test lose their free traffic at this publish"
+        "EXP-2026-11-planner-context-first, EXP-2026-11-free-budget-fit and the planned bubble test lose their free traffic at this publish",
+        "EXP-2026-11-pdf-limit-soft-redirect stays on (owner 2026-12-01): same free couples, same payment funnel"
       ],
       "framework_version": 2
     }
@@ -7484,7 +7521,7 @@
     },
     {
       "date": "2026-12-01",
-      "what": "Texas-only Forever price back to $135 from $89 (~14:50 UTC; table 17 row 16 parked). Owner: the $89 test was negative.",
+      "what": "Texas-only Forever price back to $135 from $89 (~14:20 UTC; table 17 row 16 parked). Owner: the $89 test was negative.",
       "affects": [
         "EXP-2026-11-texas-only-forever-89",
         "EXP-2026-12-planner-members-only"
