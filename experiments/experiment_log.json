@@ -2409,7 +2409,7 @@
       "id": "EXP-2026-11-texas-only-forever-89",
       "category": "Pricing & payments",
       "name": "Texas-only Forever $89",
-      "status": "shipped",
+      "status": "reverted",
       "themes": [
         "pricing"
       ],
@@ -2417,7 +2417,7 @@
       "primary_metric": "Texas-only Forever buys/day and $/sign-up (table 16 x table 1; cohort = normalised Wedding_Location_Updated == {Texas} after splitting comma-packed entries, trimming, lower-casing, dropping empties)",
       "guardrail": "Texas+other (NY/CA/Intl or any other state), Rest, NY, CA/Intl prices unchanged; page price must equal charged price (WeWeb bindings + fn63 all gated on table 17 Product_ID 13)",
       "start_date": "2026-11-03",
-      "end_date": "2026-11-21",
+      "end_date": "2026-12-01",
       "review_date": "2026-11-24",
       "dates_note": "Built 2026-10-31 with the switch OFF (table 17 row 16 parked as Product_ID 113; fn63 Texas block live but inert). Starts when the owner (1) creates the $89 Stripe price + payment link under prod_Ri5UAnkrymjxZ9 and puts it in row 16, (2) publishes the two Membership-page bindings, (3) sets row 16 Product_ID 113 -> 13. Read 2-3 weeks after that date.",
       "design": "pre/post (no holdout). Treatment = Texas-only cohort; untreated comparison arms = Texas+other and Rest.",
@@ -2467,10 +2467,14 @@
         {
           "date": "2026-11-19",
           "note": "Engine now filters payments by wedding location (same rule as the app's price buttons): reporting switched to auto so the before/after (Texas-only Forever buys/day, 14 days before 11-03 vs since) is computed every 6 h."
+        },
+        {
+          "date": "2026-12-01",
+          "note": "Owner 2026-12-01: \"$89 test was negative, it didn't work for us.\" Texas-only Forever switched back to $135 at ~14:50 UTC (revert_geo_pricing.py --tx-off: table 17 row 16 Product_ID 13 -> 113; state report shows Texas-only $89 OFF, other arms unchanged). Rendered plans page for a Texas-only profile not checked."
         }
       ],
       "stat_sig": "not computed",
-      "decision": "Owner price decision 2026-11-21: keep Texas-only Forever at $89. Not a statistical verdict - at ~0.06 Texas-only Forever buys/day before (1 in 17 days at $135) a doubling could not be detected before the 12-15 hard stop. Learning: geo price tests at this traffic are price decisions, not experiments.",
+      "decision": "Owner price decision 2026-11-21: keep Texas-only Forever at $89. Not a statistical verdict - at ~0.06 Texas-only Forever buys/day before (1 in 17 days at $135) a doubling could not be detected before the 12-15 hard stop. Learning: geo price tests at this traffic are price decisions, not experiments. | 2026-12-01 owner call: negative, reverted to $135 after 28 days at $89. Learning: a lower Forever price did not pay for itself in Texas; price moves at this traffic stay owner decisions, not statistical verdicts.",
       "confounds_noted": [
         "Nov-4 re-read of the Oct-14 Rest+TX $35/$60/$135 move: once switched on, Texas-only leaves the Rest+TX arm - compute Rest+TX excluding Texas-only for that readout (Texas-only was 1 of 11 Rest+TX Forever buys 10-14..10-30).",
         "Only the Forever card changes; 1-week/4-week stay $35/$60, so plan mix shifts are expected, not noise.",
@@ -2549,8 +2553,8 @@
         "evidence": "LIVE since 2026-11-03 ~06:00 UTC but registry still 'planned' with no start_date: memory index_overflow '11-03 TEXAS-ONLY FOREVER $89 LIVE (~06:00 UTC, row 16 PID 13; rollback --tx-off)' and project_texas_only_forever_89_2026-10-31 (owner published Membership bindings, Stripe $89 price created); Xano table 17 row 16 has Product_ID 13 (read-only check 2026-11-19). Recommend: set start_date 2026-11-03, review ~2026-11-24; read was due '2-3 weeks after'."
       },
       "review_note": "2026-11-20: review = start 11-03 + planned 21 days (the '2-3 weeks after' read in dates_note). Call rule: money tier (95%); hard stop 12-15. At this base rate (spec_gaps) expect no verdict - the likely call at max_days is inconclusive or an owner price decision.",
-      "outcome": "shipped",
-      "decided_on": "2026-11-21",
+      "outcome": "reverted",
+      "decided_on": "2026-12-01",
       "in_rotation": false
     },
     {
@@ -6697,6 +6701,98 @@
       "links": [
         "tulletogether mobile Discovery filter chips (WeWeb, 2026-11-28 publish)"
       ]
+    },
+    {
+      "id": "EXP-2026-12-planner-members-only",
+      "category": "Pricing & payments",
+      "name": "Planner for members only: banner, prompts and nav tabs hidden from free couples",
+      "status": "planned",
+      "themes": [
+        "planner",
+        "paywall"
+      ],
+      "goal": "Owner 2026-12-01: payment rate test. Hide the Planner entirely from couples without paid access and show it again as soon as they pay. We are testing the visibility of the Planner banner and the additional nav tabs.",
+      "primary_metric": "Real payments per day (owner bar 4.5 a day)",
+      "guardrail": "Share of new sign-ups paying within 7 days; pricing PDF opened within 1 day of sign-up",
+      "start_date": null,
+      "end_date": null,
+      "review_date": "2026-12-08",
+      "dates_note": "Built in the WeWeb editor 2026-12-01, owner previewed gated and unlocked views and the purchase-complete page; goes live at the owner's publish (start_date and assignment.post_start to be filled with the real time). Server gate (rec-engine REC_FOREVER_ONLY=1 + REC_BETA_AUDIENCE=paid) is switched on right after the publish. Day-7 read is directional; the call is at 28 days.",
+      "design": "pre/post (no holdout): every couple without paid access gets the change.",
+      "results": [],
+      "decision": "",
+      "owner": "Vivek",
+      "launched_by": "Claude Code",
+      "tier": "money",
+      "bucket": "payment_funnel",
+      "in_rotation": false,
+      "what_changed": "For couples without paid access: the Planner banner and prompts (floating chat, Discovery ask bar, phone top-bar link, zero-results question box, venue and vendor 'ask' buttons, Compare pill, Cost Research row), the Planner nav tabs (desktop and phone menu) and the two Assistant cards in 'Take a Tulle Tour' are hidden; /planner shows a card 'The Planner is part of membership' with View Plans. My wedding stays open to them. Paying couples see everything as before. Same publish: purchase-complete page gives every visitor a clear message and a useful button, and opens the Planner with a full page load after a confirmed payment.",
+      "links": [
+        ".claude/ops_2026-12-01/status_T2.md (tulletogether)",
+        ".claude/decisions_2026-11-30/hide_planner_for_free_qa.md",
+        ".claude/decisions_2026-11-30/purchase_complete_edits_qa.md"
+      ],
+      "surfaces": [
+        "weweb:nav",
+        "weweb:discovery",
+        "weweb:vendor-page",
+        "weweb:other-vendors-page",
+        "weweb:planner",
+        "weweb:purchase-complete",
+        "rec-engine"
+      ],
+      "audience": {
+        "segment": "signed-in couples without paid access (and signed-out visitors for the Compare pill and Cost Research row)",
+        "est_daily_exposed": 100,
+        "est_note": "about 102 new sign-ups a day, nearly all free at sign-up; about 20% of new couples used the Planner in week 1 (555 of 2,717)"
+      },
+      "hypothesis": "If free couples no longer see the Planner banner, prompts and nav tabs, then payments move from 3.75 a day to 4.5 or more, because the Planner becomes a reason to become a member instead of a free substitute for the pricing PDFs.",
+      "tests": "Does hiding the Planner banner and nav tabs from free couples raise payments?",
+      "metric": {
+        "key": "purchases_per_day",
+        "params": {},
+        "direction": "increase",
+        "baseline": 3.75,
+        "baseline_note": "105 real payments in the 4 weeks 11-02..11-29 (weekly 20, 41, 26, 18; Stripe and the payment log agree; internal excluded) = 3.75 a day. Owner bar: 4.5 a day = 126 or more in the first 28 days.",
+        "mde_rel": 0.2,
+        "label": "Real payments per day"
+      },
+      "guardrails": [
+        {
+          "key": "new_paid_within_days",
+          "label": "New sign-ups paying within 7 days",
+          "params": {
+            "days": 7
+          },
+          "max_drop_rel": 0.43
+        },
+        {
+          "key": "pdf_open_within_1d",
+          "label": "Pricing PDF opened within 1 day of sign-up",
+          "params": {},
+          "max_drop_rel": 0.25
+        }
+      ],
+      "assignment": {
+        "type": "pre_post",
+        "pre": [
+          "2026-11-02",
+          "2026-11-29"
+        ],
+        "post_start": null
+      },
+      "planned_days": 28,
+      "max_days": 35,
+      "reporting": "auto",
+      "rollback": "Restore the WeWeb elements from .claude/xano_backups/weweb_planner_entry_points_pre_hide_for_free_2026-12-01.json, weweb_planner_page_pre_member_card_2026-12-01.json and weweb_tour_picker_cards_pre_hide_for_free_2026-12-01.json, publish, and set REC_FOREVER_ONLY / REC_BETA_AUDIENCE back.",
+      "how_we_call_note": "Owner bar 2026-12-01: 4.5 real payments a day over the first 28 days = worked. Share of sign-ups paying within 7 days is read alongside (baseline 2.3%): below 1.3% over 4 weeks = revert. If payments reach 4.5 a day but that share has not moved, sign-up volume (Meta ads from 12-01) did it, not this change. Owner wants strong suspicions within a week: day-7 look at View Plans clicks on the /planner card (Mixpanel planner_member_card_view_plans_clicked), pricing-page views and checkout opens per 100 sign-ups.",
+      "confounds_noted": [
+        "Meta ads start 2026-12-01 ($100 a day for 2 weeks): more sign-ups raise payments per day regardless",
+        "Texas-only Forever back to $135 the same day (about 1 in 10 sign-ups): report with and without Texas-only",
+        "December seasonality: Nov 2025 ran about 22% below Sep-Oct; the weeks of 12-22 and 12-29 had 22 and 25 payments",
+        "EXP-2026-11-planner-context-first, EXP-2026-11-free-budget-fit and the planned bubble test lose their free traffic at this publish"
+      ],
+      "framework_version": 2
     }
   ],
   "changes": [
@@ -7385,6 +7481,16 @@
       ],
       "source": "Railway extraction services env + tulle_vendor_data_updates main",
       "ref": "merge of reader-r3-1129 (f04f6a3); .claude/reader_golive_2026-11-29/golive.md"
+    },
+    {
+      "date": "2026-12-01",
+      "what": "Texas-only Forever price back to $135 from $89 (~14:50 UTC; table 17 row 16 parked). Owner: the $89 test was negative.",
+      "affects": [
+        "EXP-2026-11-texas-only-forever-89",
+        "EXP-2026-12-planner-members-only"
+      ],
+      "source": "xano",
+      "ref": "revert_geo_pricing.py --tx-off"
     }
   ]
 }
