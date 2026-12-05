@@ -34,7 +34,8 @@ HELP = ("I'm Tulle Bot (automated, read-only). I answer questions about recent c
         "*Pricing PDFs*: `@Tulle Bot PDFs for V1234` or `@Tulle Bot give me all the pdfs for Gramercy Mansion`\n"
         "*Duplicates* (I post a merge card; nothing moves until an approver presses Approve): "
         "`@Tulle Bot merge Rose Hall and Rose Hall Barn` · `@Tulle Bot merge V13433 into V105` (keeps the second) · "
-        "`@Tulle Bot find duplicates of Gramercy Mansion` · `@Tulle Bot scan duplicates 20`\n"
+        "`@Tulle Bot find duplicates of Gramercy Mansion` · `@Tulle Bot scan duplicates 20` · or post a screenshot of "
+        "the two cards with `@Tulle Bot these two look the same`\n"
         "*Customer lookup* (team only; read-only): `@Tulle Bot look up user 34819` or "
         "`@Tulle Bot what does user 34819 see?`")
 IGNORED_SUBTYPES_OK = {None, "thread_broadcast", "file_share"}
@@ -443,6 +444,12 @@ class Bot:
         import pdf_list as pl
         from interactions import post_proposal
         req = mr.parse(question)
+        # owner 2026-12-05: "these two look the same" + a screenshot. Only when the words alone name no listing.
+        if req is None or (req["kind"] == "merge_incomplete" and not mr.looks_like_name(req.get("target") or "")
+                           and not pl.is_id(req.get("target") or "")):
+            out = self.merge_from_image(question, ev)
+            if out is not None:
+                return out
         if req is None:
             return None
         channel = ev["channel"]
@@ -498,6 +505,82 @@ class Bot:
                                        survivor_vid=str(vendors[-1].get("Vendor_ID")) if req["into"] else "")
         except Exception:  # noqa: BLE001
             log.exception("merge request failed")
+            say("I couldn't read the listings just now. Try again in a few minutes.")
+            return "merge:error"
+        finally:
+            timer.cancel()
+
+    def merge_from_image(self, question: str, ev: dict) -> str | None:
+        """'these two look the same' + a screenshot -> read the names off the picture, then the normal merge card.
+        None = no picture, or the words aren't about duplicates (the caller carries on as before)."""
+        import merge_image as mi
+        import pdf_list as pl
+        if not mi.wants_merge(question):
+            return None
+        channel = ev["channel"]
+        reply_ts = ev.get("thread_ts") or ev.get("ts")
+        files = mi.image_files(ev)
+        if not files:                       # app_mention events usually arrive without the files: read the message
+            for m in self.slack.replies(channel, reply_ts, limit=100):
+                if m.get("ts") == ev.get("ts"):
+                    files = mi.image_files(m)
+                    break
+        if not files:
+            return None
+
+        def say(text):
+            self.post(channel, text, reply_ts, footer=False)
+        if ev.get("user") not in config.approvers() and not self.limiter.allow(channel):
+            say("Too many requests in this channel just now. Try again in a minute.")
+            return "merge:rate-limited"
+        if not getattr(self.xano, "enabled", False):
+            say("I can't read the vendor list from here right now.")
+            return "merge:no-xano"
+        if self.state.over_budget():
+            say("I've hit today's spending cap, so I can't read the picture until tomorrow (UTC). Tell me the two names "
+                "or V-numbers and I'll make the merge card: `@Tulle Bot merge Rose Hall and Rose Hall Barn`.")
+            return "merge:image-over-budget"
+        images = []
+        for f in files:
+            data, kind = self.slack.download(f.get("url_private_download") or f.get("url_private"), mi.MAX_BYTES)
+            if data is None:
+                if kind == "no_scope":
+                    say("I can't open pictures yet: the Tulle Bot Slack app needs the `files:read` scope (Vivek can add "
+                        "it). For now tell me the two names or V-numbers: `@Tulle Bot merge Rose Hall and Rose Hall Barn`.")
+                    return "merge:image-no-scope"
+                continue
+            images.append((kind if kind in mi.IMAGE_TYPES else str(f.get("mimetype")).lower(), data))
+        if not images:
+            say("I couldn't open that picture. Tell me the two names or V-numbers: "
+                "`@Tulle Bot merge Rose Hall and Rose Hall Barn`.")
+            return "merge:image-unreadable"
+        try:
+            names, usd = mi.read_names(self.claude, images)
+        except Exception:  # noqa: BLE001
+            log.exception("reading names from a picture failed")
+            say("I couldn't read that picture just now. Tell me the two names or V-numbers: "
+                "`@Tulle Bot merge Rose Hall and Rose Hall Barn`.")
+            return "merge:image-error"
+        self.state.add_spend(usd)
+        directory = self.feedback.directory
+        note = self._wait_note()
+        timer = threading.Timer(self.working_after, lambda: say(note))
+        timer.daemon = True
+        timer.start()
+        try:
+            rows = directory.rows()
+            vendors, err = mi.resolve_names(
+                names, lambda t: pl.resolve_vendor(directory, t),
+                lambda t: [r for r in rows if pl._exact(r.get("Name")) == pl._exact(t)
+                           and not str(r.get("merged_into") or "").strip()])
+            if err:
+                say(err)
+                return "merge:image-unresolved"
+            read = " and ".join(f"{esc_text(v.get('Name'))} ({v.get('Vendor_ID')})" for v in vendors)
+            say(f"From the picture I read {read}. Here is the merge card:")
+            return self._propose_merge(vendors, ev, channel, reply_ts, say)
+        except Exception:  # noqa: BLE001
+            log.exception("merge from picture failed")
             say("I couldn't read the listings just now. Try again in a few minutes.")
             return "merge:error"
         finally:

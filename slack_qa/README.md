@@ -158,6 +158,18 @@ Slack app changes (owner, by hand):
 2. `/invite @Tulle Bot` in **#feedback** (the incoming webhook posts there without making the bot a member).
 3. **App Home** -> Messages Tab ON (so the roll-up draft can land in the owner's DM with the bot).
 
+## Merge from a screenshot (2026-12-05)
+
+`@Tulle Bot these two look the same` with a picture of the two cards (also "merge these", "are these duplicates?").
+The bot reads the vendor names off the picture (one Sonnet vision call, counted in `QA_DAILY_USD`), resolves them like
+a typed request and posts the normal merge card; nothing moves until an approver presses Approve. Anything unclear
+(a name that isn't a listing, more than 4 names, several matches) gets a plain reply asking for names or V-numbers,
+never a guess. Typed names or V-numbers still take the old path with no model call. Code: `merge_image.py`,
+`Bot.merge_from_image`, `Slack.download`.
+
+**Slack app change (owner, by hand):** OAuth & Permissions -> Bot Token Scopes -> add `files:read`, then Reinstall to
+Workspace. Until then the bot answers "I can't open pictures yet ... needs the files:read scope".
+
 ## Tests
 
 ```

@@ -185,6 +185,25 @@ class Slack:
                 break
         return sorted(out, key=lambda m: float(m.get("ts") or 0))
 
+    def download(self, url: str, max_bytes: int = 5 * 1024 * 1024) -> tuple[bytes | None, str]:
+        """A file's bytes from its url_private (needs the files:read scope). (None, why) when it can't be read:
+        'no_scope' = Slack sent its sign-in page instead of the file, 'too_big', 'failed'."""
+        if not self.token or not str(url).startswith("https://files.slack.com/"):
+            return None, "failed"
+        try:
+            r = self.http.get(url, headers={"Authorization": f"Bearer {self.token}"}, timeout=15)
+        except requests.RequestException as e:
+            log.warning("slack file download failed: %s", type(e).__name__)
+            return None, "failed"
+        ctype = str(r.headers.get("Content-Type") or "").lower()
+        if r.status_code in (401, 403) or ctype.startswith("text/html"):
+            return None, "no_scope"
+        if r.status_code != 200:
+            return None, "failed"
+        if len(r.content) > max_bytes:
+            return None, "too_big"
+        return r.content, ctype.split(";")[0].strip()
+
     def replies(self, channel: str, thread_ts: str, limit: int = 50) -> list[dict]:
         data = self._call("conversations.replies", channel=channel, ts=thread_ts, limit=limit)
         return data.get("messages", []) if data.get("ok") else []
