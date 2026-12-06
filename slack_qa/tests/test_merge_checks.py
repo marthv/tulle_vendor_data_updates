@@ -246,3 +246,13 @@ def test_preview_refusals_are_shown(monkeypatch):
     got = REAL_PRICE(FakeXano({}), {"survivor": "V1", "losers": ["V2"]})
     assert "Xano would refuse" in str(got["extra_blocks"]) and "Florists with" in str(got["extra_blocks"])
     assert "gold chip" not in str(got["extra_blocks"])          # answered by its own button on the card
+
+
+def test_two_duplicates_give_two_different_swap_buttons():
+    """Slack refuses a card (invalid_blocks) when two buttons in one row share an action_id (Ritz card, 2026-12-06)."""
+    dup = [{"type": "actions", "elements": [
+        {"type": "button", "action_id": cards.ACTION_SWAP, "value": "1|1", "text": {"type": "plain_text", "text": "a"}},
+        {"type": "button", "action_id": cards.ACTION_SWAP, "value": "1|2", "text": {"type": "plain_text", "text": "b"}}]}]
+    assert any("used twice" in e for e in cards.validate(dup))
+    dup[0]["elements"][1]["action_id"] = cards.ACTION_SWAP + ":2"
+    assert cards.validate(dup) == []

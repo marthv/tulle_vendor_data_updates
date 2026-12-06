@@ -213,7 +213,7 @@ def render(p: dict, extra_blocks: list[dict] | None = None, confirm_text: str | 
                    _btn(ACTION_REJECT, p["id"], "Reject", "danger")][1 if waiting else 0:]
         losers = list(payload.get("losers") or [])
         if kind == "merge" and payload.get("snapshots") and not waiting:
-            buttons += [_btn(ACTION_SWAP, f"{p['id']}|{n}", "Keep the duplicate instead" if len(losers) == 1 else
+            buttons += [_btn(ACTION_SWAP if n == 1 else f"{ACTION_SWAP}:{n}", f"{p['id']}|{n}", "Keep the duplicate instead" if len(losers) == 1 else
                              f"Keep duplicate {n} instead") for n in range(1, min(len(losers), 3) + 1)]
     else:
         blocks.append(_context(outcome_line(p)))
@@ -370,6 +370,9 @@ def validate(blocks: list[dict]) -> list[str]:
         if t == "actions":
             if not 1 <= len(b["elements"]) <= 25:
                 errs.append(f"block {i}: actions elements")
+            ids = [e.get("action_id") for e in b["elements"]]
+            for d in sorted({x for x in ids if x and ids.count(x) > 1}):
+                errs.append(f"block {i}: action_id {d} used twice (Slack answers invalid_blocks)")
             for e in b["elements"]:
                 if len(e["text"]["text"]) > MAX_BUTTON:
                     errs.append(f"block {i}: button text > {MAX_BUTTON}")

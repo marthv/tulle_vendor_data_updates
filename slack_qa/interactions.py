@@ -148,6 +148,8 @@ class Interactions:
             return "ignored:no-action"
         act = acts[0]
         aid, pid = act.get("action_id"), act.get("value") or ""
+        if aid and aid.startswith(cards.ACTION_SWAP + ":"):   # "tb_swap:2": one id per button, same action
+            aid = cards.ACTION_SWAP
         pid, _, flag_n = pid.partition("|")             # "<id>|<n>" only on the duplicate-PDF buttons
         if aid not in ACTIONS:
             return f"ignored:action:{aid}"
