@@ -6830,6 +6830,37 @@
         "EXP-2026-11-pdf-limit-soft-redirect stays on (owner 2026-12-01): same free couples, same payment funnel"
       ],
       "framework_version": 2
+    },
+    {
+      "id": "EXP-2026-12-ny-ads-light-landing-page",
+      "category": "Growth & ads",
+      "name": "NY Meta ads: light standalone landing page (go.tulletogether.app) instead of the page inside the app",
+      "status": "running",
+      "themes": [
+        "ads",
+        "landing-page"
+      ],
+      "goal": "More of the people who tap a NY ad actually see the page. Bar: landing page views at least 65% of link clicks (65% is an estimate of what a fast page should reach, not measured) AND cost per registration no worse than $10.00.",
+      "primary_metric": "Meta landing page views / link clicks, new '(go LP)' ads",
+      "guardrail": "Meta cost per registration (baseline $10.00); registrations per day",
+      "start_date": "2026-12-06",
+      "end_date": null,
+      "review_date": "2026-12-13",
+      "dates_note": "New '(go LP)' ads created 2026-12-06 13:35 UTC by Des in ad set 'NYC metro 30mi | Broad A+ | Upgrade Intent' (campaign 'NY | Upgrade Intent | Venue Price Reels | Dec 2026'); the 8 old '(app LP)' ads are paused. Read from Meta 2026-12-06 ~18:40 UTC: 8 new ads ACTIVE, all link to https://go.tulletogether.app/lp/new-york/ with the same utm tags. Review date assumes Meta approves the ads the same day; move it if approval is late. Learning restarts on new ads, so the first days may read worse.",
+      "design": "pre/post (no holdout): old ads paused, new ads replace them. Same videos, texts and audience; only the landing page changes.",
+      "results": [
+        {
+          "date": "2026-12-06",
+          "note": "Baseline, old ads, 7 days to 2026-12-05 (Meta): $409.98 spent, 778 link clicks, 332 landing page views (43%), 41 registrations ($10.00 each). Lab timing on a simulated slow phone connection: Meta PageView fires at about 7.1 s on the old page and 2.9-3.0 s on the new page (after the 2026-12-06 pixel fix, tulle-landing 9b6c5a2)."
+        }
+      ],
+      "decision": "",
+      "owner": "Des",
+      "launched_by": "Des (ads); Claude Code (page)",
+      "tier": "infra",
+      "bucket": "data",
+      "in_rotation": false,
+      "what_changed": "Ad destination moved from www.tulletogether.app/lp/new-york/ (a page inside the WeWeb app) to go.tulletogether.app/lp/new-york/ (static page, same content, same sign-up links, Meta pixel + Mixpanel lp_viewed / lp_cta_clicked with variant 'standalone')."
     }
   ],
   "changes": [
