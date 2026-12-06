@@ -572,7 +572,8 @@ class Bot:
             vendors, err = mi.resolve_names(
                 names, lambda t: pl.resolve_vendor(directory, t),
                 lambda t: [r for r in rows if pl._exact(r.get("Name")) == pl._exact(t)
-                           and not str(r.get("merged_into") or "").strip()])
+                           and not str(r.get("merged_into") or "").strip()],
+                lambda t: mi.starts_with(rows, t))
             if err:
                 say(err)
                 return "merge:image-unresolved"

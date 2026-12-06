@@ -125,3 +125,47 @@ def test_download_only_from_slack_files_host():
     from slack_api import Slack
     s = Slack(token="xoxb-test")
     assert s.download("https://evil.example/x.png") == (None, "failed")
+
+
+# ---- cut-off card titles (owner 2026-12-05: "The Ritz-Carlton Bacar…" was "not found") ----
+RITZ = [{"Vendor_ID": "V1", "Name": "The Ritz-Carlton Bacara, Santa Barbara"},
+        {"Vendor_ID": "V2", "Name": "Ritz Carlton, Barcara"},
+        {"Vendor_ID": "V3", "Name": "Ritz Carlton Santa Barbara"},
+        {"Vendor_ID": "V4", "Name": "Rose Hall"}, {"Vendor_ID": "V5", "Name": "Rose Hall Barn"},
+        {"Vendor_ID": "V6", "Name": "Rose Hall Gardens", "merged_into": "V4"}]
+
+
+def _resolve(names, rows=RITZ):
+    def resolve(t):
+        hits = [r for r in rows if r["Name"].lower() == t.lower()]
+        return (hits[0], []) if len(hits) == 1 else (None, hits)
+    return mi.resolve_names(names, resolve, lambda t: [r for r in rows if r["Name"] == t],
+                            lambda t: mi.starts_with(rows, t))
+
+
+def test_cut_off_titles_resolve_by_what_is_visible():
+    got, err = _resolve([{"name": "The Ritz-Carlton Bacar", "truncated": True},
+                         {"name": "Ritz Carlton, Barcara", "truncated": False},
+                         {"name": "Ritz Carlton Santa Bar", "truncated": True}])
+    assert err is None and [v["Vendor_ID"] for v in got] == ["V1", "V2", "V3"]
+
+
+def test_cut_off_title_matching_two_listings_gets_no_card_and_lists_them():
+    got, err = _resolve([{"name": "Rose Hall", "truncated": False}, {"name": "Rose Hall B", "truncated": True},
+                         {"name": "Ritz Carlton", "truncated": True}])
+    assert got is None and "more than one listing" in err and "V2" in err and "V3" in err
+
+
+def test_cut_off_title_with_no_listing_is_still_not_found():
+    got, err = _resolve([{"name": "Rose Hall", "truncated": False}, {"name": "Dos Pueblos Orchid Fa", "truncated": True}])
+    assert got is None and "can't find a listing called" in err
+
+
+def test_a_full_title_is_never_matched_by_its_start():
+    got, err = _resolve([{"name": "Rose Hall", "truncated": False}, {"name": "The Ritz-Carlton Bacar", "truncated": False}])
+    assert got is None and "can't find" in err
+
+
+def test_short_or_merged_away_names_do_not_match():
+    assert mi.starts_with(RITZ, "Rose") == []
+    assert [r["Vendor_ID"] for r in mi.starts_with(RITZ, "Rose Hall G")] == []
