@@ -246,7 +246,7 @@ def _public(out, **extra):
                 questions=list(out.get("questions") or []), upsell_prompt=out.get("upsell_prompt"), **extra)
 
 
-def _pf(out, user):
+def _pf(out, user, asked=None):
     """REC_PHOTO_FIRST (photo_first.py): one short line, card facts and a sourced price line for members. Off = `out` as is.
     A new dict: the full answer (out["text"]) is still what is stored and what the model reads back."""
     if not config.PHOTO_FIRST or not isinstance(out, dict):
@@ -258,7 +258,7 @@ def _pf(out, user):
     except Exception:
         profile = {}
     level = "free" if (out.get("price_locked") or not out.get("has_access")) else _detail(out.get("paid"), True)
-    return photo_first.apply(out, level, profile, card_totals=out.get("is_more") and _card_totals(user, level))
+    return photo_first.apply(out, level, profile, card_totals=out.get("is_more") and _card_totals(user, level), asked=asked)
 
 
 def _card_totals(user, level):
@@ -1827,7 +1827,7 @@ def _refine_in_chat(token, user, chat, text, background, tracker=None, quote=Non
         sheet_log.event(user, action, text, out.get("text"), chat["id"], out.get("cards"), out.get("search_filters"),
                         sheet_log.flag_of(out), int((time.time() - t0) * 1000))
     background.add_task(persist)
-    return _public(_pf(out, user), chat_id=chat["id"])
+    return _public(_pf(out, user, asked=text), chat_id=chat["id"])
 
 
 RECENT_CHAT_MS = 30 * 60 * 1000
@@ -2013,7 +2013,7 @@ def _refine(token, user, body, background, tracker):
         sheet_log.event(user, "Typed a question", text, out.get("text"), chat["id"], out.get("cards"),
                         out.get("search_filters"), sheet_log.flag_of(out))
     background.add_task(persist)
-    return _public(_pf(out, user), chat_id=chat["id"])
+    return _public(_pf(out, user, asked=text), chat_id=chat["id"])
 
 
 @app.get("/rec/progress/{request_id}")

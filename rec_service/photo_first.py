@@ -576,11 +576,40 @@ def _num(x):
         return 0
 
 
-def apply(out, level, profile=None, reopened=False, card_totals=False):
+# "What should we still budget for?" (the starter chip, and typed variants). Short on purpose: a long message is not this ask.
+_STILL_ASK = re.compile(r"^(?=.{0,80}$).*\b(?:what|which)\b.*\b(?:still|else|left|remaining)\b.*\bbudget(?:ing)?\b|"
+                        r"^(?=.{0,80}$)\s*what(?:'s|’s| is) left to budget\b", re.I)
+# Usual wedding categories, in order, with how a package's Category / a widget row names each (lowercased match).
+_STILL_ORDER = (("venue", r"venue"), ("catering", r"cater|food|f\s?&\s?b"), ("photography", r"photo"),
+                ("entertainment", r"entertain|band|\bdj\b|music"), ("flowers", r"flower|flori"),
+                ("planner", r"planner|planning"), ("attire", r"attire|dress|gown|suit|tux"))
+STILL_NONE = "Every usual category is already on your list"
+
+
+def still_budget_ask(text):
+    return bool(text) and bool(_STILL_ASK.search(str(text).strip()))
+
+
+def still_budget_line(widgets=()):
+    """The answer for a free couple: the usual categories they have nothing added for yet. Booked = a budget_status row
+    (by_category) with something added, when the model fetched one this turn; otherwise nothing is left out. Words only: no
+    figure (T0-53). Anything the free guard would not let through falls back to the upgrade line."""
+    have = " ".join(str(b.get("category") or "").lower() for w in widgets or []
+                    if isinstance(w, dict) and w.get("type") == "budget_status"
+                    for b in w.get("by_category") or [] if isinstance(b, dict) and b.get("added"))
+    left = [name for name, pat in _STILL_ORDER if not (have and re.search(pat, have))]
+    line = ("Still to budget for: " + ", ".join(left) + ".") if left else STILL_NONE
+    if not _free_safe(line) or _BANNED.search(line) or _PRICEY.search(line):
+        return UPGRADE_LINE
+    return line
+
+
+def apply(out, level, profile=None, reopened=False, card_totals=False, asked=None):
     """The photo-first version of one answer (a new dict; `out` itself is not changed, so what is stored is the full text).
     reopened: a stored turn read back (chat_detail); one stored before the switch has no lookup with it.
     out["is_more"]: a "Show 3 more" answer (T0-56: a card's price line only when today's card shows that figure;
-    card_totals = REC_CARD_TOTALS on for this couple, as /rec/status reports it)."""
+    card_totals = REC_CARD_TOTALS on for this couple, as /rec/status reports it).
+    asked: the couple's typed question (REC_FREE_STILL_BUDGET); a reopened turn carries it as out["last_user"]."""
     if not isinstance(out, dict) or out.get("stopped"):
         return out
     free = level == "free" or bool(out.get("price_locked"))
@@ -612,7 +641,11 @@ def apply(out, level, profile=None, reopened=False, card_totals=False):
     named = bool(out.get("lookup") or out.get("unmatched_name")) or line.startswith(("We don't have", "Outside "))
     upgrade = free and not out.get("cards") and not named and (hid or bool(out.get("upsell_prompt")) or (
         price_answer(out.get("text")) and (line in (NEUTRAL_TEXT, NEUTRAL_WIDGET, UPGRADE_LINE) or "Forever" in line)))
-    if upgrade:
+    if free and config.FREE_STILL_BUDGET and not out.get("cards") and not named \
+            and still_budget_ask(asked or out.get("last_user")):
+        # Owner 2026-12-05: answer first (what is still to budget for, no figure), then the upgrade card.
+        line, upgrade = still_budget_line(ws), True
+    elif upgrade:
         line = UPGRADE_LINE
     cards = []
     for c in out.get("cards") or []:

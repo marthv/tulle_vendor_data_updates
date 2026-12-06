@@ -380,6 +380,10 @@ STATED_GUESTS = os.environ.get("REC_STATED_GUESTS", "0").strip() == "1"
 # a reply carries ONE extra field, "stated_guests" (int), ONLY when the couple stated a guest count in this chat, so the
 # page can open Compare and Cost at that count. OFF by default: the field is never added and nothing is stored differently.
 GUESTS_TO_TOOLS = os.environ.get("REC_GUESTS_TO_TOOLS", "0").strip() == "1"
+# FREE "WHAT SHOULD WE STILL BUDGET FOR?" (owner 2026-12-05, "at least answer their question, THEN throw up a paywall"): on a
+# photo-first answer a free couple who asks it gets a line naming the categories not booked yet (no figure: T0-53 holds)
+# above the upgrade card, instead of the upgrade line alone. Members and every other question are untouched. OFF by default.
+FREE_STILL_BUDGET = os.environ.get("REC_FREE_STILL_BUDGET", "0").strip() == "1"
 # PHOTO-FIRST 50/50 BY ACCOUNT (owner 2026-11-27; photo_first.arm, same shape as compare.arm): with PCT > 0 the SERVER
 # decides - a page asking (?photo_first=1) gets photo-first only for an account in the 'photo_first' arm; a 'control'
 # account gets exactly what a page not asking gets. PCT 0 (default) = today: a page asking gets it. Testers always in.
