@@ -92,6 +92,10 @@ class Slack:
             return {"ok": False, "error": "request_failed"}
         if not data.get("ok"):
             log.warning("slack %s -> %s", method, data.get("error"))
+            if data.get("error") == "invalid_blocks":
+                # Slack says which block and why (a JSON pointer and a rule, no message text): without it the cause is a guess.
+                why = (data.get("response_metadata") or {}).get("messages") or data.get("errors") or []
+                log.warning("slack %s invalid_blocks detail: %s", method, "; ".join(str(x)[:300] for x in list(why)[:8]) or "none given")
         return data
 
     # --- write ------------------------------------------------------------------------------------

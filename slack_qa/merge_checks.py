@@ -97,7 +97,19 @@ def finish(slack, store, pid: str, xano=None) -> None:
     p, why = store.set_price(pid, ans, only_if=lambda now: current(dict(now, price=ans)))
     if p and not why and p.get("channel") and p.get("ts"):
         text, blocks = cards.render(p)
-        slack.update_message(p["channel"], p["ts"], text, blocks)
+        problems = cards.validate(blocks)
+        if problems:                                    # our own size check, so a refused card names its cause in the log
+            log.warning("merge card %s fails the block check before sending: %s", pid, "; ".join(problems[:8]))
+        res = slack.update_message(p["channel"], p["ts"], text, blocks)
+        if isinstance(res, dict) and res.get("ok") is False:
+            # Slack refused the finished card: say so in the thread instead of leaving it on "Working out the price" for good.
+            log.warning("merge card %s: Slack refused the finished card (%s), %d blocks", pid, res.get("error"), len(blocks))
+            try:
+                slack.post_message(p["channel"], "The price check finished, but Slack would not accept the updated card, so "
+                                   "Approve is not showing. Nothing was merged. This is a bot fault, logged for a fix.",
+                                   thread_ts=p["ts"])
+            except Exception:  # noqa: BLE001
+                log.exception("could not post the refused-card note")
 
 
 def _failed(why: str, payload: dict, hide, transient: bool = False) -> dict:
