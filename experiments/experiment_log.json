@@ -7640,6 +7640,13 @@
       "affects": "all signed-in pages; anything read on load time, sign-up to first PDF, or purchases around this date",
       "source": "weweb",
       "ref": "build 1449"
+    },
+    {
+      "date": "2026-12-07",
+      "what": "Production publishes (WeWeb builds 1450 and 1452), speed only: auto-fetch switched off on 12 collections (Discovery start-up calls 16 -> 8, one search instead of two); Discovery phone photos 360px; Discovery search now starts before the start-up batch (first photos about 1 s sooner in paired runs on staging); Mapbox plugin removed (map library no longer downloaded on plans, AI Assistant, Cost Research, Profile; still on Discovery and venue pages); Font Awesome stylesheets removed; favourites no longer fetched twice. Also live but unused until a landing page points at it: the app step that receives a login from the go landing page sign-up.",
+      "affects": "all signed-in pages; anything read on load time, sign-up to first PDF, or purchases around this date",
+      "source": "weweb",
+      "ref": "builds 1450, 1452"
     }
   ]
 }
