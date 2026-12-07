@@ -21,6 +21,26 @@ import railway_search
 
 TIMEOUT = 20
 
+_SESSION = None
+_SESSION_LOCK = threading.Lock()
+
+
+def _http():
+    """The object Xano GET/meta calls go through: the `requests` module (a new connection per call, today's behaviour) or,
+    with REC_HTTP_SESSION=1, one shared Session whose pool keeps connections open (no TCP+TLS handshake per call)."""
+    global _SESSION
+    if not config.HTTP_SESSION:
+        return requests
+    if _SESSION is None:
+        with _SESSION_LOCK:
+            if _SESSION is None:
+                s = requests.Session()
+                ad = requests.adapters.HTTPAdapter(pool_connections=8, pool_maxsize=32)
+                s.mount("https://", ad)
+                s.mount("http://", ad)
+                _SESSION = s
+    return _SESSION
+
 
 class XanoError(Exception):
     pass
@@ -29,7 +49,7 @@ class XanoError(Exception):
 def _get(url, token=None, params=None, extra_headers=None):
     headers = {"Authorization": "Bearer " + token} if token else {}
     headers.update(extra_headers or {})
-    r = requests.get(url, headers=headers, params=params, timeout=TIMEOUT)
+    r = _http().get(url, headers=headers, params=params, timeout=TIMEOUT)
     if r.status_code == 401:
         raise XanoError("unauthorized")
     if not r.ok:
@@ -40,7 +60,7 @@ def _get(url, token=None, params=None, extra_headers=None):
 def _meta(method, path, **kw):
     if not config.XANO_METADATA_TOKEN:
         raise XanoError("XANO_METADATA_TOKEN not set")
-    r = requests.request(method, config.XANO_META + path, timeout=TIMEOUT,
+    r = _http().request(method, config.XANO_META + path, timeout=TIMEOUT,
                          headers={"Authorization": "Bearer " + config.XANO_METADATA_TOKEN}, **kw)
     if not r.ok:
         raise XanoError("meta %s %s: %s %s" % (method, path, r.status_code, r.text[:200]))

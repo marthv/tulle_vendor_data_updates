@@ -20,6 +20,7 @@ of ~1-3s each. v2 cuts round trips instead of tokens:
 import functools
 import json
 import re
+import threading
 import time
 from concurrent.futures import ThreadPoolExecutor
 from concurrent.futures import TimeoutError as FutureTimeout
@@ -171,6 +172,63 @@ DIRECT_ANSWER_RULES = (
     "budget that the profile, this chat or the saved notes already hold.\n"
     "- Accuracy is unchanged: every figure comes from a tool result and keeps its source label. If the answer needs a "
     "figure you do not have, name the missing figure; never leave it out silently and never estimate it yourself.")
+
+
+# ---- speed helpers (2026-12-07; flags in config.py, all default off) ------------------------------------------------
+_CLIENT = None
+_CLIENT_LOCK = threading.Lock()
+
+
+def claude_client():
+    """The Claude client. REC_HTTP_SESSION=1 shares one for the whole process (its connection pool stays open: no new
+    TCP+TLS handshake per question); off = a new client per call, exactly as before."""
+    global _CLIENT
+    if not config.HTTP_SESSION:
+        return anthropic.Anthropic()
+    if _CLIENT is None:
+        with _CLIENT_LOCK:
+            if _CLIENT is None:
+                _CLIENT = anthropic.Anthropic()
+    return _CLIENT
+
+
+def system_cache_control():
+    """cache_control of the system block: the 5-minute default, or 1 hour with REC_CACHE_TTL=1h."""
+    return {"type": "ephemeral", "ttl": "1h"} if config.CACHE_TTL == "1h" else {"type": "ephemeral"}
+
+
+# Tools that only READ (Xano searches and lookups): when the model asks for several in one turn they may run together.
+# Never save_note (a write), present_recommendations (the answer) or the cost tools (widgets are kept in call order).
+PARALLEL_SAFE = frozenset({"search_venues", "search_photographers_entertainment", "venue_pricing", "venue_details",
+                           "market_benchmarks", "pe_market_rates"})
+_TAG = threading.local()
+
+
+class _OrderedAppend(list):
+    """A list the tools append to. Tools that run at the same time (REC_PARALLEL_TOOLS) tag each append with the
+    position of their call in the model's turn; settle() then puts the entries back in call order, so the picks,
+    "Show 3 more" and the next question are exactly what one-after-another execution gives. With no tag it is a list."""
+
+    def __init__(self, *a):
+        super().__init__(*a)
+        self._tags = [0] * len(self)
+
+    def append(self, x):
+        super().append(x)
+        self._tags.append(getattr(_TAG, "idx", 0))
+
+    def settle(self, unique=False):
+        if len(set(self._tags)) > 1:
+            order = sorted(range(len(self)), key=lambda i: self._tags[i])   # stable: one call's own order is kept
+            items = [self[i] for i in order]
+            tags = sorted(self._tags)
+            self[:] = items
+            self._tags = tags
+        if unique and len(set(self)) != len(self):
+            seen_ = set()
+            keep = [i for i, x in enumerate(self) if not (x in seen_ or seen_.add(x))]
+            self._tags = [self._tags[i] for i in keep]
+            self[:] = [self[i] for i in keep]
 
 
 def system_prompt(listings=None):
@@ -1139,7 +1197,7 @@ def _routed_search(tool_list, context, messages):
     if rm and rm[0]["role"] != "user":
         rm = rm[1:]
     rm[0] = {"role": "user", "content": context + "\n\n" + str(rm[0]["content"])}
-    r = anthropic.Anthropic().messages.create(
+    r = claude_client().messages.create(
         model=config.ROUTER_MODEL, max_tokens=1024, system=ROUTER_SYSTEM, tools=[tool.to_dict()],
         tool_choice={"type": "auto"}, messages=rm,
         thinking={"type": "disabled"}, output_config={"effort": "low"})
@@ -1206,8 +1264,8 @@ def run(token, user, paid, messages, profile_override=None, memory_notes=None, o
     seen_again_ok = set()   # already-seen venues a search handed back because nothing new matched (no repeat bounce)
     flags = {"returning_shortlist": False}   # item 5a: a returning couple's opening may present saved venues
     extra = {}           # vendor_id -> card data for "Show 3 more" ONLY: search results past the 8 the model sees
-    searched = []        # vendor_ids search_venues returned in THIS request, in search order
-    searches = []        # one per search_venues call: {"filters": effective filters, "ids": its results in order}
+    searched = _OrderedAppend()   # vendor_ids search_venues returned in THIS request, in search order
+    searches = _OrderedAppend()   # one per search_venues call: {"filters": effective filters, "ids": its results in order}
     prior = set(prior_vendor_ids or ())   # shown earlier in this chat: may be presented again (looked up)
     active = dict(active_filters or {})
     last_user = next((m["content"] for m in reversed(messages) if m.get("role") == "user"), "")
@@ -1228,16 +1286,44 @@ def run(token, user, paid, messages, profile_override=None, memory_notes=None, o
     # Background pricing of "Show 3 more" candidates (2026-10-17): its own workers, so it never queues in front
     # of a tool call the model is waiting on.
     defer_pool = ThreadPoolExecutor(max_workers=PRICE_WAVE)
-    deferred = []        # one per search_venues call with candidates still being priced
+    deferred = _OrderedAppend()   # one per search_venues call with candidates still being priced
+    # REC_EAGER_STREAM: the answer's arguments stream token by token (only on a turn that streams to the page).
+    _present_deco = (beta_tool(eager_input_streaming=True)
+                     if (config.EAGER_STREAM and config.STREAM_TEXT and progress is not None and detail != "free")
+                     else beta_tool)
+    par_on = bool(config.PARALLEL_TOOLS and detail != "free")
+    tool_pool = ThreadPoolExecutor(max_workers=6) if par_on else None
+    par_futs = {}        # (tool name, input) -> futures of calls started together for the current turn (par_on only)
+    bodies = {}          # tool name -> the timed body of that tool (par_on only)
     # Per-tool timing for rec_server_request (2026-10-17): ms per tool name, plus search vs pricing inside
     # search_venues.
     timing = {"search_ms": 0, "pricing_ms": 0, "searches": 0, "priced": 0, "tools": {}, "categories": {}, "calls": []}
+
+    def _pkey(name, inp):
+        return (name, json.dumps(inp, sort_keys=True, default=str))
+
+    def _prerun_parallel(message):
+        """REC_PARALLEL_TOOLS: this turn asked for several read-only tools: start them all now, side by side. The runner
+        then calls each tool in order as before and gets the finished result (timed() above), so nothing else changes."""
+        blocks = [b for b in message.content if b.type == "tool_use" and b.name in PARALLEL_SAFE and b.name in bodies]
+        if len(blocks) < 2:
+            return
+
+        def run_one(i, b):
+            _TAG.idx = i
+            return bodies[b.name](**(b.input or {}))
+        for i, b in enumerate(blocks):
+            par_futs.setdefault(_pkey(b.name, b.input or {}), []).append(tool_pool.submit(run_one, i, b))
+
+    def _settle_parallel():
+        for lst, uniq in ((searched, True), (searches, False), (deferred, False)):
+            lst.settle(uniq)
 
     batch = {"pricing": 0}   # pricing lookups (one venue each) the current model turn asked for, for the label
 
     def timed(f):
         @functools.wraps(f)
-        def w(*a, **k):
+        def body(*a, **k):
             # Stop checkpoint + progress label (2026-10-25). A stopped request runs no tool at all: Stopped becomes
             # an error tool result inside the runner, and the loop below breaks before the next model call.
             prog.check()
@@ -1258,6 +1344,15 @@ def run(token, user, paid, messages, profile_override=None, memory_notes=None, o
                 return f(*a, **k)
             finally:
                 timing["tools"][f.__name__] = timing["tools"].get(f.__name__, 0) + int((time.time() - t) * 1000)
+        bodies[f.__name__] = body
+
+        @functools.wraps(f)
+        def w(*a, **k):
+            if par_futs:   # started together with its siblings by _prerun_parallel: take that result
+                q = par_futs.get(_pkey(f.__name__, k))
+                if q:
+                    return q.pop(0).result()
+            return body(*a, **k)
         return w
 
     try:
@@ -2073,7 +2168,7 @@ def run(token, user, paid, messages, profile_override=None, memory_notes=None, o
                 pass
         return "saved"
 
-    @beta_tool
+    @_present_deco
     @timed
     def present_recommendations(message: str, vendor_ids: list[str] = [], reasons: list[str] = [],
                                 chips: list[str] = [], sources: list[dict] = []) -> str:
@@ -2453,7 +2548,7 @@ def run(token, user, paid, messages, profile_override=None, memory_notes=None, o
     msgs[0] = {"role": msgs[0]["role"], "content": context + "\n\n" + msgs[0]["content"]}
     msgs += presearch_msgs
 
-    client = anthropic.Anthropic()
+    client = claude_client()
     usage = {"input_tokens": 0, "cache_read_tokens": 0, "cache_write_tokens": 0, "output_tokens": 0,
              "tool_calls": 0, "prefetch_ms": int((t_prefetch_end - t0) * 1000),
              "prefetch_bench_ms": part_ms["bench"], "prefetch_saved_ms": part_ms["saved"],
@@ -2469,7 +2564,7 @@ def run(token, user, paid, messages, profile_override=None, memory_notes=None, o
         model=config.MODEL,
         max_tokens=8000,
         system=[{"type": "text", "text": system_prompt(listings_on) + ("\n\n" + COST_TOOLS_RULES if cost_on else ""),
-                 "cache_control": {"type": "ephemeral"}}]
+                 "cache_control": system_cache_control()}]
                + ([{"type": "text", "text": free_mode.RULES + ("\n" + free_mode.COST_TOOLS_RULE if cost_on else "")}]
                   if free else []),
         tools=tool_list,
@@ -2520,7 +2615,12 @@ def run(token, user, paid, messages, profile_override=None, memory_notes=None, o
             tool_ms = 0
             if tools_used and config.EARLY_STOP and not stopped:
                 t_tools = time.time()
+                if par_on:
+                    _prerun_parallel(message)
                 runner.generate_tool_call_response()
+                if par_on:
+                    par_futs.clear()
+                    _settle_parallel()
                 tool_ms = int((time.time() - t_tools) * 1000)
             # Per-turn model time (2026-10-26, for deciding whether turn 1 can be skipped). With EARLY_STOP (the
             # default) this turn's tools run AFTER `now` and t_turn restarts after them, so the span is the model
@@ -2552,6 +2652,8 @@ def run(token, user, paid, messages, profile_override=None, memory_notes=None, o
         stopped = True
     finally:
         pool.shutdown(wait=False)
+        if tool_pool is not None:
+            tool_pool.shutdown(wait=False)
     if stopped:
         defer_pool.shutdown(wait=False, cancel_futures=True)   # no more background pricing for "Show 3 more"
         usage.update(latency_ms=int((time.time() - t0) * 1000), model=model_used, stopped=True,

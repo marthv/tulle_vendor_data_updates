@@ -386,6 +386,21 @@ SOURCED_ANSWERS = os.environ.get("REC_SOURCED_ANSWERS", "1") == "1"
 # assistant_usage/): appends DIRECT_ANSWER_RULES (answer in the first sentence; a stated limit or correction is a search
 # edit, never a venue name; no questions back for facts already known). "0" (default) = the prompt is exactly as before.
 DIRECT_ANSWER = os.environ.get("REC_DIRECT_ANSWER", "0").strip() == "1"
+# SPEED FLAGS (2026-12-07, study: tulletogether/.claude/decisions_2026-12-07/speed/plan/ASSISTANT_FINDINGS.md). All default to
+# today's behaviour; each is switched on separately by a Railway variable after its own check.
+# REC_CACHE_TTL=1h: the prompt-cache entry (tools + system, ~17k tokens) lives 1 hour instead of 5 minutes. Production traffic
+# has a median 6-minute gap between questions, so 51-58% of questions paid a cache WRITE (+1.1 to +2.4 s, 2.5x the cost).
+# Cache writes cost 2x instead of 1.25x at 1h; reads refresh the timer for free.
+CACHE_TTL = os.environ.get("REC_CACHE_TTL", "").strip().lower()
+# REC_PARALLEL_TOOLS=1: read-only tools the model asks for in ONE turn (e.g. six search_venues calls) run at the same time
+# instead of one after another. Results, cards and their order are unchanged (agent._OrderedAppend).
+PARALLEL_TOOLS = os.environ.get("REC_PARALLEL_TOOLS", "0").strip() == "1"
+# REC_EAGER_STREAM=1: present_recommendations streams its arguments token by token (eager_input_streaming) so the
+# answer text reaches /rec/progress as it is written, not after the whole tool input is buffered. Streaming turns only.
+EAGER_STREAM = os.environ.get("REC_EAGER_STREAM", "0").strip() == "1"
+# REC_HTTP_SESSION=1: Xano calls and the Claude client reuse open connections (keep-alive) instead of a new TCP+TLS
+# handshake per call.
+HTTP_SESSION = os.environ.get("REC_HTTP_SESSION", "0").strip() == "1"
 WEB_SEARCH = os.environ.get("REC_WEB_SEARCH", "0") == "1"   # OFF (owner 2026-11-07: 19 s with a search is too long); full members only when on
 WEB_SEARCH_MAX_USES = int(os.environ.get("REC_WEB_SEARCH_MAX_USES", "3"))
 # Per web search, added to the request cost so the spend caps see it. Our reference holds no price for the web search
