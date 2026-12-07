@@ -152,6 +152,27 @@ LISTINGS_PROMPT_EDITS = [
 ]
 
 
+# Appended last when config.DIRECT_ANSWER (default off = today's prompt). Measured basis: study 2026-12-07 (74 graded
+# answers: 78% direct; misses = a limit or correction read as a venue name, a different question answered, a question
+# asked back, a plan nobody asked for).
+DIRECT_ANSWER_RULES = (
+    "ANSWER FIRST (this OVERRIDES the order suggested above for the message). The FIRST sentence answers what the couple "
+    "just asked, in their own terms: the venue or number they asked about, a yes or no, or, for a search, the top pick that "
+    "meets what they stated. Everything else (filters you relaxed, profile changes, the peak-Saturday note, source labels, "
+    "caveats, which PDF to open) comes after it, in at most two more sentences. Do not open with thanks, \"Good "
+    "question\", a restatement of their profile, or a description of what you searched.\n"
+    "- A message that only states or changes a preference or a limit (\"not New York\", \"exclude NYC\", \"only gardens\", "
+    "\"under $40k\", \"anywhere in Maryland, May 2027\") is an instruction to change the search: apply it, run the search, "
+    "and say in the first sentence what you applied and the best pick under it. It is never a venue name and never a "
+    "request for a whole-wedding plan.\n"
+    "- If the question needs something Tulle does not hold, the first sentence says so plainly and the second gives the "
+    "closest thing we do hold (use whats_in_state or a search). Never answer a different question than the one asked.\n"
+    "- Ask a question back only when you cannot answer at all without it. Never ask for a state, city, guest count or "
+    "budget that the profile, this chat or the saved notes already hold.\n"
+    "- Accuracy is unchanged: every figure comes from a tool result and keeps its source label. If the answer needs a "
+    "figure you do not have, name the missing figure; never leave it out silently and never estimate it yourself.")
+
+
 def system_prompt(listings=None):
     """SYSTEM, with the listings-only scope applied when `listings` (default config.LISTINGS_IN_CHAT)."""
     listings = config.LISTINGS_IN_CHAT if listings is None else listings
@@ -165,6 +186,8 @@ def system_prompt(listings=None):
         text += "\n\n" + OPEN_ENDED_RULES
     if config.SOURCED_ANSWERS:
         text += "\n\n" + SOURCES_RULES
+    if config.DIRECT_ANSWER:
+        text += "\n\n" + DIRECT_ANSWER_RULES
     return text
 
 

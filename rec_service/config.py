@@ -382,6 +382,10 @@ COMPARE_ANY_CATEGORY = os.environ.get("REC_COMPARE_ANY_CATEGORY", "0").strip() =
 # questions beyond price are answered from venue_details (PDF facts, vibes, description, Google reviews) and, for full
 # members, the web; every answer lists its sources and a web source must be a URL the search returned this request.
 SOURCED_ANSWERS = os.environ.get("REC_SOURCED_ANSWERS", "1") == "1"
+# DIRECT ANSWER (2026-12-07, owner: "make sure it directly answers questions"; study in tulletogether/.claude/decisions_2026-12-07/
+# assistant_usage/): appends DIRECT_ANSWER_RULES (answer in the first sentence; a stated limit or correction is a search
+# edit, never a venue name; no questions back for facts already known). "0" (default) = the prompt is exactly as before.
+DIRECT_ANSWER = os.environ.get("REC_DIRECT_ANSWER", "0").strip() == "1"
 WEB_SEARCH = os.environ.get("REC_WEB_SEARCH", "0") == "1"   # OFF (owner 2026-11-07: 19 s with a search is too long); full members only when on
 WEB_SEARCH_MAX_USES = int(os.environ.get("REC_WEB_SEARCH_MAX_USES", "3"))
 # Per web search, added to the request cost so the spend caps see it. Our reference holds no price for the web search
