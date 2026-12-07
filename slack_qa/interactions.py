@@ -793,11 +793,13 @@ class Interactions:
         r = self._check("after", p)
         allw = [str(w) for w in (r.get("warns") or [])]
         ties = [w for w in allw if w.strip().endswith(pm.TIE_WARN)]             # owner 11-29: a capital-letter tie is cosmetic, not a pause
-        warns = [w for w in (r.get("warns") or []) if str(w).strip() != FIXED_WARN and str(w) not in ties]   # owner 11-28: FIXED_WARN never pauses
+        twice = [w for w in allw if pm.TWICE_WARN.search(w)]                     # owner 12-07: "I always press continue" - note it, don't pause
+        warns = [w for w in (r.get("warns") or []) if str(w).strip() != FIXED_WARN and str(w) not in ties and str(w) not in twice]   # owner 11-28: FIXED_WARN never pauses
         dropped = len(r.get("warns") or []) - len(warns)
         if r.get("ok") and not warns and (int(r.get("n_warns") or 0) - dropped) <= 0:
-            if ties:                                                             # say it in plain words on the card
-                self._refresh(self.store.set_check_note(p["id"], pm.TIE_NOTE) or p)
+            notes = ([pm.TIE_NOTE] if ties else []) + ([pm.twice_note(len(twice))] if twice else [])
+            if notes:                                                            # say it in plain words on the card
+                self._refresh(self.store.set_check_note(p["id"], " ".join(notes)) or p)
             return True
         bits = [str(r.get("text") or "the check did not pass")]
         bits += [str(x)[:200] for x in (r.get("fails") or [])[:3]] + [f"warning: {str(x)[:200]}" for x in warns[:3]]

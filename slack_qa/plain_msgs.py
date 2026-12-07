@@ -6,6 +6,16 @@ from __future__ import annotations
 import re
 
 TIE_WARN = "capitalisation tie (fn54 reads rows unsorted)"        # merge_checker.py: two room names differ only in capital letters
+# merge_checker.py: an old saved Assistant answer listed both listings, so after the merge it lists the kept one twice.
+# Owner 2026-12-07: he always pressed Resume on this one, so it is a note on the card, never a pause.
+TWICE_WARN = re.compile(r"^\s*t43 message \d+: the survivor is now on 2\+ cards\s*$")
+
+
+def twice_note(n: int) -> str:
+    return (f"{n} saved Assistant answer{'s' if n != 1 else ''} listed both listings, so {'they now show' if n != 1 else 'it now shows'} "
+            "the kept one twice. (Checked after the merge; the queue carried on.)")
+
+
 TIE_NOTE = ("Two room names differ only in capital letters; the page may show either spelling. (Checked after the merge; "
             "this alone does not stop the queue.)")
 
