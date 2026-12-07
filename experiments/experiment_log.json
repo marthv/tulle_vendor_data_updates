@@ -7633,6 +7633,13 @@
       "affects": "NY ads landing page experiment (go LP vs app LP): landing page -> sign-up step",
       "source": "tulle-landing",
       "ref": "7122e36"
+    },
+    {
+      "date": "2026-12-07",
+      "what": "Production publish (WeWeb build 1449), speed only, no change to what couples read: PWA, Stripe, Calendly, OpenAI and Google Sheets plugins removed (app file 570 KB -> 337 KB over the wire); vendor photos on Discovery, venue, Other Vendors and Cost Research cards load as 600px WebP copies; the repeat auth/me at app start is off; favourites load in the background; Chameleon tiles and the Venue Calculator rail item hidden. Staging vs the previous production build on a simulated mid-range phone (3 runs, medians): Discovery usable 16.3 -> 14.3 s, venue 'See Pricing' 13.9 -> 12.5 s; no difference on a fast connection.",
+      "affects": "all signed-in pages; anything read on load time, sign-up to first PDF, or purchases around this date",
+      "source": "weweb",
+      "ref": "build 1449"
     }
   ]
 }
