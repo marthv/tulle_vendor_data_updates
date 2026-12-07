@@ -7626,6 +7626,13 @@
       ],
       "source": "rec_engine_flag",
       "ref": "212bf5c; tulletogether .claude/decisions_2026-12-07/speed/plan/ASSISTANT_FINDINGS.md"
+    },
+    {
+      "date": "2026-12-07",
+      "what": "go.tulletogether.app landing pages now pre-load the app's files 3.5 s after the page loads (low priority; skipped on data-saver and 2g), so the sign-up page opens from cache. Slow-phone simulation, 12 s on the page then tap: sign-up form usable 7.3/7.7/7.5 s before, 5.8/6.2/5.5 s after; landing page first paint unchanged. Live from this push onward, mid-experiment: sign-ups per landing page view after it are not comparable with before.",
+      "affects": "NY ads landing page experiment (go LP vs app LP): landing page -> sign-up step",
+      "source": "tulle-landing",
+      "ref": "7122e36"
     }
   ]
 }
