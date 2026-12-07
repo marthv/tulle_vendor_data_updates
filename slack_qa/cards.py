@@ -220,6 +220,8 @@ def render(p: dict, extra_blocks: list[dict] | None = None, confirm_text: str | 
         if status == "unknown":
             buttons.append(_btn(ACTION_RECHECK, p["id"], "Re-check"))
         if status == "queued":
+            if p.get("queue_stalled"):         # paused queue: the way out is on every waiting card, not only on the pause note (owner 2026-12-07)
+                buttons.append(_btn(ACTION_QUEUE_RESUME, "queue", "Resume the queue", "primary"))
             buttons.append(_btn(ACTION_QUEUE_CANCEL, p["id"], "Cancel"))
         if status == "dry_run" and kind == "merge":
             # dry run is off now: a merge approved during the dry run can run (merges re-read the live rows at
@@ -303,6 +305,13 @@ def outcome_line(p: dict) -> str:
         by = _by(q.get("user") or p.get("decided_by"))
         pos = f" (position {p['queue_pos']})" if p.get("queue_pos") else ""
         wait = f" Waiting: {p['queue_wait']}." if p.get("queue_wait") else ""
+        st_ = p.get("queue_stalled")
+        if isinstance(st_, dict) and (st_.get("reason") or st_.get("detail")):      # where it stalled + what to do, with the card links
+            import plain_msgs as pm
+            since = f" (since {str(st_.get('at'))[:16].replace('T', ' ')} UTC)" if st_.get("at") else ""
+            wait += (f"\n:rotating_light: *Where it stalled{since}:* {pm.cut(str(st_.get('reason') or ''), 500)}"
+                     + (f"\n{pm.cut(str(st_.get('detail') or ''), 500)}" if st_.get("detail") else "")
+                     + "\nSort that card out first (Re-check or Undo), then press *Resume the queue* here.\n")
         return (f":hourglass: Queued{pos} - will run automatically, one merge at a time. {by}.{wait} It is "
                 "checked against the live listings again just before it runs. *Cancel* takes it out of the queue.")
     if st == "applying":

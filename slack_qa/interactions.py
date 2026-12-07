@@ -876,7 +876,9 @@ class Interactions:
                     break
                 wait = self._wait_reason()
                 if wait:
-                    if self.store.meta("merge_queue_wait") != wait:
+                    once = bool(self.store.meta("merge_queue_paused")) and not getattr(self, "_stall_shown", False)
+                    if self.store.meta("merge_queue_wait") != wait or once:      # once per process: waiting cards drawn before a deploy get the stall note + Resume
+                        self._stall_shown = True
                         self.store.set_meta("merge_queue_wait", wait)
                         self._refresh_queue()
                     break
@@ -998,7 +1000,8 @@ class Interactions:
         if not p or not p.get("channel") or not p.get("ts"):
             return
         if p.get("status") == "queued":
-            p = dict(p, queue_pos=self.store.queue_position(p["id"]), queue_wait=self.store.meta("merge_queue_wait") or "")
+            p = dict(p, queue_pos=self.store.queue_position(p["id"]), queue_wait=self.store.meta("merge_queue_wait") or "",
+                     queue_stalled=self.store.meta("merge_queue_paused") or None)      # owner 2026-12-07: say where it stalled, on every queued card
         text, blocks = cards.render(p)
         self.slack.update_message(p["channel"], p["ts"], text, blocks)
 

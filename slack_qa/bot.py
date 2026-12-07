@@ -569,6 +569,26 @@ class Bot:
         timer.start()
         try:
             rows = directory.rows()
+
+            def exact(t):
+                return [r for r in rows if pl._exact(r.get("Name")) == pl._exact(t) and not str(r.get("merged_into") or "").strip()]
+            if len({mi._key(n["name"]) for n in names}) >= 2:      # a list with repeats: find every repeated card (owner 2026-12-06)
+                groups, notes = mi.repeated_groups(names, exact, lambda t: mi.starts_with(rows, t))
+                if groups or notes:
+                    out = []
+                    for g in groups:
+                        read = " and ".join(f"{esc_text(v.get('Name'))} ({v.get('Vendor_ID')})" for v in g["vendors"])
+                        say(f"“{esc_text(g['shown'])}” shows more than once in the picture: {read}. Here is the merge card:")
+                        try:
+                            out.append(self._propose_merge(g["vendors"], ev, channel, reply_ts, say))
+                        except Exception:  # noqa: BLE001  one pair failing must not drop the next one
+                            log.exception("merge from picture: one group failed")
+                            say(f"I couldn't make the card for “{esc_text(g['shown'])}” just now. Try `@Tulle Bot merge "
+                                f"{' and '.join(str(v.get('Vendor_ID')) for v in g['vendors'])}`.")
+                            out.append("merge:error")
+                    if notes:
+                        say(". ".join(notes) + ".")
+                    return "merge:image-groups:" + ",".join(out) if groups else "merge:image-unresolved"
             vendors, err = mi.resolve_names(
                 names, lambda t: pl.resolve_vendor(directory, t),
                 lambda t: [r for r in rows if pl._exact(r.get("Name")) == pl._exact(t)

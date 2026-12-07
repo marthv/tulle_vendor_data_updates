@@ -89,6 +89,41 @@ def starts_with(rows: list[dict], shown: str) -> list[dict]:
             and (_key(r.get("Name")) == k or _key(r.get("Name")).startswith(k))]
 
 
+def repeated_groups(names: list[dict], exact_rows, prefix_rows) -> tuple[list[dict], list[str]]:
+    """Owner 2026-12-06: a screenshot of a list where some cards repeat ("a few duplicates in this screenshot?") - find the
+    repeats without asking. Every card title that shows up twice or more is one group; its listings are the ones with
+    exactly that name, or (cut-off title) the ones whose name starts with the visible part. A group is used only when it
+    comes to 2 to 4 listings that all carry ONE full name; anything else is a note for the person, never a guess.
+    Returns ([{shown, vendors}], [note]). Empty groups + empty notes = nothing repeats (the caller carries on as before)."""
+    from cards import esc
+    order, cards_by = [], {}
+    for n in names:
+        k = _key(n["name"])
+        if k not in cards_by:
+            order.append(k)
+            cards_by[k] = []
+        cards_by[k].append(n)
+    groups, notes = [], []
+    for k in order:
+        cs = cards_by[k]
+        if len(cs) < 2:
+            continue
+        shown = cs[0]["name"]
+        cut = any(c["truncated"] for c in cs)
+        rows = list(prefix_rows(shown) if cut else exact_rows(shown))
+        full = {_key(r.get("Name")) for r in rows}
+        if 2 <= len(rows) <= MAX_NAMES and len(full) == 1:
+            groups.append({"shown": shown, "vendors": rows})
+        elif len(rows) < 2:
+            notes.append(f"“{esc(shown)}” shows {len(cs)} times in the picture, but I find {len(rows)} listing(s) "
+                         f"{'starting with' if cut else 'with exactly'} that name, so I made no card for it")
+        else:
+            opts = "; ".join(f"{esc(r.get('Name'))} ({r.get('Vendor_ID')})" for r in rows[:6])
+            notes.append(f"“{esc(shown)}” shows {len(cs)} times in the picture and matches {len(rows)} listings that I "
+                         f"can't safely pair by myself: {opts}. Ask with the V-numbers, e.g. `@Tulle Bot merge V123 and V456`")
+    return groups, notes
+
+
 def resolve_names(names: list[dict], resolve, exact_rows, prefix_rows=None) -> tuple[list[dict] | None, str | None]:
     """(vendors, None) when every name read maps to one listing and there are 2 to 4 different listings;
     else (None, what to tell the person). `resolve(name)` is pdf_list.resolve_vendor; `exact_rows(name)` returns the
