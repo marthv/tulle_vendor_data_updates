@@ -61,6 +61,7 @@ from chips import (STARTER_CHIPS, STARTER_CHIPS_COST_TOOLS, CHIP_TOPUPS, dedupe_
 import compare
 import config
 import cost_tools
+import dead_ends
 import free_mode
 import guards
 import lookup
@@ -1099,9 +1100,15 @@ def _compare_ask(user, text, history=(), chat_id=0):
 
 
 def _lookup_fast(token, user, text, last_assistant="", chat_id=0, tracker=None, repeat=False, fit_chip=False,
-                 chat_states=()):
+                 chat_states=(), history=()):
     """The fast answer for "look up <venue>", or None (not a lookup, or unsure -> the model answers as before).
     chat_states (REC_DID_YOU_MEAN): the states of the chat's latest search - "Central park" during a New York chat."""
+    if config.DEAD_END_FIXES:
+        out = _source_fast(token, user, text, chat_id, tracker, history)    # "show me the actual pdf" (no model)
+        if out is not None:
+            return out
+        if dead_ends.classify(text) or dead_ends.is_source_request(text):
+            return None      # "nevermind", "start over", "exclude New York City": never a venue name; the model reads it
     if not config.NAME_LOOKUP:
         return None
     q = lookup.detect(text, last_assistant, v2=config.NAME_MATCH_V2, guard=config.LOOKUP_GUARD,
@@ -1313,6 +1320,110 @@ def _lookup_fast(token, user, text, last_assistant="", chat_id=0, tracker=None, 
         **_search_props(user, search), **_ww_props(user)})
     if config.VENUE_LOG:
         _POOL.submit(venue_log.record, venue_log.from_lookup(user, paid, access, chat_id, xano.SURFACE.get(), text, q, res))
+    return dict(result, paid=paid, has_access=access,
+                **_counters("refine", paid, rows, counted_free, feedback_given, access, row_tools="lookup:" + status,
+                            spent=not config.LOOKUP_NO_LIMIT))
+
+
+NO_VENUE_FOR_SOURCE = ("I can't tell which venue's pricing document you mean. Tell me the venue's name, or find it in "
+                       "Discover Vendors and open its pricing PDF from its page.")
+
+
+def _source_venue(token, text, history, surface):
+    """(card, how) for the venue a source-document request is about: the venue named in the message, else the vendor
+    page the bubble is on, else the last venue discussed (the latest assistant turn with exactly one venue card).
+    (None, "ambiguous") when the last answer showed several; (None, "") when nothing resolves."""
+    name = dead_ends.name_after(text)
+    if name:
+        q = {"name": name, "location": "", "alt_name": "", "alt_location": "", "cue": True, "words": len(name.split()),
+             "after_question": False, "category": ""}
+        try:
+            res = lookup.certain(q, lookup.resolve(q, lookup.find(q, lambda term: xano.name_search(term, token), spell=False)))
+        except Exception as e:
+            print("source request name lookup failed:", repr(e)[:200])
+            res = {"status": "not_found", "matches": []}
+        if res.get("status") in ("found", "best") and res.get("matches"):
+            return res["matches"][0], "named"
+        # a name was typed but not found: say so rather than silently use another venue
+        return None, "named_missing"
+    ref = dead_ends.page_vendor_ref(surface) if (surface or "").startswith("bubble:") else None
+    if ref:
+        try:
+            card = xano.vendor_card_by_idx(ref[1]) if ref[0] == "idx" else xano.cached_vendor_card(ref[1])
+        except Exception:
+            card = None
+        if card and card.get("vendor_id"):
+            return card, "page"
+    last = next((t for t in reversed(history or []) if t.get("role") == "assistant" and t.get("cards")), None)
+    if last:
+        c = dead_ends.single_card_vendor(last.get("cards"))
+        if c:
+            return c, "last"
+        return None, "ambiguous"
+    return None, ""
+
+
+def _source_fast(token, user, text, chat_id=0, tracker=None, history=()):
+    """REC_DEAD_END_FIXES, 1: the couple asks for the SOURCE document, not a summary ("the source pdf and not ai summary").
+    The reply leads with the venue's card, which carries the existing "Open pricing PDF" control (POST /rec/pdf does the
+    plan / free-view accounting, so a free couple spends a free view exactly as on the vendor page). No model, no figure
+    in the text; a free couple's card goes through free_mode like every lookup card. None = not that request."""
+    if config.KILL_SWITCH or not dead_ends.is_source_request(text):
+        return None
+    t0 = time.time()
+    surface = xano.SURFACE.get() or ""
+    card, how = _source_venue(token, text, history, surface)
+    pdf_ok = None
+    if card:
+        try:
+            pdf_ok = bool(xano.primary_pdf(xano.pdf_rows(token, card.get("vendor_id"))))
+        except Exception as e:     # cannot tell: never say "no PDF" because of our own failure - the model answers as before
+            print("source request pdf check failed:", repr(e)[:200])
+            return None
+    paid, access, rows, feedback_given, counted_free, base = _gate("refine", user, chat_id, lookup_free=config.LOOKUP_NO_LIMIT)
+    base.pop("_soft_block", None)
+    if tracker and tracker.cancelled():
+        _log_stopped(base, "source", user, paid, access)
+        return _stopped("refine", paid, access, rows, feedback_given)
+    cards, chips = [], []
+    if card and pdf_ok:
+        full = xano.beta_member(user)
+        cards = [_lookup_card(card, None, full, 0, 0, "The pricing document the venue sent couples")[0]]
+        text_out = ("Here is %s. Open its pricing PDF on the card to read the document itself, not a summary."
+                    % (card.get("name") or "the venue"))
+        status = "source"
+    elif card:
+        text_out = ("We don't have a pricing PDF on file for %s. Tell me what you want to check and I'll answer from what "
+                    "we do hold, or find another venue in Discover Vendors." % (card.get("name") or "that venue"))
+        status = "source_no_pdf"
+    elif how == "named_missing":
+        text_out = ("I couldn't find that venue, so I have no pricing document to show. Check the name, or find it in "
+                    "Discover Vendors and open its pricing PDF from its page.")
+        status = "source_no_venue"
+    elif how == "ambiguous":
+        text_out = ("I showed several venues, so I can't tell which pricing document you want. Tell me the venue's name "
+                    "and I'll put its card, with the pricing PDF, first.")
+        status = "source_no_venue"
+    else:
+        text_out = NO_VENUE_FOR_SOURCE
+        status = "source_no_venue"
+    result = {"text": text_out, "cards": cards, "chips": chips, "more_cards": [], "search_filters": {},
+              "notes_saved": [], "widgets": [], "dropped_unverified_ids": [],
+              "lookup": {"status": status, "query": (card or {}).get("name") or ""}, "venue_request": None}
+    if _detail(paid, access) == "free":
+        result = free_mode.sanitize_result(result)
+        result.pop("price_redactions", None)
+    ms = int((time.time() - t0) * 1000)
+    _submit_usage(dict(base, status="ok", counted_as_free=counted_free, model="lookup",
+                       input_tokens=0, cache_read_tokens=0, cache_write_tokens=0, output_tokens=0,
+                       tool_calls=0, cost_usd=0, latency_ms=ms, tools="lookup:" + status, categories="venue"))
+    used = rows + ([{"status": "ok", "kind": "refine", "counted_as_free": True, "tools": "lookup:" + status}]
+                   if counted_free else [])
+    _POOL.submit(xano.mp_track, user["id"], "rec_server_request", {
+        "kind": "lookup", "status": "ok", "forever": xano.has_forever(user), "beta_member": paid, "has_access": access,
+        "source": "rec_service", "cost_usd": 0, "latency_s": round(ms / 1000, 2), "cards": len(result["cards"]),
+        "lookup_status": status, "price_locked": not access,
+        "free_refines_left": guards.free_refines_left(paid, used, feedback_given), **_ww_props(user)})
     return dict(result, paid=paid, has_access=access,
                 **_counters("refine", paid, rows, counted_free, feedback_given, access, row_tools="lookup:" + status,
                             spent=not config.LOOKUP_NO_LIMIT))
@@ -1630,7 +1741,7 @@ def _refine_in_chat(token, user, chat, text, background, tracker=None, quote=Non
     if out is None and not (answered or is_chip or quote):
         out = _lookup_fast(
         token, user, text, last_a, chat["id"], tracker, repeat=repeat, fit_chip=fit_chip,
-        chat_states=(_active_filters(history).get("states") or ()) if config.DID_YOU_MEAN else ())
+        chat_states=(_active_filters(history).get("states") or ()) if config.DID_YOU_MEAN else (), history=history)
     if out is None:
         msgs, kw = _model_inputs(history, text)
         if quote and msgs and msgs[-1].get("role") == "user":   # model-only: the stored turn stays the short question
@@ -1713,6 +1824,8 @@ def _page_venue(user, text, fresh):
         return text, None
     surface = xano.SURFACE.get() or ""
     m = _PAGE_V.search(surface)
+    if config.DEAD_END_FIXES and not dead_ends.page_vendor_idx(surface):
+        m = None             # REC_DEAD_END_FIXES: "?v=undefined" / empty / 0 is no page venue
     pat = _THIS_VENUE if not (fresh and _THIS_ONE.search(text)) else _THIS_ONE
     if not (surface.startswith("bubble:") and m and pat.search(text)):
         return text, None
@@ -2507,6 +2620,8 @@ def open_pdf(body: PdfBody, authorization: str = Header(None)):
     views_left, last_free}; 404 no_pdf when the vendor has no PDF link (the card then opens the vendor page)."""
     token, user = _auth(authorization)
     vid = (body.vendor_id or "").strip()
+    if config.DEAD_END_FIXES:
+        vid = dead_ends.real_id(vid) or ""      # the page can send the literal "undefined" when its variable is unset
     if not vid:
         raise HTTPException(400, "vendor_id required")
     try:
@@ -2578,6 +2693,8 @@ def pdf_counts(body: PdfCountsBody, authorization: str = Header(None)):
     ids = []
     for v in body.vendor_ids or []:
         v = str(v or "").strip()[:20]
+        if config.DEAD_END_FIXES:
+            v = dead_ends.real_id(v) or ""
         if v and v not in ids:
             ids.append(v)
     ids = ids[:12]

@@ -30,6 +30,7 @@ from anthropic import beta_tool
 
 import config
 import cost_tools
+import dead_ends
 import estimate
 import free_mode
 import lookup
@@ -246,6 +247,8 @@ def system_prompt(listings=None):
         text += "\n\n" + SOURCES_RULES
     if config.DIRECT_ANSWER:
         text += "\n\n" + DIRECT_ANSWER_RULES
+    if config.DEAD_END_FIXES:
+        text += "\n\n" + dead_ends.DEAD_END_RULES
     return text
 
 

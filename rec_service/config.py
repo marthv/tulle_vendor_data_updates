@@ -386,6 +386,13 @@ SOURCED_ANSWERS = os.environ.get("REC_SOURCED_ANSWERS", "1") == "1"
 # assistant_usage/): appends DIRECT_ANSWER_RULES (answer in the first sentence; a stated limit or correction is a search
 # edit, never a venue name; no questions back for facts already known). "0" (default) = the prompt is exactly as before.
 DIRECT_ANSWER = os.environ.get("REC_DIRECT_ANSWER", "0").strip() == "1"
+# DEAD-END FIXES (2026-12-08; study: tulletogether/.claude/decisions_2026-12-07/assistant_usage/): ONE flag for three fixes (dead_ends.py).
+# (1) a request for the SOURCE document ("the actual pdf, not the AI summary", "where does this number come from") is answered
+# with the venue's card and its Open pricing PDF control (venue named, else the vendor page's, else the last one discussed; a
+# page venue id that is "undefined" counts as none); (2) "nevermind", "start over", "exclude New York City" are never sent to
+# the venue-name lookup; (3) DEAD_END_RULES in the prompt: no bare refusals (what I cannot do, what I can, one next step).
+# "0" (default) = prompts, tool lists and responses are exactly as before.
+DEAD_END_FIXES = os.environ.get("REC_DEAD_END_FIXES", "0").strip() == "1"
 # SPEED FLAGS (2026-12-07, study: tulletogether/.claude/decisions_2026-12-07/speed/plan/ASSISTANT_FINDINGS.md). All default to
 # today's behaviour; each is switched on separately by a Railway variable after its own check.
 # REC_CACHE_TTL=1h: the prompt-cache entry (tools + system, ~17k tokens) lives 1 hour instead of 5 minutes. Production traffic
