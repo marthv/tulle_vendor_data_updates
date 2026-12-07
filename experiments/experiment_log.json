@@ -7585,6 +7585,25 @@
       ],
       "source": "weweb",
       "ref": "tulletogether .claude/ops_2026-12-01/DESIGN_PROGRAMME.md, entry 2026-12-07 ~04:00 UTC"
+    },
+    {
+      "date": "2026-12-07",
+      "what": "Production publish 07:19 UTC (WeWeb build 1445): pages no longer wait on the upgrade-offer and access-tier calls at start-up (both run in the background); free AI Assistant card uses a phone-sized GIF on phones; 'Take a Tulle Tour' buttons hidden in the desktop rail and phone menu (automatic tours unchanged).",
+      "affects": [
+        "EXP-2026-11-planner-context-first",
+        "EXP-2026-11-pdf-limit-soft-redirect",
+        "EXP-2026-11-free-budget-fit",
+        "EXP-2026-11-onboarding-try-it",
+        "EXP-2026-11-signup-ad-attribution",
+        "EXP-2026-12-referral-link",
+        "EXP-2026-11-price-report-v2",
+        "EXP-2026-11-welcome-subject",
+        "EXP-2026-11-mobile-filter-chips",
+        "EXP-2026-12-planner-members-only",
+        "EXP-2026-12-ny-ads-light-landing-page"
+      ],
+      "source": "weweb_publish",
+      "ref": "cacheVersion 1445; main-BjNHWECj.js"
     }
   ]
 }
