@@ -6742,8 +6742,8 @@
     {
       "id": "EXP-2026-12-planner-members-only",
       "category": "Pricing & payments",
-      "name": "Planner for members only: banner, prompts and nav tabs hidden from free couples",
-      "status": "planned",
+      "name": "AI Assistant for members only: free couples see a landing card with a demo and View Plans",
+      "status": "live",
       "themes": [
         "planner",
         "paywall"
@@ -6751,19 +6751,24 @@
       "goal": "Owner 2026-12-01: payment rate test. Hide the Planner entirely from couples without paid access and show it again as soon as they pay. We are testing the visibility of the Planner banner and the additional nav tabs.",
       "primary_metric": "Real payments per day (owner bar 4.5 a day)",
       "guardrail": "Share of new sign-ups paying within 7 days; pricing PDF opened within 1 day of sign-up",
-      "start_date": null,
+      "start_date": "2026-12-07",
       "end_date": null,
-      "review_date": "2026-12-08",
-      "dates_note": "Built in the WeWeb editor 2026-12-01; owner previewed gated and unlocked views and the purchase-complete page; published to STAGING 2026-12-01 (build 1411, verified from staging page data) for Kate and Des to QA. Goes live at the owner's production publish (start_date and assignment.post_start to be filled with the real time). Owner 2026-12-01: NO server gate - the rec-engine keeps the free allowance (3 questions, then 1 a day) for anyone who still reaches it; count those at the day-7 read. Day-7 read is directional; the call is at 28 days.",
+      "review_date": "2027-01-04",
+      "dates_note": "Built in the WeWeb editor 2026-12-01; owner previewed gated and unlocked views and the purchase-complete page; published to STAGING 2026-12-01 (build 1411, verified from staging page data) for Kate and Des to QA. Goes live at the owner's production publish (start_date and assignment.post_start to be filled with the real time). Owner 2026-12-01: NO server gate - the rec-engine keeps the free allowance (3 questions, then 1 a day) for anyone who still reaches it; count those at the day-7 read. Day-7 read is directional; the call is at 28 days. LIVE 2026-12-07 03:56:15 UTC (page HTML Last-Modified on www.tulletogether.app; page data cacheVersion 1443). Day-7 look 2026-12-14; call 2027-01-04 (28 days) against the owner's bar of 126 or more real payments (4.5 a day). Not in rotation (the 3 slots are full).",
       "design": "pre/post (no holdout): every couple without paid access gets the change.",
-      "results": [],
+      "results": [
+        {
+          "date": "2026-12-07",
+          "note": "Marked live. Verified 2026-12-07 05:15 UTC from www.tulletogether.app and tulletogether.app page data: the /planner page carries the landing card with both demo GIF files; Discovery carries the phone title fix. Seen rendered on STAGING only (same build): free card on desktop. UNVERIFIED in production: rendered pages, and that every other Assistant entry point is hidden for a free couple (last checked on staging 2026-12-01). Known fault at launch: on phones the card loads the larger desktop GIF, not the phone one; fixed in the editor, needs one more publish."
+        }
+      ],
       "decision": "",
       "owner": "Vivek",
       "launched_by": "Claude Code",
       "tier": "money",
       "bucket": "payment_funnel",
       "in_rotation": false,
-      "what_changed": "For couples without paid access: the Planner banner and prompts (floating chat, Discovery ask bar, phone top-bar link, zero-results question box, venue and vendor 'ask' buttons, Compare pill, Cost Research row), the Planner nav tabs (desktop and phone menu) and the two Assistant cards in 'Take a Tulle Tour' are hidden; /planner shows a card 'The Planner is part of membership' with View Plans. My wedding stays open to them. Paying couples see everything as before. Same publish: purchase-complete page gives every visitor a clear message and a useful button, and opens the Planner with a full page load after a confirmed payment.",
+      "what_changed": "LIVE since the 2026-12-07 03:56 UTC production publish. For couples without paid access the AI Assistant entry points built on 2026-12-01 are hidden (floating chat, Discovery ask bar, phone top-bar link, zero-results question box, venue and vendor 'ask' buttons, Compare pill, Cost Research row, nav tabs, two tour cards), and /planner shows a landing card: heading 'Find venues that fit your budget', a short looping demo of the Assistant answering (GIF), and a lavender View Plans button. My wedding stays open to them. Paying couples see the Assistant as before. Same publish: the design facelift (CLAUDE.md section 5), the purchase-complete page changes, built-in photos on the Assistant's start tiles, and a fix for phone Discovery vendor titles (no sideways slide; wrap to two lines). No server gate (owner 2026-12-01): rec-engine keeps the free allowance for anyone who still reaches it.",
       "links": [
         ".claude/ops_2026-12-01/status_T2.md (tulletogether)",
         ".claude/decisions_2026-11-30/hide_planner_for_free_qa.md",
@@ -6815,7 +6820,7 @@
           "2026-11-02",
           "2026-11-29"
         ],
-        "post_start": null
+        "post_start": "2026-12-07T03:56:15Z"
       },
       "planned_days": 28,
       "max_days": 35,
@@ -6827,7 +6832,9 @@
         "Texas-only Forever back to $135 the same day (about 1 in 10 sign-ups): report with and without Texas-only",
         "December seasonality: Nov 2025 ran about 22% below Sep-Oct; the weeks of 12-22 and 12-29 had 22 and 25 payments",
         "EXP-2026-11-planner-context-first, EXP-2026-11-free-budget-fit and the planned bubble test lose their free traffic at this publish",
-        "EXP-2026-11-pdf-limit-soft-redirect stays on (owner 2026-12-01): same free couples, same payment funnel"
+        "EXP-2026-11-pdf-limit-soft-redirect stays on (owner 2026-12-01): same free couples, same payment funnel",
+        "The design facelift went live in the same publish (2026-12-07): every signed-in page looks different, so a payment change cannot be pinned on the members-only change alone",
+        "NY Meta ads moved to the light landing page on 2026-12-06 (EXP-2026-12-ny-ads-light-landing-page): sign-up mix and volume may shift"
       ],
       "framework_version": 2
     },
@@ -7559,6 +7566,25 @@
       ],
       "source": "xano",
       "ref": "revert_geo_pricing.py --tx-off"
+    },
+    {
+      "date": "2026-12-07",
+      "what": "Production publish 03:56 UTC (page data cacheVersion 1443): design facelift on all signed-in pages (one green, Sora, new cards, buttons and loading spinner; 'See Pricing' rows; rainbow 'Ask the Assistant' pill), AI Assistant members-only with a demo landing card for free couples, purchase-complete page changes, built-in photos on the Assistant start tiles, phone Discovery titles no longer slide. Undo: restore from the WeWeb backups in tulletogether .claude/xano_backups (weweb_* 2026-12-01 to 2026-12-06) and publish.",
+      "affects": [
+        "EXP-2026-11-planner-context-first",
+        "EXP-2026-11-pdf-limit-soft-redirect",
+        "EXP-2026-11-free-budget-fit",
+        "EXP-2026-11-onboarding-try-it",
+        "EXP-2026-11-signup-ad-attribution",
+        "EXP-2026-12-referral-link",
+        "EXP-2026-11-price-report-v2",
+        "EXP-2026-11-welcome-subject",
+        "EXP-2026-11-mobile-filter-chips",
+        "EXP-2026-12-planner-members-only",
+        "EXP-2026-12-ny-ads-light-landing-page"
+      ],
+      "source": "weweb",
+      "ref": "tulletogether .claude/ops_2026-12-01/DESIGN_PROGRAMME.md, entry 2026-12-07 ~04:00 UTC"
     }
   ]
 }
