@@ -7615,6 +7615,17 @@
       ],
       "source": "rec_engine_flag",
       "ref": "f52ec44; tulletogether .claude/decisions_2026-12-07/assistant_usage/replay"
+    },
+    {
+      "date": "2026-12-07",
+      "what": "AI Assistant speed: REC_CACHE_TTL=1h on rec-engine about 17:06 UTC (commit 212bf5c; three other speed flags shipped default off). The prompt cache now lives 1 hour instead of 5 minutes; the prompt and answers are unchanged, only how long questions wait and what they cost. Expected (estimate from production gaps): share of questions that rebuild the cache falls from 51-58% to about 11%. Check: share of table 79 refine rows with cache_write_tokens > 0 over a day. Undo: remove REC_CACHE_TTL.",
+      "affects": [
+        "EXP-2026-11-planner-context-first",
+        "EXP-2026-11-free-budget-fit",
+        "EXP-2026-12-planner-members-only"
+      ],
+      "source": "rec_engine_flag",
+      "ref": "212bf5c; tulletogether .claude/decisions_2026-12-07/speed/plan/ASSISTANT_FINDINGS.md"
     }
   ]
 }
