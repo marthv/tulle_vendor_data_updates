@@ -7604,6 +7604,17 @@
       ],
       "source": "weweb_publish",
       "ref": "cacheVersion 1445; main-BjNHWECj.js"
+    },
+    {
+      "date": "2026-12-07",
+      "what": "AI Assistant: REC_DIRECT_ANSWER=1 on rec-engine about 07:50 UTC (commit f52ec44): prompt rules that put the answer in the first sentence. Shipped on the owner's word after a blind replay of 94 held-out questions: direct answers 93 of 94 vs 85 of 94 before (+8.5 points; the 10-point bar was missed). Undo: set REC_DIRECT_ANSWER=0.",
+      "affects": [
+        "EXP-2026-11-planner-context-first",
+        "EXP-2026-11-free-budget-fit",
+        "EXP-2026-12-planner-members-only"
+      ],
+      "source": "rec_engine_flag",
+      "ref": "f52ec44; tulletogether .claude/decisions_2026-12-07/assistant_usage/replay"
     }
   ]
 }
