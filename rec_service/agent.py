@@ -249,7 +249,20 @@ def system_prompt(listings=None):
         text += "\n\n" + DIRECT_ANSWER_RULES
     if config.DEAD_END_FIXES:
         text += "\n\n" + dead_ends.DEAD_END_RULES
+    if config.COMPARE_MEMORY:
+        text += "\n\n" + COMPARE_MEMORY_RULES
     return text
+
+
+# Appended to SYSTEM when config.COMPARE_MEMORY (2026-12-08): a typed follow-up after Compare stays on the compared venues.
+COMPARE_MEMORY_RULES = (
+    "COMPARED VENUES: an earlier assistant turn may hold a block starting \"[Compared side by side\" - the venues the couple "
+    "compared with the Compare tool, with their vendor_ids and the figures that tool showed. Those venues count as venues "
+    "you got from a tool in this conversation: use their vendor_id with venue_details and estimate_cost, and state a figure "
+    "only from that block or a tool result. A follow-up such as \"what about a Friday\", \"which is cheaper\", \"what about "
+    "the second one\" is about THOSE venues: answer it with them and do NOT search for other venues, unless the couple names "
+    "another venue or asks for new ones. A block that says exact prices are in each pricing PDF has no figures: never "
+    "give a price for those venues from it.")
 
 
 def _nearby_note(state):

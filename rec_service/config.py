@@ -389,6 +389,14 @@ PHOTO_FIRST_USER_IDS = _int_set(os.environ.get("REC_PHOTO_FIRST_USER_IDS", ""))
 # COMPARE ANY CATEGORY (owner 2026-11-26): Compare and Our pick work within ANY one category (photographers with
 # photographers, florists with florists...), never mixed. Needs the compare arm like the rest. 0 = venues only, as before.
 COMPARE_ANY_CATEGORY = os.environ.get("REC_COMPARE_ANY_CATEGORY", "0").strip() == "1"
+# COMPARE MEMORY (2026-12-08): a typed question after a Compare lost the comparison (a tester, prod 12-08: Compare ran with no
+# chat, so nothing was saved, then the question started a NEW chat and answered about other venues; and even when a Compare
+# IS saved the model read back only "Here are A and B side by side"). With REC_COMPARE_MEMORY=1: (1) POST /rec/tool
+# compare_picked with no chat_id starts a chat, saves the two turns and returns its chat_id; (2) the model reads a compact
+# block of the compared venues (vendor_ids + the widget's own figures, words only for a couple with no exact prices) and
+# those ids count as venues "returned by a tool in this conversation"; (3) one prompt line keeps follow-ups on them.
+# OFF by default: every response and model input is exactly as before.
+COMPARE_MEMORY = os.environ.get("REC_COMPARE_MEMORY", "0").strip() == "1"
 # SOURCED ANSWERS (owner 2026-11-07: "I really really don't want to hallucinate, so I want very clear sources"): venue
 # questions beyond price are answered from venue_details (PDF facts, vibes, description, Google reviews) and, for full
 # members, the web; every answer lists its sources and a web source must be a URL the search returned this request.

@@ -660,3 +660,61 @@ def summary_text(w):
         est = any((v.get("cost") or {}).get("estimated") for v in w["venues"])
         return "Here are %s side by side for %d guests.%s" % (_and(names), w["guests"], " Estimated parts are marked." if est else "")
     return "Here are %s side by side for %d guests. Their exact prices are in each venue's pricing PDF." % (_and(names), w["guests"])
+
+
+# ---------------------------------------------------------------- what the model reads back (REC_COMPARE_MEMORY)
+
+_SOURCE_WORDS = {"pdf": "this venue's PDF", "estimate": "estimate", "missing": "not listed"}
+
+
+def vendor_ids_of(w):
+    """The vendor_ids a stored side by side compared, in the order shown."""
+    if not isinstance(w, dict) or w.get("type") != TYPE:
+        return []
+    return [str(v["vendor_id"]) for v in w.get("venues") or [] if isinstance(v, dict) and v.get("vendor_id")]
+
+
+def _line_text(r):
+    amt, src = _int(r.get("amount")), _SOURCE_WORDS.get(r.get("source"), "not listed")
+    if r.get("included"):
+        return "%s included (%s)" % (r.get("label"), src)
+    if r.get("source") == "missing" and not amt:
+        return "%s not listed" % r.get("label")
+    return "%s %s (%s)" % (r.get("label"), _money(amt), src)
+
+
+def model_block(w, full_ok=False):
+    """A short factual block for the model to read on every later turn of a chat holding this side by side, built from the
+    stored widget alone (no new numbers). full_ok False (a couple with no exact prices NOW) or a words-level widget: names,
+    ids and the how-it-compares words only, never a dollar figure. "" when `w` is not a side by side."""
+    if not isinstance(w, dict) or w.get("type") != TYPE:
+        return ""
+    if not (w.get("level") == "full" and full_ok):
+        w = lock(w)          # a whitelist: nothing but words, whatever the stored row holds
+    full = w.get("level") == "full"
+    venue_kind = (w.get("category") or "Venue") == "Venue"
+    rows = []
+    for v in w.get("venues") or []:
+        if not isinstance(v, dict) or not v.get("vendor_id"):
+            continue
+        bits = [x for x in (v.get("place"),) if x]
+        if venue_kind and v.get("seats"):
+            bits.append("seats %s" % v["seats"])
+        c = v.get("cost") if full else None
+        if c:
+            bits.append("total %s before tax and gratuity for %s guests" % (_money(c.get("total") or 0), c.get("guests") or w.get("guests")))
+            bits += [_line_text(r) for r in c.get("lines") or []]
+        elif full and venue_kind:
+            bits.append("no pricing breakdown")
+        words = [("%s %s" % (r.get("label"), r.get("word"))) for r in v.get("words") or [] if r.get("word")]
+        if words and not full:
+            bits.append("vs typical: " + ", ".join(words))
+        rows.append("- %s (%s)%s" % (v.get("name") or "", v["vendor_id"], ": " + "; ".join(bits) if bits else ""))
+    if not rows:
+        return ""
+    head = "[Compared side by side%s (Compare tool; same vendor_ids for follow-ups):" % (
+        " for %s guests" % w["guests"] if venue_kind and w.get("guests") else "")
+    tail = "Vendors shown: " + "; ".join("%s (%s)" % (v.get("name") or "", v["vendor_id"])
+                                         for v in w.get("venues") or [] if isinstance(v, dict) and v.get("vendor_id"))
+    foot = "" if full else " Exact prices are in each pricing PDF."
+    return head + "\n" + "\n".join(rows) + foot + "\n" + tail + "]"

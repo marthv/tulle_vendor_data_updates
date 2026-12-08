@@ -162,13 +162,20 @@ def _submit_usage(row):
 
 
 
-def _turn_for_model(t):
+def _turn_for_model(t, compare_full=False):
     """What the model reads back for a stored turn. Assistant turns carry the venues that were shown
     (name + vendor_id), so 'which of those is cheapest?' works across turns and across visits."""
     text = t["text"] or ""
     if t["role"] == "assistant" and t["cards"]:
         shown = "; ".join("%s (%s)" % (c.get("name"), c.get("vendor_id")) for c in t["cards"])
         text = (text + "\n[Vendors shown: " + shown + "]").strip()
+    if config.COMPARE_MEMORY and t["role"] == "assistant":
+        # REC_COMPARE_MEMORY: a stored side by side is read back as its venues + the figures it showed (words only unless
+        # this couple has exact prices NOW), so a follow-up stays on them. No widget: nothing is added.
+        for w in t.get("widgets") or []:
+            blk = compare.model_block(w, full_ok=compare_full)
+            if blk:
+                text = (text + "\n" + blk).strip()
     if t["role"] == "assistant" and t.get("chips"):
         # The prompt says "don't repeat a chip from earlier in the chat" - the model can only follow it
         # if it sees them (2026-10-04: user 31797 got "Is this a good price for California?" 5 times).
@@ -310,13 +317,21 @@ def _carry_stated_guests(out, text, history):
         out["stated_guests"] = g
 
 
-def _model_inputs(history, text):
-    """(messages, agent.run kwargs) for a typed question in a stored conversation."""
+def _model_inputs(history, text, user=None):
+    """(messages, agent.run kwargs) for a typed question in a stored conversation. `user` is read only with
+    REC_COMPARE_MEMORY, and only when the chat holds a side by side (exact prices need a plan + ep230 entitlement NOW)."""
+    cfull = False
+    if config.COMPARE_MEMORY and user is not None and any(
+            isinstance(w, dict) and w.get("type") == compare.TYPE for t in history for w in t.get("widgets") or []):
+        try:
+            cfull = bool(xano.has_paid_access(user) and xano.pi_entitled(user))
+        except Exception:
+            cfull = False     # unknown = words only
     # The stored conversation starts with the opening picks (an assistant turn), so restate the
     # opening ask in front of it: the model needs a user turn first.
     # (A chat started from a typed question already begins with a user turn.)
     msgs = [{"role": "user", "content": OPENING_ASK}] if history and history[0]["role"] == "assistant" else []
-    msgs += [_turn_for_model(t) for t in history]
+    msgs += [_turn_for_model(t, cfull) if cfull else _turn_for_model(t) for t in history]
     msgs = msgs[-(HISTORY_TURNS - 1):] if len(msgs) >= HISTORY_TURNS else msgs
     if msgs and msgs[0]["role"] != "user":
         msgs = msgs[1:]
@@ -326,6 +341,8 @@ def _model_inputs(history, text):
     # are left out of new searches unless asked for (2026-10-14).
     prior = [c.get("vendor_id") for t in history if t["role"] == "assistant"
              for c in (t.get("cards") or []) + (t.get("more_cards") or [])]
+    if config.COMPARE_MEMORY:      # compared venues may be looked up and shown again, like venues this chat showed as cards
+        prior += [v for t in history if t["role"] == "assistant" for w in t.get("widgets") or [] for v in compare.vendor_ids_of(w)]
     return msgs, {"prior_vendor_ids": [v for v in prior if v], "active_filters": _active_filters(history)}
 
 
@@ -1778,7 +1795,7 @@ def _refine_in_chat(token, user, chat, text, background, tracker=None, quote=Non
         token, user, text, last_a, chat["id"], tracker, repeat=repeat, fit_chip=fit_chip,
         chat_states=(_active_filters(history).get("states") or ()) if config.DID_YOU_MEAN else (), history=history)
     if out is None:
-        msgs, kw = _model_inputs(history, text)
+        msgs, kw = _model_inputs(history, text, user)
         if quote and msgs and msgs[-1].get("role") == "user":   # model-only: the stored turn stays the short question
             msgs = msgs[:-1] + [dict(msgs[-1], content=msgs[-1]["content"] + quote_block(quote, str(quote.get("_file_name") or "")))]
         out = _run_guarded("refine", token, user, msgs, chat["id"], prior_ids=kw["prior_vendor_ids"],
@@ -2250,6 +2267,7 @@ def run_tool(body: ToolBody, background: BackgroundTasks, authorization: str = H
         _chat_used(body.chat_id)
     access = xano.has_paid_access(user)
     paid = xano.beta_member(user)
+    new_chat_key = None     # REC_COMPARE_MEMORY: set when this tap started (or re-found) its own chat
     # Owner 2026-11-27 (reverses T0-53 for these taps): a couple with no plan gets the same free answer on a photo-first
     # page as anywhere else - market averages for their state and guests, their own budget - via free_mode.widget, which
     # never carries a venue's own PDF price. "What it costs" for a venue (cost_lines) and the side by side stay words-only.
@@ -2288,18 +2306,28 @@ def run_tool(body: ToolBody, background: BackgroundTasks, authorization: str = H
     # No chat history is read here (one more Xano call per tap); the next typed reply's de-dupe sees these chips.
     chips = (compare.picker_chips(widget) if widget.get("type") == compare.PICKER
              else tool_chips(name, free=not access, widget=widget))
+    reused = False
+    if picked and not chat and config.COMPARE_MEMORY:
+        # REC_COMPARE_MEMORY: the Compare ran with no conversation (a bubble on a venue page, a fresh screen, the venue page's
+        # own Compare pill), so nothing was saved and the typed follow-up started a NEW chat about other venues (prod
+        # 2026-12-08). Start the conversation here, once, and hand its id back so the page sends it with the next question.
+        chat, reused = _tool_chat(user, ids, (body.args or {}).get("guests"), "Compare these venues"
+                                  if (widget.get("category") or "Venue") == "Venue" else "Compare these")
+        if chat:
+            base["chat_id"] = chat["id"]
+            new_chat_key = chat["id"]
     ms = int((dt.datetime.now(dt.timezone.utc) - t0).total_seconds() * 1000)
     _submit_usage(dict(base, status="ok", latency_ms=ms))
     _POOL.submit(xano.mp_track, user["id"], "rec_server_request", {
         "kind": "tool_" + name, "status": "ok", "forever": xano.has_forever(user), "beta_member": paid,
         "has_access": access, "source": "rec_service", "cost_usd": 0, "latency_s": round(ms / 1000.0, 1),
-        "widget": widget.get("type"), "locked": bool(widget.get("locked")), "chat_id": int(body.chat_id or 0),
+        "widget": widget.get("type"), "locked": bool(widget.get("locked")), "chat_id": new_chat_key or int(body.chat_id or 0),
         "search_arm": railway_search.arm(user.get("id"))})
     label = TOOL_LABELS[name]
     if picked and (widget.get("category") or "Venue") != "Venue":   # REC_COMPARE_ANY_CATEGORY: not "venues"
         label = "Compare these"
-    sheet_log.event(user, "Used a quick action", label, text, int(body.chat_id or 0))
-    if chat:
+    sheet_log.event(user, "Used a quick action", label, text, new_chat_key or int(body.chat_id or 0))
+    if chat and not reused:
         def persist():   # same order as a typed question: the quick action, then the answer with its widget
             xano.add_message(chat["id"], "user", label)
             xano.add_message(chat["id"], "assistant", text, [{"meta": "widget", "widget": widget}], chips)
@@ -2307,6 +2335,33 @@ def run_tool(body: ToolBody, background: BackgroundTasks, authorization: str = H
         background.add_task(persist)
     return {"tool": name, "text": text, "widgets": [widget], "chips": [] if config.OPEN_ENDED else chips, "chat_id": chat["id"] if chat else None,
             "price_locked": not access}
+
+
+_RECENT_TOOL_CHAT = {}        # user_id -> (chat_id, key, time): a Compare tapped twice in a row is ONE chat
+
+
+def _tool_chat(user, ids, guests, title):
+    """REC_COMPARE_MEMORY: (chat row, already_saved) for a Compare with no chat_id. The same venues and guest count by the
+    same couple within RECENT_OPENING_S, in a chat nobody has written in since, return that chat (its two turns are already
+    stored: a double tap or a second mount makes no second chat). Else a new chat. A Xano failure -> (None, False): the
+    response is exactly today's (no chat_id)."""
+    key = (tuple(sorted(str(i) for i in ids)), str(guests or ""))
+    now = time.time()
+    with _RECENT_LOCK:
+        rec = _RECENT_TOOL_CHAT.get(user["id"])
+        if rec and rec[1] == key and now - rec[2] <= RECENT_OPENING_S and rec[0] not in _USED_CHATS:
+            return {"id": rec[0]}, True
+    try:
+        chat = xano.create_chat(user["id"], title)
+    except Exception as e:
+        print("compare chat:", repr(e)[:160])
+        return None, False
+    with _RECENT_LOCK:
+        _RECENT_TOOL_CHAT[user["id"]] = (int(chat["id"]), key, now)
+        if len(_RECENT_TOOL_CHAT) > 5000:
+            for k in [k for k, v in _RECENT_TOOL_CHAT.items() if now - v[2] > RECENT_OPENING_S]:
+                _RECENT_TOOL_CHAT.pop(k, None)
+    return chat, False
 
 
 class PickBody(BaseModel):
