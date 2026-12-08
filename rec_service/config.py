@@ -465,3 +465,9 @@ VENDOR_PRICES_URL = API_SEARCH_GROUP + "/pdfdata/vendor_prices"
 # from (the member's own place, guests, budget, saved venues, last chat), no model call. OFF by default: with
 # REC_PICKUP=0 the route answers 404 and nothing else changes.
 PICKUP = os.environ.get("REC_PICKUP", "0").strip() == "1"
+
+# NEUTRAL PRICE WORDING (2026-12-08, owner rule: price is never framed as good or bad). A venue answer said "This sits at the
+# expensive end for New York" (Xano's pricing-panel band sentence, passed through) and "(955% of your budget)" (estimate.label).
+# 1 = the band sentence is rebuilt from its own numbers ("above the typical New York range ($221 to $661 a guest ...)") and a
+# total far above the budget is stated as "about 9.6 times your budget of $X" instead of a giant percentage. 0 = as before.
+NEUTRAL_PRICE_WORDING = os.environ.get("REC_NEUTRAL_PRICE_WORDING", "0").strip() == "1"

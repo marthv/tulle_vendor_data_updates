@@ -14,6 +14,8 @@ A line the venue's PDF doesn't give is filled with the panel's own estimate (all
 estimate. Tax is shown separately, only when the venue states its rate.
 """
 
+import re
+
 import config
 
 DEFAULT_SERVICE_PCT = 20
@@ -171,6 +173,60 @@ def _fmt_pct(p):
     return ("%g" % p)
 
 
+BUDGET_TIMES_FROM = 1.5     # REC_NEUTRAL_PRICE_WORDING: above 150% of the budget, say "N times" instead of a percentage
+
+
+def budget_phrase(total, budget):
+    """How a total sits against the couple's own budget, stated plainly. '' without both figures.
+    Flag off: '(75% of your budget)' always (so 955% was printed). Flag on: the percentage up to 150%, then
+    'about 9.6 times your budget of $4,000' - a real ratio, only stated in words a person reads."""
+    if not budget or not total or budget <= 0:
+        return ""
+    ratio = float(total) / float(budget)
+    if not config.NEUTRAL_PRICE_WORDING:
+        return " (%d%% of your budget)" % round(100.0 * ratio)
+    if ratio > BUDGET_TIMES_FROM:
+        n = ("%d" % round(ratio)) if ratio >= 10 else ("%.1f" % ratio).rstrip("0").rstrip(".")
+        return " (about %s times your budget of %s)" % (n, _money(budget))
+    return " (%d%% of your budget)" % round(100.0 * ratio)
+
+
+def neutral_band_sentence(band, fallback=None):
+    """REC_NEUTRAL_PRICE_WORDING: the pricing panel's band sentence ('sits at the expensive end for New York') says
+    price is good or bad. Rebuilt from the band's own numbers, position stated as a place on the range, never a grade.
+    Returns fallback (the original sentence) when the band has no position to state or no wording problem."""
+    band = band or {}
+    orig = band.get("sentence") or fallback
+    if not config.NEUTRAL_PRICE_WORDING:
+        return orig
+    pos = (band.get("position") or "").lower()
+    if not (_BAND_BANNED.search(orig or "") or pos in _BAND_HIGH or pos in _BAND_LOW):
+        return orig
+    where = band.get("scope_label") or "this state"
+    lo, hi = band.get("p25"), band.get("p75")
+    comp = band.get("basis") == "component"
+    unit = "" if comp else " a guest"
+    prefix = "Based on its rental fee alone, " if band.get("basis_component") == "venue_fee" else ""
+    rng = (" (%s to %s%s)" % (_money(lo), _money(hi), unit)) if lo and hi else ""
+    n = band.get("n_spaces")
+    src = (", the middle half of %d spaces with pricing on Tulle" % n) if isinstance(n, int) and n > 0 else ""
+    rng = rng[:-1] + src + ")" if rng and src else rng
+    if pos in _BAND_HIGH:
+        word = "above"
+    elif pos in _BAND_LOW:
+        word = "below"
+    else:
+        return orig
+    out = "%sthis is %s the typical %s range%s." % (prefix, word, where, rng)
+    return out[0].upper() + out[1:]
+
+
+_BAND_BANNED = re.compile(r"(expensive|cheap\w*|inexpensive|pricey|pricier|affordable|steep|bargain|luxury|"
+                          r"budget[- ]friendly|great value|good value)", re.I)
+_BAND_HIGH = {"luxury", "expensive", "high", "above", "premium", "upper"}
+_BAND_LOW = {"budget", "cheap", "low", "below", "value", "affordable", "inexpensive"}
+
+
 def label(e, budget=0):
     """One line for a card / reason: 'About $37,300 for 160 guests before tax and gratuity'."""
     if not e:
@@ -179,8 +235,20 @@ def label(e, budget=0):
     if any(l.get("minimum_only") for l in e.get("lines") or []):
         s += ", with food at its minimum spend (it may cost more)"
     if budget:
-        s += " (%d%% of your budget)" % round(100.0 * e["total_before_tax_and_gratuity"] / budget)
+        s += budget_phrase(e["total_before_tax_and_gratuity"], budget)
     return s
+
+
+def _share(out, total, budget):
+    """share_of_budget_pct as before; flag on and far above the budget: the ratio in words, no percentage the model could print."""
+    if config.NEUTRAL_PRICE_WORDING and budget and float(total) / budget > BUDGET_TIMES_FROM:
+        out["times_your_budget"] = round(float(total) / budget, 1)
+        out["your_budget"] = int(budget)
+        out["say_budget"] = ("State it as 'about %s times your budget of %s' or give the two dollar figures; "
+                             "never as a percentage over 150%%." % (("%d" % round(total / budget)) if total / budget >= 10
+                                                                    else ("%.1f" % (total / budget)).rstrip("0").rstrip("."), _money(budget)))
+    elif budget:
+        out["share_of_budget_pct"] = round(100.0 * total / budget)
 
 
 def summary(e, budget=0):
@@ -192,7 +260,7 @@ def summary(e, budget=0):
     if any(l.get("minimum_only") for l in e.get("lines") or []):
         out["food_is_only_the_minimum"] = "The PDF gives a food minimum and no per-guest price: say food may cost more."
     if budget:
-        out["share_of_budget_pct"] = round(100.0 * e["total_before_tax_and_gratuity"] / budget)
+        _share(out, e["total_before_tax_and_gratuity"], budget)
     if e.get("priced_at_guest_minimum"):
         out["priced_at_guest_minimum"] = e["priced_at_guest_minimum"]
     if e.get("total_with_tax"):

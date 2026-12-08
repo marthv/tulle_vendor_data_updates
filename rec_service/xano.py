@@ -518,7 +518,7 @@ def venue_pricing(token, vendor_id, paid):
             for c in sp.get("components", []) if c.get("key") != "total"]
     band = sp.get("band") or {}
     return {"vendor_id": vendor_id, "headline": sp.get("headline_prefix"), "guest_minimum": sp.get("guest_floor"),
-            "verdict": band.get("sentence"), "lines": rows, "source_note": sp.get("footer"),
+            "verdict": estimate.neutral_band_sentence(band), "lines": rows, "source_note": sp.get("footer"),
             # raw figures for estimate.compute (paid payload only; ep231 has ranges, not these)
             "cost_inputs": estimate.inputs_from_panel(d) if paid else None,
             # ep230 only: which entitlement Xano rendered this payload for (forever / paid / below_threshold /

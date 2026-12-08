@@ -2150,7 +2150,7 @@ def run(token, user, paid, messages, profile_override=None, memory_notes=None, o
                                    "peak": estimate.compute(inp, g)})
         e = estimate.compute(inp, g, override)
         if budget:
-            e["share_of_budget_pct"] = round(100.0 * e["total_before_tax_and_gratuity"] / budget)
+            estimate._share(e, e["total_before_tax_and_gratuity"], budget)
         if off_peak:
             e["prices"] = "cheapest Saturday%s (this venue's PDF)" % (
                 " - " + override["months"] if override.get("months") else "")
