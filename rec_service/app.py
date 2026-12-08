@@ -1024,6 +1024,11 @@ def _find_and_price(q, token, full, prefer=()):
     return res
 
 
+import contextvars as _contextvars
+# REC_STATED_GUESTS: the guest count the chat already carries (its latest search), for a named-venue lookup in that chat.
+_CHAT_GUESTS = _contextvars.ContextVar("chat_guests", default=0)
+
+
 def _lookup_card(c, p, full, guests, budget, reason=""):
     """The same card a search builds: the PI panel's rental + (FULL) all-in estimate; LIGHT/FREE: no figures."""
     c = {k: v for k, v in c.items() if k not in ("google_name", "lat", "lng")}
@@ -1157,6 +1162,8 @@ def _lookup_fast(token, user, text, last_assistant="", chat_id=0, tracker=None, 
         guests = int(profile.get("Wedding_Guest_Count") or 0)
     except (TypeError, ValueError):
         guests = 0
+    if config.STATED_GUESTS:    # the count in this message, else the chat's carried one, prices the card and its label
+        guests = agent.stated_guest_count(text) or _CHAT_GUESTS.get() or guests
     try:
         budget = int(profile.get("Wedding_Budget") or 0)
     except (TypeError, ValueError):
@@ -1738,6 +1745,11 @@ def _refine_in_chat(token, user, chat, text, background, tracker=None, quote=Non
         is_chip = False      # a venue name we offered: look it up (0.5 s), not the model (8 s)
     last_u = next((t.get("text") or "" for t in reversed(history) if t.get("role") == "user"), "")
     repeat = bool(last_u) and last_u.strip().lower() == text.strip().lower()
+    if config.STATED_GUESTS:    # REC_STATED_GUESTS: a lookup in a chat that already carries a guest count prices at it
+        try:
+            _CHAT_GUESTS.set(0 if free_mode._REFRESH_MSG.search(text) else int(_active_filters(history).get("guests") or 0))
+        except (TypeError, ValueError):
+            _CHAT_GUESTS.set(0)
     # "oheka castle": no model (2026-10-26). Never for an answer to our own profile question ("Near Dallas").
     out = None if (answered or quote) else _compare_ask(user, text, history, chat["id"])
     if out is None and not (answered or is_chip or quote):
