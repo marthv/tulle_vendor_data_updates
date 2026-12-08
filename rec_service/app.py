@@ -35,6 +35,8 @@ and NO price of any kind in text, cards or chips (free_mode.py; price_locked=tru
 POST /rec/profile          -> {guests?, budget?, states?, date?}: the Planner chat's quick profile edit (2026-10-31).
                               Written through ep21 user/update_record with the couple's own token; returns the fresh
                               profile. Counts nothing.
+GET  /rec/pickup           -> REC_PICKUP only (default off = 404): the member's own place / guests / budget / saved venues / last chat,
+                              no model call (pickup.py, 2026-12-08)
 GET  /health
 
 Conversations live in Xano rec_chats (42) / rec_messages (43); durable notes the model saves
@@ -68,6 +70,7 @@ import plan
 import wedding
 import notify
 import opening_reuse
+import pickup
 import photo_first
 import re as _re
 
@@ -3457,6 +3460,22 @@ def _saved_by_category(user):
     except Exception as e:
         print("saved_by_category:", repr(e)[:160])
         return {}
+
+
+@app.get("/rec/pickup")
+def pickup_state(authorization: str = Header(None)):
+    """What the Assistant is working from, for the home screen of a member with something to pick up (pickup.py).
+    REC_PICKUP off, or no active plan: 404, as if the route were not there. No model call; nothing is counted."""
+    if not config.PICKUP:
+        raise HTTPException(404, "not found")
+    _, user = _auth(authorization)
+    if not xano.has_paid_access(user):
+        raise HTTPException(404, "not found")
+    try:
+        return pickup.build(user, xano, _memory_row(user["id"]).get("notes") or [], xano.list_chats(user["id"]))
+    except Exception as e:
+        print("pickup:", repr(e)[:160])
+        raise HTTPException(502, {"status": "error"})
 
 
 @app.get("/health")

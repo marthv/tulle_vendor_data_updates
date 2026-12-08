@@ -446,3 +446,8 @@ WHOLE_WEDDING_STEP_PCT = max(1, min(50, _pct(os.environ.get("REC_WHOLE_WEDDING_S
 WW_SERVICE_PRICES = os.environ.get("REC_WW_SERVICE_PRICES", "0").strip() == "1"
 VENDOR_PRICES_SECRET = os.environ.get("REC_VENDOR_PRICES_SECRET", "").strip()
 VENDOR_PRICES_URL = API_SEARCH_GROUP + "/pdfdata/vendor_prices"
+
+# PICK UP WHERE YOU LEFT OFF (owner goal 2026-12-08, pickup.py): GET /rec/pickup returns what the Assistant is working
+# from (the member's own place, guests, budget, saved venues, last chat), no model call. OFF by default: with
+# REC_PICKUP=0 the route answers 404 and nothing else changes.
+PICKUP = os.environ.get("REC_PICKUP", "0").strip() == "1"
