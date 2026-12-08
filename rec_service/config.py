@@ -397,6 +397,11 @@ COMPARE_ANY_CATEGORY = os.environ.get("REC_COMPARE_ANY_CATEGORY", "0").strip() =
 # those ids count as venues "returned by a tool in this conversation"; (3) one prompt line keeps follow-ups on them.
 # OFF by default: every response and model input is exactly as before.
 COMPARE_MEMORY = os.environ.get("REC_COMPARE_MEMORY", "0").strip() == "1"
+# Guard rails for the chat a Compare tap starts (QA 2026-12-08): at most this many chats per couple per UTC day are started from
+# /rec/tool (past it the Compare still works, with no chat, as today); and the chat create gets a short Xano timeout so a slow
+# Xano can never push a working Compare past the page's own 15-20 s limit (it falls back to today's response).
+COMPARE_CHATS_PER_DAY = max(1, int(os.environ.get("REC_COMPARE_CHATS_PER_DAY", "20") or 20))
+COMPARE_CHAT_TIMEOUT_S = max(1.0, float(os.environ.get("REC_COMPARE_CHAT_TIMEOUT_S", "4") or 4))
 # SOURCED ANSWERS (owner 2026-11-07: "I really really don't want to hallucinate, so I want very clear sources"): venue
 # questions beyond price are answered from venue_details (PDF facts, vibes, description, Google reviews) and, for full
 # members, the web; every answer lists its sources and a web source must be a URL the search returned this request.

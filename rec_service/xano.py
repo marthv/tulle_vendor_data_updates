@@ -20,6 +20,8 @@ import prefs
 import railway_search
 
 TIMEOUT = 20
+# A caller may shorten the Xano metadata timeout for one call (a request made on a user-facing path that has its own limit).
+TIMEOUT_OVERRIDE = contextvars.ContextVar("xano_timeout_override", default=None)
 
 _SESSION = None
 _SESSION_LOCK = threading.Lock()
@@ -60,7 +62,7 @@ def _get(url, token=None, params=None, extra_headers=None):
 def _meta(method, path, **kw):
     if not config.XANO_METADATA_TOKEN:
         raise XanoError("XANO_METADATA_TOKEN not set")
-    r = _http().request(method, config.XANO_META + path, timeout=TIMEOUT,
+    r = _http().request(method, config.XANO_META + path, timeout=TIMEOUT_OVERRIDE.get() or TIMEOUT,
                          headers={"Authorization": "Bearer " + config.XANO_METADATA_TOKEN}, **kw)
     if not r.ok:
         raise XanoError("meta %s %s: %s %s" % (method, path, r.status_code, r.text[:200]))
@@ -1345,6 +1347,31 @@ CHATS_TABLE, MESSAGES_TABLE, MEMORY_TABLE = 42, 43, 80
 
 def create_chat(user_id, title):
     return _meta("POST", "/table/%d/content" % CHATS_TABLE, json={"user_id": int(user_id), "title": title[:120]})
+
+
+def replace_compare_widget(chat_id, widget, text=None):
+    """REC_COMPARE_MEMORY: a what-if on a Compare saved in this chat swaps the stored side by side (the newest one for the
+    SAME venues) for the new one, in place: no new turn, so a reopened chat shows one Compare, and the model reads the
+    figures the couple now sees. True when a row was changed."""
+    cid = int(chat_id)
+    ids = sorted(str(v.get("vendor_id")) for v in (widget or {}).get("venues") or [] if isinstance(v, dict))
+    rows = [r for r in _search_all(MESSAGES_TABLE, [{"chat_id": cid}]) if int(r.get("chat_id") or 0) == cid]
+    rows.sort(key=lambda r: (r.get("created_at") or 0, r.get("id") or 0), reverse=True)
+    for r in rows:
+        cards = r.get("cards") or []
+        hit = next((i for i, c in enumerate(cards) if isinstance(c, dict) and c.get("meta") == "widget"
+                    and isinstance(c.get("widget"), dict) and c["widget"].get("type") == (widget or {}).get("type")
+                    and sorted(str(v.get("vendor_id")) for v in c["widget"].get("venues") or [] if isinstance(v, dict)) == ids), None)
+        if hit is None:
+            continue
+        new = list(cards)
+        new[hit] = {"meta": "widget", "widget": widget}
+        changes = {"cards": new}
+        if text:
+            changes["content"] = text
+        _put_full(MESSAGES_TABLE, r, changes)
+        return True
+    return False
 
 
 def _put_full(table_id, row, changes):

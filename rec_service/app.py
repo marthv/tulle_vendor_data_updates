@@ -2211,6 +2211,7 @@ class ToolBody(BaseModel):
     args: dict = {}
     chat_id: int = 0
     start_chat: bool = False     # REC_COMPARE_MEMORY: this quick action is the couple's own tap and may start a conversation
+    replace_compare: bool = False   # REC_COMPARE_MEMORY: a what-if on a Compare already saved in chat_id: swap it in place, no new turn
 
 
 # What the chat shows as the couple's side of a quick action (stored as the user turn, so the history alternates).
@@ -2265,7 +2266,8 @@ def run_tool(body: ToolBody, background: BackgroundTasks, authorization: str = H
         chat = xano.get_chat(user["id"], body.chat_id)
         if not chat:
             raise HTTPException(404, "conversation not found")
-        _chat_used(body.chat_id)
+        if not (picked and config.COMPARE_MEMORY and body.replace_compare):
+            _chat_used(body.chat_id)       # a what-if swap writes no turn, so it does not "use" the chat
     access = xano.has_paid_access(user)
     paid = xano.beta_member(user)
     new_chat_key = None     # REC_COMPARE_MEMORY: set when this tap started (or re-found) its own chat
@@ -2314,11 +2316,12 @@ def run_tool(body: ToolBody, background: BackgroundTasks, authorization: str = H
         # 2026-12-08). Start the conversation here, once, and hand its id back so the page sends it with the next question.
         # Only when the page says so (start_chat): its in-place what-ifs and the typed "X vs Y" extra also send chat_id 0 on
         # purpose and must not each leave a chat behind.
-        chat, reused = _tool_chat(user, ids, (body.args or {}).get("guests"), "Compare these venues"
+        chat, reused = _tool_chat(user, ids, "Compare these venues"
                                   if (widget.get("category") or "Venue") == "Venue" else "Compare these")
         if chat:
             base["chat_id"] = chat["id"]
             new_chat_key = chat["id"]
+    swap = bool(picked and chat and config.COMPARE_MEMORY and (reused or (body.chat_id and body.replace_compare)))
     ms = int((dt.datetime.now(dt.timezone.utc) - t0).total_seconds() * 1000)
     _submit_usage(dict(base, status="ok", latency_ms=ms))
     _POOL.submit(xano.mp_track, user["id"], "rec_server_request", {
@@ -2330,7 +2333,14 @@ def run_tool(body: ToolBody, background: BackgroundTasks, authorization: str = H
     if picked and (widget.get("category") or "Venue") != "Venue":   # REC_COMPARE_ANY_CATEGORY: not "venues"
         label = "Compare these"
     sheet_log.event(user, "Used a quick action", label, text, new_chat_key or int(body.chat_id or 0))
-    if chat and not reused:
+    if swap:
+        def replace():    # the chat keeps ONE side by side per venue set: the latest figures, so the model reads what the couple sees
+            try:
+                xano.replace_compare_widget(chat["id"], widget, text)
+            except Exception as e:
+                print("compare what-if not saved:", repr(e)[:160])
+        background.add_task(replace)
+    elif chat:
         def persist():   # same order as a typed question: the quick action, then the answer with its widget
             xano.add_message(chat["id"], "user", label)
             xano.add_message(chat["id"], "assistant", text, [{"meta": "widget", "widget": widget}], chips)
@@ -2340,30 +2350,48 @@ def run_tool(body: ToolBody, background: BackgroundTasks, authorization: str = H
             "price_locked": not access}
 
 
-_RECENT_TOOL_CHAT = {}        # user_id -> (chat_id, key, time): a Compare tapped twice in a row is ONE chat
+_RECENT_TOOL_CHAT = {}        # user_id -> (chat_id, venue key, time): a Compare tapped twice in a row is ONE chat
+_TOOL_CHATS_DAY = {}          # user_id -> (UTC day, chats started from /rec/tool that day)
+# Both maps live in this process only. Production runs one uvicorn process (railway.rec.toml), so they hold; with N workers or
+# replicas a double tap can land on two of them (two chats) and the daily ceiling is N times higher. Both stay bounded.
 
 
-def _tool_chat(user, ids, guests, title):
-    """REC_COMPARE_MEMORY: (chat row, already_saved) for a Compare with no chat_id. The same venues and guest count by the
-    same couple within RECENT_OPENING_S, in a chat nobody has written in since, return that chat (its two turns are already
-    stored: a double tap or a second mount makes no second chat). Else a new chat. A Xano failure -> (None, False): the
-    response is exactly today's (no chat_id)."""
-    key = (tuple(sorted(str(i) for i in ids)), str(guests or ""))
+def _tool_chat(user, ids, title):
+    """REC_COMPARE_MEMORY: (chat row, already_saved) for a Compare with no chat_id. The same venues by the same couple within
+    RECENT_OPENING_S (any guest count: a what-if is the same comparison), in a chat nobody has written in since, return that
+    chat. Else a new chat, unless the couple already started COMPARE_CHATS_PER_DAY today. ANY failure (Xano error, timeout,
+    an answer with no id) -> (None, False): the response is exactly today's (no chat_id) and the Compare still works."""
+    key = tuple(sorted(str(i) for i in ids))
     now = time.time()
+    day = time.strftime("%Y-%m-%d", time.gmtime(now))
     with _RECENT_LOCK:
         rec = _RECENT_TOOL_CHAT.get(user["id"])
         if rec and rec[1] == key and now - rec[2] <= RECENT_OPENING_S and rec[0] not in _USED_CHATS:
             return {"id": rec[0]}, True
+        d, n = _TOOL_CHATS_DAY.get(user["id"], (day, 0))
+        if d == day and n >= config.COMPARE_CHATS_PER_DAY:
+            return None, False
+    tok = xano.TIMEOUT_OVERRIDE.set(config.COMPARE_CHAT_TIMEOUT_S)     # the page gives up at 15-20 s: never wait that long
     try:
         chat = xano.create_chat(user["id"], title)
+        if not isinstance(chat, dict) or not chat.get("id"):
+            raise ValueError("create_chat returned no id: %r" % (chat,))
+        chat = dict(chat, id=int(chat["id"]))
     except Exception as e:
         print("compare chat:", repr(e)[:160])
         return None, False
+    finally:
+        xano.TIMEOUT_OVERRIDE.reset(tok)
     with _RECENT_LOCK:
-        _RECENT_TOOL_CHAT[user["id"]] = (int(chat["id"]), key, now)
+        _RECENT_TOOL_CHAT[user["id"]] = (chat["id"], key, now)
+        d, n = _TOOL_CHATS_DAY.get(user["id"], (day, 0))
+        _TOOL_CHATS_DAY[user["id"]] = (day, (n if d == day else 0) + 1)
         if len(_RECENT_TOOL_CHAT) > 5000:
             for k in [k for k, v in _RECENT_TOOL_CHAT.items() if now - v[2] > RECENT_OPENING_S]:
                 _RECENT_TOOL_CHAT.pop(k, None)
+        if len(_TOOL_CHATS_DAY) > 20000:
+            for k in [k for k, v in _TOOL_CHATS_DAY.items() if v[0] != day]:
+                _TOOL_CHATS_DAY.pop(k, None)
     return chat, False
 
 

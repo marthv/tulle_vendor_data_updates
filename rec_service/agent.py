@@ -262,7 +262,9 @@ COMPARE_MEMORY_RULES = (
     "only from that block or a tool result. A follow-up such as \"what about a Friday\", \"which is cheaper\", \"what about "
     "the second one\" is about THOSE venues: answer it with them and do NOT search for other venues, unless the couple names "
     "another venue or asks for new ones. A block that says exact prices are in each pricing PDF has no figures: never "
-    "give a price for those venues from it.")
+    "give a price for those venues from it. If no tool or block gives a figure for what the couple asked about (for example "
+    "a Friday, or a different month), say so plainly, say what you do know for those venues, and never make one up or "
+    "stretch another figure to fit.")
 
 
 def _nearby_note(state):

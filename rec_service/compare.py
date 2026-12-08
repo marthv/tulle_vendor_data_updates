@@ -680,10 +680,26 @@ def _line_text(r):
         return "%s included (%s)" % (r.get("label"), src)
     if r.get("source") == "missing" and not amt:
         return "%s not listed" % r.get("label")
-    return "%s %s (%s)" % (r.get("label"), _money(amt), src)
+    pct = r.get("pct")
+    pct = " at %s%%" % pct if isinstance(pct, (int, float)) and not isinstance(pct, bool) and pct else ""
+    if r.get("minimum_only"):      # the card says "minimum only": the real food bill may be higher
+        return "%s%s %s (%s; this is the venue's minimum only, the real bill may be higher)" % (r.get("label"), pct, _money(amt), src)
+    if r.get("minimum_applies"):
+        return "%s%s %s (%s; the venue's minimum applies)" % (r.get("label"), pct, _money(amt), src)
+    return "%s%s %s (%s)" % (r.get("label"), pct, _money(amt), src)
 
 
 def model_block(w, full_ok=False):
+    """The block below, or "" when the stored widget is malformed: a note for the model must never fail the couple's
+    question (an old or hand-edited row), so an error is logged and the turn goes on without the block."""
+    try:
+        return _model_block(w, full_ok)
+    except Exception as e:
+        print("compare model_block skipped:", repr(e)[:160])
+        return ""
+
+
+def _model_block(w, full_ok=False):
     """A short factual block for the model to read on every later turn of a chat holding this side by side, built from the
     stored widget alone (no new numbers). full_ok False (a couple with no exact prices NOW) or a words-level widget: names,
     ids and the how-it-compares words only, never a dollar figure. "" when `w` is not a side by side."""
@@ -702,7 +718,13 @@ def model_block(w, full_ok=False):
             bits.append("seats %s" % v["seats"])
         c = v.get("cost") if full else None
         if c:
-            bits.append("total %s before tax and gratuity for %s guests" % (_money(c.get("total") or 0), c.get("guests") or w.get("guests")))
+            cg, hg = c.get("guests") or w.get("guests"), w.get("guests")
+            how = ""
+            if c.get("at_minimum"):      # the card shows the same fact: priced at the venue's own guest minimum
+                how = " (priced at its %s-guest minimum%s)" % (cg, ", not the %s guests above" % hg if hg and hg != cg else "")
+            elif hg and cg and hg != cg:
+                how = " (priced for %s guests, not the %s guests above)" % (cg, hg)
+            bits.append("total %s before tax and gratuity for %s guests%s" % (_money(c.get("total") or 0), cg, how))
             bits += [_line_text(r) for r in c.get("lines") or []]
         elif full and venue_kind:
             bits.append("no pricing breakdown")
@@ -716,5 +738,5 @@ def model_block(w, full_ok=False):
         " for %s guests" % w["guests"] if venue_kind and w.get("guests") else "")
     tail = "Vendors shown: " + "; ".join("%s (%s)" % (v.get("name") or "", v["vendor_id"])
                                          for v in w.get("venues") or [] if isinstance(v, dict) and v.get("vendor_id"))
-    foot = "" if full else " Exact prices are in each pricing PDF."
+    foot = "" if full else ". Exact prices are in each pricing PDF."
     return head + "\n" + "\n".join(rows) + foot + "\n" + tail + "]"
