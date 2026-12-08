@@ -14,7 +14,8 @@ ASK = "Show me venues under $40,000 for 120 guests"
 # V1 is cheap, V2 is over $40,000 at 120 guests (and under it at 100), V3 is cheap.
 INPUTS = {"V1": {"rental": 5000, "pp_fb": 150, "service_pct": 20},
           "V2": {"rental": 8000, "pp_fb": 230, "service_pct": 20},
-          "V3": {"rental": 6000, "pp_fb": 160, "service_pct": 20}}
+          "V3": {"rental": 6000, "pp_fb": 160, "service_pct": 20},
+          "V4": {"rental": 5500, "pp_fb": 155, "service_pct": 20}}
 
 
 def total(vid, g):
@@ -24,7 +25,7 @@ def total(vid, g):
 @pytest.fixture
 def w(world, monkeypatch):
     import xano
-    world["venues"] = [venue("V1"), venue("V2"), venue("V3")]
+    world["venues"] = [venue("V1"), venue("V2"), venue("V3"), venue("V4")]
 
     def pricing(tok, vid, paid):
         p = {"guest_minimum": 0, "verdict": "", "headline": "", "source_note": "", "cost_inputs": INPUTS[vid],
@@ -82,7 +83,7 @@ def test_off_is_the_profile_count_as_on_main(w):
 
 def test_on_over_budget_venue_is_left_out(w, monkeypatch):
     monkeypatch.setattr(config, "STATED_GUESTS", True)
-    res, _ = w["run"]([("search_venues", {"states": ["New York"]}), present(["V1", "V2", "V3"])], ask=ASK)
+    res, _ = w["run"]([("search_venues", {"states": ["New York"]}), present(["V1", "V2", "V3", "V4"])], ask=ASK)
     r = _search_result(w["log"])
     assert "V2" not in [v["vendor_id"] for v in r["venues"]]
     assert r["left_out_for_minimums"]["total_over_stated_budget"] == 1

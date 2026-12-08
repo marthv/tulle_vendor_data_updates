@@ -305,16 +305,48 @@ _STATED_GUESTS = re.compile(r"\b(\d{1,4})\s*(?:-\s*\d+\s*)?(guests?|people|perso
 _GUEST_RANGE = re.compile(r"\b\d{1,4}\s*(?:-|to|or)\s*\d{1,4}\s*(?:guests?|people|persons|ppl|attendees|invitees|heads)\b", re.I)
 
 
+# A number tied to sleeping / lodging / the wedding party, or to what a venue holds, is not the wedding's size
+# ("onsite accommodations for at least 50 people", "holds 300 people"). "less than 100 people", "max 120 guests" stay.
+_NOT_WEDDING_SIZE = re.compile(r"accommodat|\bsleep|\brooms?\b|lodging|overnight|\bstay(?:ing|s)?\b|\bbeds?\b|"
+                               r"wedding party|bridal party|bridesmaid|groomsm|\bholds?\b|\bcapacity\b", re.I)
+
+
 def stated_guest_count(text):
     """The guest count the couple's message states ("under $40,000 for 120 guests" -> 120), else 0. A range
-    ("100-150 guests"), a count outside 2..1500, and the profile sheet's own "I updated my wedding details"
-    message are not a stated count. The last count in the message wins."""
+    ("100-150 guests"), a count outside 2..1500, the profile sheet's own "I updated my wedding details" message, and a
+    number tied to sleeping rooms / the wedding party / a venue's capacity are not a stated count. The last count wins."""
     t = " ".join(str(text or "").split())
     if not t or free_mode._REFRESH_MSG.search(t) or _GUEST_RANGE.search(t):
         return 0
-    found = [int(m.group(1)) for m in _STATED_GUESTS.finditer(t)]
+    found = [int(m.group(1)) for m in _STATED_GUESTS.finditer(t)
+             if not _NOT_WEDDING_SIZE.search(t[max(0, m.start() - 40):m.end() + 25])]
     n = found[-1] if found else 0
     return n if 2 <= n <= 1500 else 0
+
+
+_RENTAL_ASK = re.compile(r"(?:venue|rental|site|space|location)\s+(?:fee|fees|cost|costs|price|rental)|\brent(?:al|als)?\b|"
+                         r"venue(?: and reception)? budget|(?:just|only)(?: talking about)? the venue|"
+                         r"(?:pay|spend|cost)(?:s|ing)? (?:for|on) (?:the|a|my) venue(?!s)", re.I)
+_OTHER_VENDOR = re.compile(r"\b(?:photograph\w*|videograph\w*|cater\w*|florist\w*|flowers?|dj|djs|band|bands|vendors?|"
+                           r"planners?|officiants?|bakery|bakeries|makeup|hair|musicians?|entertainment|decor\w*|rentals)\b", re.I)
+_WHOLE_EVENT = re.compile(r"\btotal\b|\ball[- ]in\b|\beverything\b|(?:my|our|the|a|wedding)\s+budget\b|\bbudget\s+(?:is|of|:)|[0-9,k]\s+budget\b|\boverall\b|\baltogether\b|"
+                          r"\bwhole wedding\b|\bentire wedding\b", re.I)
+_QUOTED_ANSWER = re.compile(r"\b(?:cheapest|lowest|most expensive|is the least|estimate[ds]?)\b", re.I)
+
+
+def stated_total_budget(text):
+    """The all-in maximum the couple stated for the WHOLE event, else 0 (then nothing is filtered on it). Only when the
+    message ties the amount to the whole event - it also states a guest count, or says total / all-in / everything /
+    budget - and does not talk about the venue fee / rental, a non-venue vendor, or quote an earlier answer."""
+    t = " ".join(str(text or "").split())
+    if not t or free_mode._REFRESH_MSG.search(t) or _RENTAL_ASK.search(t) or _OTHER_VENDOR.search(t) or re.search("[£€]", t):
+        return 0
+    if _QUOTED_ANSWER.search(t) and len(t) > 160:
+        return 0
+    n = free_mode.budget_target(t, 0)
+    if not n or not (stated_guest_count(t) or _WHOLE_EVENT.search(t)):
+        return 0
+    return n
 
 
 def _misfit(p, guests, max_venue_fee, max_food_per_person, max_total=0):
@@ -1389,9 +1421,15 @@ def run(token, user, paid, messages, profile_override=None, memory_notes=None, o
         # The couple's own words beat the saved profile for this answer; with none, the count the chat already carries
         # (the last search's filters) stays in force. The profile sheet's refresh message means the profile is now right.
         stated_g = stated_guest_count(last_user)
-        stated_b = free_mode.budget_target(last_user, 0)
+        stated_b = stated_total_budget(last_user)
         if free_mode._REFRESH_MSG.search(last_user or ""):
             active.pop("guests", None)
+            active.pop("stated_budget", None)
+        if not stated_b and not light and active.get("stated_budget"):
+            try:
+                stated_b = int(active["stated_budget"])   # carried from the turn that stated it ("Show more")
+            except (TypeError, ValueError):
+                pass
         profile_guests = guests
         if stated_g:
             guests = stated_g
@@ -1658,7 +1696,7 @@ def run(token, user, paid, messages, profile_override=None, memory_notes=None, o
         filtering = bool(guests or max_venue_fee or max_food_per_person or max_total)
         window = venues[:PRICED_MAX] if filtering else venues[:PRICED_PER_SEARCH]
         tail = ([] if guests else venues[len(window):])     # kept unpriced, as before
-        pairs, i = [], 0
+        pairs, i, over_total = [], 0, []
         while i < len(window) and (len(pairs) < SHOWN_MIN or not filtering):
             wave = window[i:i + PRICE_WAVE] if filtering else window
             prog.check()   # Stop between the search and each pricing wave (2026-10-25)
@@ -1670,8 +1708,15 @@ def run(token, user, paid, messages, profile_override=None, memory_notes=None, o
                                                         max_food_per_person, max_total)
                 if why:
                     removed[why] += 1
+                    if why == "total_over_stated_budget":
+                        over_total.append((estimate.compute(p.get("cost_inputs"), gst["n"])["total_before_tax_and_gratuity"], v, p))
                 else:
                     pairs.append((v, p))
+        if max_total and len(pairs) < 3 and over_total:
+            # Fewer than 3 would be left: keep the closest ones, marked over_stated_budget (never hide pricing)
+            for _tot, v, p in sorted(over_total, key=lambda x: x[0])[:3 - len(pairs)]:
+                pairs.append((v, p))
+                removed["total_over_stated_budget"] -= 1
         timing["pricing_ms"] += int((time.time() - t_price) * 1000)
         timing["priced"] += i
         later = window[i:]              # filtering only: priced in the background, filtered at the end
@@ -1723,6 +1768,8 @@ def run(token, user, paid, messages, profile_override=None, memory_notes=None, o
                                                        outdoor_ceremony=bool(outdoor_ceremony)).items()
                              if val not in (None, "", 0, [], False)},
                  "ids": ids}
+        if max_total:
+            entry["filters"]["stated_budget"] = max_total   # carried to the chat's next turns
         searches.append(entry)
         if later_f or tail:   # "Show 3 more" candidates still being priced: filtered + appended in _finish_deferred
             deferred.append({"entry": entry, "later": later_f, "tail": tail,
@@ -2505,7 +2552,7 @@ def run(token, user, paid, messages, profile_override=None, memory_notes=None, o
                        profile_guests or "none", guests, guests))
     if config.STATED_GUESTS and stated_b and not light:
         context += ("\nSTATED MAXIMUM BUDGET: $%s. search_venues leaves out venues whose all-in estimate at the guest "
-                    "count is over it; a venue marked over_stated_budget is shown only because the couple named it - say "
+                    "count is over it; a venue marked over_stated_budget is shown only because the couple named it or too few fit - say "
                     "plainly it is over, never call it a fit." % format(stated_b, ","))
     if said_peak and not free:
         context += "\nALREADY SAID in this chat: the peak-season Saturday caveat. Don't repeat it."
