@@ -301,7 +301,23 @@ SEARCH_POOL = 60        # one ep119 page of this many when a city or hidden venu
 DEFERRED_WAIT_S = 6.0   # max wait at the end of a request for background "Show 3 more" pricing
 
 
-def _misfit(p, guests, max_venue_fee, max_food_per_person):
+_STATED_GUESTS = re.compile(r"\b(\d{1,4})\s*(?:-\s*\d+\s*)?(guests?|people|persons|ppl|attendees|invitees|heads)\b", re.I)
+_GUEST_RANGE = re.compile(r"\b\d{1,4}\s*(?:-|to|or)\s*\d{1,4}\s*(?:guests?|people|persons|ppl|attendees|invitees|heads)\b", re.I)
+
+
+def stated_guest_count(text):
+    """The guest count the couple's message states ("under $40,000 for 120 guests" -> 120), else 0. A range
+    ("100-150 guests"), a count outside 2..1500, and the profile sheet's own "I updated my wedding details"
+    message are not a stated count. The last count in the message wins."""
+    t = " ".join(str(text or "").split())
+    if not t or free_mode._REFRESH_MSG.search(t) or _GUEST_RANGE.search(t):
+        return 0
+    found = [int(m.group(1)) for m in _STATED_GUESTS.finditer(t)]
+    n = found[-1] if found else 0
+    return n if 2 <= n <= 1500 else 0
+
+
+def _misfit(p, guests, max_venue_fee, max_food_per_person, max_total=0):
     """Why a priced venue can't be shown for these limits (the left_out_for_minimums key), or None. A venue whose
     pricing failed (p None) has no known minimum or rental and is kept, as before."""
     if guests and p and (p.get("guest_minimum") or 0) > guests:
@@ -312,6 +328,10 @@ def _misfit(p, guests, max_venue_fee, max_food_per_person):
         return "rental_over_cap"
     if max_food_per_person and (((p or {}).get("cost_inputs") or {}).get("pp_fb") or 0) > max_food_per_person:
         return "food_per_guest_over_cap"
+    if max_total and p:   # REC_STATED_GUESTS: the all-in estimate at THIS guest count is over the stated maximum
+        e = estimate.compute(p.get("cost_inputs"), guests)
+        if e and e["total_before_tax_and_gratuity"] > max_total:
+            return "total_over_stated_budget"
     return None
 
 
@@ -1364,6 +1384,25 @@ def run(token, user, paid, messages, profile_override=None, memory_notes=None, o
     except (TypeError, ValueError):
         budget = 0
 
+    stated_g = stated_b = 0
+    if config.STATED_GUESTS:
+        # The couple's own words beat the saved profile for this answer; with none, the count the chat already carries
+        # (the last search's filters) stays in force. The profile sheet's refresh message means the profile is now right.
+        stated_g = stated_guest_count(last_user)
+        stated_b = free_mode.budget_target(last_user, 0)
+        if free_mode._REFRESH_MSG.search(last_user or ""):
+            active.pop("guests", None)
+        profile_guests = guests
+        if stated_g:
+            guests = stated_g
+        elif active.get("guests"):
+            try:
+                guests = int(active["guests"])
+            except (TypeError, ValueError):
+                pass
+        if stated_b and not light:
+            budget = stated_b
+    gst = {"n": guests}   # the guest count cards and totals are priced at; search_venues sets it to the count it searched
     guests_default = guests
     # Budget fit (config.FREE_BUDGET_FIT, 2026-11-18): a couple without full figures asking whether venues fit a number
     # ("Anything under $10,000?") - each venue the search returns gets a verdict word worked out HERE from its pricing.
@@ -1388,10 +1427,11 @@ def run(token, user, paid, messages, profile_override=None, memory_notes=None, o
         return vd if vd == "over_budget" else None
 
     def shape(p):
-        return _light_pricing(p, guests) if light else _compact_pricing(p, guests, budget)
+        g = gst["n"]
+        return _light_pricing(p, g) if light else _compact_pricing(p, g, budget)
 
-    def card(v, p):
-        return _with_rental(v, p, guests, budget)
+    def card(v, p, g=None):
+        return _with_rental(v, p, gst["n"] if g is None else g, budget)
 
     pricing_cache = {}   # vendor_id -> raw pricing payload, fetched once per request
     # Cross-request cache (xano.cached_venue_pricing, 2026-10-26): keyed by vendor + endpoint + ep230 entitlement.
@@ -1486,6 +1526,8 @@ def run(token, user, paid, messages, profile_override=None, memory_notes=None, o
         # venues): ep119 can't filter on minimums, so over-fetch and drop venues whose KNOWN minimum doesn't fit.
         # A 0 / missing minimum means "none or not known" and is kept - never treat missing as "no minimum".
         food_cap = budget // 2 if budget > 0 else 0      # venue + food is ~40-50% of the total budget
+        if stated_g:   # REC_STATED_GUESTS: the count in the couple's message beats what the model passed
+            guests = stated_g
         eff = merge_filters({"states": [s for s in (states or []) if s], "guests": int(guests or 0),
                              "max_venue_fee": int(max_venue_fee or 0),
                              "max_food_per_person": int(max_food_per_person or 0),
@@ -1493,6 +1535,9 @@ def run(token, user, paid, messages, profile_override=None, memory_notes=None, o
                             active, relax)
         states, guests = eff["states"], eff["guests"]
         max_venue_fee, max_food_per_person, city = eff["max_venue_fee"], eff["max_food_per_person"], eff["city"]
+        if config.STATED_GUESTS:
+            gst["n"] = guests or guests_default   # cards are priced at the count that was searched
+        max_total = stated_b if (config.STATED_GUESTS and stated_b and not light) else 0
         prog.set(progress_mod.search_label(states or _states_of(profile), city))
         q = dict(states=states, guests=guests, max_venue_fee=max_venue_fee, max_food_per_person=max_food_per_person,
                  venue_types=venue_types, vibes=vibes, pricing_models=pricing_models, keyword=keyword,
@@ -1591,6 +1636,8 @@ def run(token, user, paid, messages, profile_override=None, memory_notes=None, o
         n_hidden = n_before - len(venues)
         removed = {"food_minimum_over_half_budget": 0, "guest_minimum_over_party": 0, "rental_over_cap": 0,
                    "food_per_guest_over_cap": 0}
+        if max_total:
+            removed["total_over_stated_budget"] = 0
         # A venue the couple NAMED is never dropped for a minimum or a cap - it is shown, and the model says it's a
         # stretch (planner log 11-05: "Tell me about Tower Club Dallas and whether it fits my wedding" -> "I held it
         # back because its food and drink minimum is more than half of your budget", no card; same for American
@@ -1608,7 +1655,7 @@ def run(token, user, paid, messages, profile_override=None, memory_notes=None, o
         # feeds "Show 3 more", so it is priced in the background while the model writes and filtered the same
         # way in _finish_deferred (same cards, same order as pricing all 24 up front).
         t_price = time.time()
-        filtering = bool(guests or max_venue_fee or max_food_per_person)
+        filtering = bool(guests or max_venue_fee or max_food_per_person or max_total)
         window = venues[:PRICED_MAX] if filtering else venues[:PRICED_PER_SEARCH]
         tail = ([] if guests else venues[len(window):])     # kept unpriced, as before
         pairs, i = [], 0
@@ -1619,7 +1666,8 @@ def run(token, user, paid, messages, profile_override=None, memory_notes=None, o
             raws = list(pool.map(raw_pricing_or_none, [v["vendor_id"] for v in wave]))
             i += len(wave)
             for v, p in zip(wave, raws):
-                why = None if asked_for(v) else _misfit(p, guests, max_venue_fee, max_food_per_person)
+                why = None if asked_for(v) else _misfit(p, gst["n"] if max_total else guests, max_venue_fee,
+                                                        max_food_per_person, max_total)
                 if why:
                     removed[why] += 1
                 else:
@@ -1660,6 +1708,9 @@ def run(token, user, paid, messages, profile_override=None, memory_notes=None, o
                 row["pricing"] = prices[i]
             if v.get("budget_fit"):
                 row["budget_fit"] = v["budget_fit"]   # REC_FREE_BUDGET_FIT: a verdict word, never a figure
+            if max_total and (v.get("estimate_total") or 0) > max_total:   # a venue the couple named, shown anyway
+                row["over_stated_budget"] = ("its all-in estimate for %s guests is over the $%s the couple stated: "
+                                             "say so plainly, never present it as fitting" % (v.get("estimate_guests"), format(max_total, ",")))
             out.append(row)
         for v in rest:                      # after the top 8, so "Show 3 more" keeps search order
             if v.get("vendor_id") and v["vendor_id"] not in seen:
@@ -1675,7 +1726,8 @@ def run(token, user, paid, messages, profile_override=None, memory_notes=None, o
         searches.append(entry)
         if later_f or tail:   # "Show 3 more" candidates still being priced: filtered + appended in _finish_deferred
             deferred.append({"entry": entry, "later": later_f, "tail": tail,
-                             "limits": (guests, max_venue_fee, max_food_per_person)})
+                             "limits": (guests, max_venue_fee, max_food_per_person), "gcard": gst["n"],
+                             "max_total": max_total})
         res = {"total_matches": r["total_matches"], "venues": out}
         if city:   # ep119's total is the whole state's (candidates still being priced count as matches)
             res["total_matches"] = len(out) + len(rest) + len(later_f) + len(tail)
@@ -2247,9 +2299,9 @@ def run(token, user, paid, messages, profile_override=None, memory_notes=None, o
                     p = f.result(timeout=max(0.0, deadline - time.time()))
                 except (FutureTimeout, Exception):
                     p = None
-                if not _misfit(p, g, fee_cap, food_cap_pp):
-                    add.append(card(v, p))
-            add += [card(v, None) for v in d["tail"]]
+                if not _misfit(p, d.get("gcard") or g, fee_cap, food_cap_pp, d.get("max_total", 0)):
+                    add.append(card(v, p, d.get("gcard")))
+            add += [card(v, None, d.get("gcard")) for v in d["tail"]]
             for v in add:
                 vid = v.get("vendor_id")
                 if not vid:
@@ -2446,6 +2498,15 @@ def run(token, user, paid, messages, profile_override=None, memory_notes=None, o
                     + json.dumps(shown_f) + ". search_venues applies guests, city and price caps automatically when "
                     "you leave them empty; pass relax=[...] only for one the couple changed or dropped, and keep the "
                     "states unless they asked for another place.")
+    if config.STATED_GUESTS and (stated_g or guests != profile_guests):
+        context += ("\nGUEST COUNT FOR THIS CHAT: %d (%s; the saved profile says %s). Use %d for every search, estimate and "
+                    "comparison in this answer and say \"for %d guests\"; do not ask them to update their profile."
+                    % (guests, "stated in this message" if stated_g else "stated earlier in this chat",
+                       profile_guests or "none", guests, guests))
+    if config.STATED_GUESTS and stated_b and not light:
+        context += ("\nSTATED MAXIMUM BUDGET: $%s. search_venues leaves out venues whose all-in estimate at the guest "
+                    "count is over it; a venue marked over_stated_budget is shown only because the couple named it - say "
+                    "plainly it is over, never call it a fit." % format(stated_b, ","))
     if said_peak and not free:
         context += "\nALREADY SAID in this chat: the peak-season Saturday caveat. Don't repeat it."
     if said_pdf and not free:
