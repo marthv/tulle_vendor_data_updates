@@ -64,7 +64,7 @@ def env(monkeypatch):
     monkeypatch.setattr(agent, "run", run)
     monkeypatch.setattr(app, "_memory_row", lambda uid: {})
     monkeypatch.setattr(xano, "create_chat", create_chat)
-    monkeypatch.setattr(xano, "replace_compare_widget", lambda cid, w, text=None: st["replaced"].append((cid, w, text)) or True)
+    monkeypatch.setattr(xano, "replace_compare_widget", lambda cid, w, text=None, match_ids=None: st["replaced"].append((cid, w, text, match_ids)) or True)
     monkeypatch.setattr(xano, "list_chats", lambda uid: [])
     monkeypatch.setattr(xano, "get_chat", lambda uid, cid: {"id": cid, "title": "t"})
     monkeypatch.setattr(xano, "get_messages", lambda cid: [dict(t) for t in st["history"].get(int(cid), [])])
@@ -453,8 +453,27 @@ def test_c2_a_rerun_with_the_chat_id_replaces_the_widget_and_adds_no_turn_or_cha
     r = tap(chat_id=cid, guests=150, start=False, replace=True)
     assert r.status_code == 200 and r.json()["chat_id"] == cid and r.json()["widgets"][0]["guests"] == 150
     assert len(env["added"]) == n_added and len(env["created"]) == n_created
-    assert [(c, w["guests"]) for c, w, _t in env["replaced"]] == [(cid, 150)]
+    assert [(c, w["guests"]) for c, w, _t, _m in env["replaced"]] == [(cid, 150)]
     assert env["replaced"][0][2]                                   # the summary text follows the new figures
+
+
+def test_c2_a_rerun_that_changed_the_venues_names_the_compare_it_replaces(env, monkeypatch):
+    monkeypatch.setattr(config, "COMPARE_MEMORY", True)
+    r = TestClient(app.app).post("/rec/tool", json={"tool": "compare_picked", "args": {"vendor_ids": ["V1", "V2"]}, "chat_id": 77,
+                                                    "replace_compare": True, "replaces": ["V1", "V6"]})
+    assert r.status_code == 200 and env["added"] == [] and env["replaced"][0][3] == ["V1", "V6"]
+
+
+def test_c2_store_matches_the_old_venue_set_when_given(monkeypatch):
+    w = _widget(_venue("V1", "a", 100), _venue("V6", "b", 100))
+    rows = [{"id": 1, "chat_id": 9, "role": "assistant", "content": "x", "created_at": 1, "chips": [], "cards": [{"meta": "widget", "widget": w}]}]
+    puts = []
+    monkeypatch.setattr(xano, "_search_all", lambda t, s: [dict(r) for r in rows])
+    monkeypatch.setattr(xano, "_put_full", lambda t, r, ch: puts.append(ch))
+    new = _widget(_venue("V1", "a", 100), _venue("V2", "c", 100))
+    assert xano.replace_compare_widget(9, new, None) is False                       # no stored V1+V2: nothing is touched
+    assert xano.replace_compare_widget(9, new, None, ["V6", "V1"]) is True          # swapped a venue: replaces the V1+V6 one
+    assert [v["vendor_id"] for v in puts[0]["cards"][0]["widget"]["venues"]] == ["V1", "V2"]
 
 
 def test_c2_without_the_flag_the_rerun_is_todays_behaviour(env, monkeypatch):

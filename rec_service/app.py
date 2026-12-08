@@ -2211,6 +2211,7 @@ class ToolBody(BaseModel):
     args: dict = {}
     chat_id: int = 0
     start_chat: bool = False     # REC_COMPARE_MEMORY: this quick action is the couple's own tap and may start a conversation
+    replaces: list = []             # with replace_compare: the venues of the Compare on screen when the what-if CHANGED them
     replace_compare: bool = False   # REC_COMPARE_MEMORY: a what-if on a Compare already saved in chat_id: swap it in place, no new turn
 
 
@@ -2336,7 +2337,7 @@ def run_tool(body: ToolBody, background: BackgroundTasks, authorization: str = H
     if swap:
         def replace():    # the chat keeps ONE side by side per venue set: the latest figures, so the model reads what the couple sees
             try:
-                xano.replace_compare_widget(chat["id"], widget, text)
+                xano.replace_compare_widget(chat["id"], widget, text, compare.clean_ids(body.replaces) if body.replace_compare else None)
             except Exception as e:
                 print("compare what-if not saved:", repr(e)[:160])
         background.add_task(replace)

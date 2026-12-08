@@ -1349,12 +1349,14 @@ def create_chat(user_id, title):
     return _meta("POST", "/table/%d/content" % CHATS_TABLE, json={"user_id": int(user_id), "title": title[:120]})
 
 
-def replace_compare_widget(chat_id, widget, text=None):
+def replace_compare_widget(chat_id, widget, text=None, match_ids=None):
     """REC_COMPARE_MEMORY: a what-if on a Compare saved in this chat swaps the stored side by side (the newest one for the
     SAME venues) for the new one, in place: no new turn, so a reopened chat shows one Compare, and the model reads the
-    figures the couple now sees. True when a row was changed."""
+    figures the couple now sees. `match_ids`: the venues of the Compare being replaced when the what-if CHANGED the venues
+    (default: the new widget's own venues). True when a row was changed."""
     cid = int(chat_id)
-    ids = sorted(str(v.get("vendor_id")) for v in (widget or {}).get("venues") or [] if isinstance(v, dict))
+    ids = sorted(str(v) for v in match_ids) if match_ids else sorted(
+        str(v.get("vendor_id")) for v in (widget or {}).get("venues") or [] if isinstance(v, dict))
     rows = [r for r in _search_all(MESSAGES_TABLE, [{"chat_id": cid}]) if int(r.get("chat_id") or 0) == cid]
     rows.sort(key=lambda r: (r.get("created_at") or 0, r.get("id") or 0), reverse=True)
     for r in rows:
