@@ -77,11 +77,11 @@ def env(monkeypatch):
     return st
 
 
-def tap(ids=("V1", "V2"), chat_id=0, guests=None):
+def tap(ids=("V1", "V2"), chat_id=0, guests=None, start=True):
     args = {"vendor_ids": list(ids)}
     if guests:
         args["guests"] = guests
-    return TestClient(app.app).post("/rec/tool", json={"tool": "compare_picked", "args": args, "chat_id": chat_id})
+    return TestClient(app.app).post("/rec/tool", json={"tool": "compare_picked", "args": args, "chat_id": chat_id, "start_chat": start})
 
 
 # ---------------------------------------------------------------- flag OFF = today
@@ -120,6 +120,13 @@ def test_on_compare_with_no_chat_starts_a_chat_and_stores_both_turns(env, monkey
     assert [(a[0], a[1], a[2]) for a in env["added"]][0] == (501, "user", "Compare these venues")
     assert env["added"][1][1] == "assistant" and env["added"][1][3][0]["meta"] == "widget"
     assert len(env["added"]) == 2
+
+
+def test_on_without_start_chat_nothing_is_created(env, monkeypatch):
+    # the page's in-place what-if and the typed "X vs Y" extra send chat_id 0 on purpose: no stray chat
+    monkeypatch.setattr(config, "COMPARE_MEMORY", True)
+    r = tap(start=False)
+    assert r.status_code == 200 and r.json()["chat_id"] is None and env["created"] == [] and env["added"] == []
 
 
 def test_on_follow_up_with_that_chat_id_gives_the_model_both_vendors_and_the_figures(env, monkeypatch):

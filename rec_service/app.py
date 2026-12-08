@@ -2210,6 +2210,7 @@ class ToolBody(BaseModel):
     tool: str
     args: dict = {}
     chat_id: int = 0
+    start_chat: bool = False     # REC_COMPARE_MEMORY: this quick action is the couple's own tap and may start a conversation
 
 
 # What the chat shows as the couple's side of a quick action (stored as the user turn, so the history alternates).
@@ -2307,10 +2308,12 @@ def run_tool(body: ToolBody, background: BackgroundTasks, authorization: str = H
     chips = (compare.picker_chips(widget) if widget.get("type") == compare.PICKER
              else tool_chips(name, free=not access, widget=widget))
     reused = False
-    if picked and not chat and config.COMPARE_MEMORY:
+    if picked and not chat and config.COMPARE_MEMORY and body.start_chat:
         # REC_COMPARE_MEMORY: the Compare ran with no conversation (a bubble on a venue page, a fresh screen, the venue page's
         # own Compare pill), so nothing was saved and the typed follow-up started a NEW chat about other venues (prod
         # 2026-12-08). Start the conversation here, once, and hand its id back so the page sends it with the next question.
+        # Only when the page says so (start_chat): its in-place what-ifs and the typed "X vs Y" extra also send chat_id 0 on
+        # purpose and must not each leave a chat behind.
         chat, reused = _tool_chat(user, ids, (body.args or {}).get("guests"), "Compare these venues"
                                   if (widget.get("category") or "Venue") == "Venue" else "Compare these")
         if chat:
