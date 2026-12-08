@@ -7654,6 +7654,13 @@
       "affects": "planner_engagement: answers to members change (guest count used for totals; fewer canned not-in-Tulle replies). Confounds before/after reads of Assistant second-question and return metrics from this date.",
       "source": "railway",
       "ref": "31fcc23"
+    },
+    {
+      "date": "2026-12-08",
+      "what": "Production publish about 03:45 UTC: AI Assistant chat component 59d2686. Members' Assistant home shows a pick-up card (what the Assistant is working from: place, guests, budget, saved venues) with up to three one-tap chips; link /planner?ask=venues_near pre-fills the first question; a rating card for members the server marks as due (5+ questions, never rated); the bubble on a venue page falls back to the page's venue when the address has none; desktop arrows under cut-off card rows. The publish also ships whatever else was in the editor.",
+      "affects": "planner_engagement: member return and second-question metrics, and rating volume (table 81), change from this date. Confounds before/after reads of planner_return_within_days, including the guardrail on EXP-2026-11-pdf-limit-soft-redirect.",
+      "source": "weweb",
+      "ref": "59d2686"
     }
   ]
 }
