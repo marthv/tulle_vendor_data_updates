@@ -6859,6 +6859,10 @@
         {
           "date": "2026-12-06",
           "note": "Baseline, old ads, 7 days to 2026-12-05 (Meta): $409.98 spent, 778 link clicks, 332 landing page views (43%), 41 registrations ($10.00 each). Lab timing on a simulated slow phone connection: Meta PageView fires at about 7.1 s on the old page and 2.9-3.0 s on the new page (after the 2026-12-06 pixel fix, tulle-landing 9b6c5a2)."
+        },
+        {
+          "date": "2026-12-08",
+          "note": "Before inline sign-up: the eight (go LP) ads, 2026-12-06 13:35 UTC to 2026-12-08 about 05:40 UTC (Meta, read first-hand): $200.21 spent, 483 link clicks, 443 landing page views (92% of clicks), 21 registrations (4.3% of clicks, 4.7% of landing page views, $9.53 each). Sign-up was a link into the app's Sign Up page. From 2026-12-08 05:38 UTC the form is on the landing page itself (see changes). Funnel to read from here: link clicks -> landing page views -> registrations, as a share of clicks and of landing page views, against these figures; Mixpanel lp_viewed -> lp_signup_opened -> lp_signup_code_sent -> lp_signup_completed shows where people stop inside the form."
         }
       ],
       "decision": "",
@@ -7661,6 +7665,13 @@
       "affects": "planner_engagement: member return and second-question metrics, and rating volume (table 81), change from this date. Confounds before/after reads of planner_return_within_days, including the guardrail on EXP-2026-11-pdf-limit-soft-redirect.",
       "source": "weweb",
       "ref": "59d2686"
+    },
+    {
+      "date": "2026-12-08",
+      "what": "Ad landing pages go.tulletogether.app/lp/new-york/ and /lp/prospect-park-boathouse/: sign-up and sign-in now happen on the landing page itself (sheet with name, email, password and 6-digit code; an existing email switches to sign in), live 05:38 UTC, tulle-landing c2b5e2d. Before, every button was a link to the app's Sign Up page (a full app load). After sign-up or sign-in the couple lands on Discovery, as from the app's own pages. Google sign-up is still a link into the app. Owner asked for this before the 2026-12-13 call.",
+      "affects": "EXP-2026-12-ny-ads-light-landing-page: registrations per click and per landing page view change from this time; the 2026-12-13 read is now light page plus inline sign-up, not light page alone. onboarding: ad sign-ups arrive with signed_up {method email, source landing_page} and skip the app's Sign Up page, so Sign Up page views and its funnel steps drop for ad traffic.",
+      "source": "github",
+      "ref": "c2b5e2d"
     }
   ]
 }
