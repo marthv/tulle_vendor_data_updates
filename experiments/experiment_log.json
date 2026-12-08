@@ -7679,6 +7679,16 @@
       "affects": "planner_engagement: perceived wait on Assistant answers changes from this time; no change to answer content. Minor confound for second-question and return reads.",
       "source": "railway-var",
       "ref": "REC_EAGER_STREAM"
+    },
+    {
+      "date": "2026-12-08",
+      "what": "Pricing panel wording made neutral (Xano fn56 utils/venue_pricing_panel): 'sits at the expensive end' -> 'sits at the higher end of the range', 'affordable end' -> 'lower end of the range', legend 'cheapest quarter' -> 'lowest-priced quarter'. Text only; positions and numbers unchanged (24 of 24 sampled venues identical apart from the sentence). ep231 cache_v 23 -> 24. Live ~06:52 UTC.",
+      "affects": [
+        "venue page Price Report",
+        "AI Assistant venue lookup answers"
+      ],
+      "source": "xano",
+      "ref": "tulletogether/.claude/xano_backups/apply_fn56_neutral_sentence_2026-12-08.py"
     }
   ]
 }
