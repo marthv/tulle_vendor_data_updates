@@ -1144,6 +1144,8 @@ def _lookup_fast(token, user, text, last_assistant="", chat_id=0, tracker=None, 
         return None          # "aspen", "North": several equal venues for one bare word - the model reads it
     if status == "not_found" and not q["cue"] and q["words"] == 1:
         return None          # one bare word we can't place: let the model read it
+    if config.DEAD_END_FIXES and status == "not_found" and dead_ends.not_a_name(text, q):
+        return None          # REC_DEAD_END_FIXES: a miss that is not a venue name: no canned reply, no add request
     if not lookup.soft_ok(q, res):
         return None          # REC_LOOKUP_V3: an edit or a sentence - never "We don't have Remove dj yet"
     if after_q and status not in ("found", "best", "choices", "elsewhere") and not lookup.destination_in(

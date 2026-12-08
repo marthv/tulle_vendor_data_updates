@@ -68,6 +68,37 @@ def classify(text):
     return None
 
 
+# ---------------------------------------------------------------- 2b. a missed "name" that is evidently not a venue name
+# 2026-12-08, usage study: 20 of the 90 "We don't have <their words> in Tulle yet" answers were not venue names
+# ("pricing", "estate multi day", "im looking for a bar tender", "Texas city", "Algonquin Illinois", an area list...).
+# lookup.py already holds the rules that catch most of them, but behind flags that default off (LOOKUP_GUARD,
+# NAME_MATCH_V2, LOOKUP_V3 / LOOKUP_EDITS). With REC_DEAD_END_FIXES on, a MISS is re-read with those rules on. Applied
+# only after the search found nothing, so a venue we do have is still answered whatever it is called.
+# Two small additions, both about places: one distinctive word + a full state name ("Algonquin Illinois"), and a name
+# ending in a place-type word ("Murrells inlet"). Anything else keeps today's reply: a wrongly kept "we don't have it"
+# is the status quo; a wrongly dropped one hides a real venue from the data team's request list.
+_PLACE_SUFFIX = {"inlet", "township", "borough"}
+
+
+def not_a_name(text, q):
+    """True when a lookup that MISSED was not a venue name, so the model should answer it and no add-request is sent.
+    text: the message as typed; q: lookup.detect's result for it. Pure, no network."""
+    import lookup     # local: dead_ends stays importable on its own
+    if not q:
+        return False
+    strict = lookup.detect(text, "", v2=True, guard=True, dym=True, v3=True, edits=True, strict=True)
+    if strict is None or strict.get("soft") == "exact":
+        return True                       # area list / question / need words only / "gluten free wedding cake"
+    if q.get("location") or q.get("cue"):
+        return False                      # "do you have pricing for X" names X
+    alt = lookup.norm(q.get("alt_location") or "")
+    alt_ws = lookup.tokens(q.get("alt_name") or "")
+    if alt in lookup.US_STATES and len(alt_ws) == 1 and alt_ws[0] not in lookup.GENERIC:
+        return True                       # "Algonquin Illinois": one word and a state is a town
+    ws = lookup.tokens(q.get("name") or "")
+    return 2 <= len(ws) <= 3 and ws[-1] in _PLACE_SUFFIX and not any(w in lookup.GENERIC for w in ws)
+
+
 # ---------------------------------------------------------------- 1. asking for the source document
 _SOURCE = (
     re.compile(r"\b(?:source|original|actual|real|raw|underlying)\s+(?:pdf|document|doc|sheet|file|pricing|price sheet|"
