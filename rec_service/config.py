@@ -376,6 +376,10 @@ PHOTO_FIRST = os.environ.get("REC_PHOTO_FIRST", "0").strip() == "1"
 # over a stated maximum are left out of a member's results (a venue named by the couple is kept and flagged). OFF by
 # default: with REC_STATED_GUESTS=0 every response is exactly as before.
 STATED_GUESTS = os.environ.get("REC_STATED_GUESTS", "0").strip() == "1"
+# GUEST COUNT TO THE QUICK TOOLS (2026-12-08): with REC_GUESTS_TO_TOOLS=1 (and REC_STATED_GUESTS=1, which finds the count)
+# a reply carries ONE extra field, "stated_guests" (int), ONLY when the couple stated a guest count in this chat, so the
+# page can open Compare and Cost at that count. OFF by default: the field is never added and nothing is stored differently.
+GUESTS_TO_TOOLS = os.environ.get("REC_GUESTS_TO_TOOLS", "0").strip() == "1"
 # PHOTO-FIRST 50/50 BY ACCOUNT (owner 2026-11-27; photo_first.arm, same shape as compare.arm): with PCT > 0 the SERVER
 # decides - a page asking (?photo_first=1) gets photo-first only for an account in the 'photo_first' arm; a 'control'
 # account gets exactly what a page not asking gets. PCT 0 (default) = today: a page asking gets it. Testers always in.
