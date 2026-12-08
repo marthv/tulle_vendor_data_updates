@@ -7689,6 +7689,28 @@
       ],
       "source": "xano",
       "ref": "tulletogether/.claude/xano_backups/apply_fn56_neutral_sentence_2026-12-08.py"
+    },
+    {
+      "date": "2026-12-08",
+      "what": "AI Assistant chat component 4af7e34 live on production ~18:15 UTC: fixes the Compare venue picker crash ('pkOn is not a function') that shipped with the pick-up card at ~03:50 UTC the same day, so Compare was broken on production for about 14 hours (compare counts for 12-08 are understated); also reads the server's stated_guests.",
+      "affects": [
+        "AI Assistant Compare",
+        "rec_compare_shown",
+        "rec_compare_pick",
+        "rec_pickup_chip_clicked (Compare chip)"
+      ],
+      "source": "weweb-publish",
+      "ref": "ww-planner-chat 4af7e34"
+    },
+    {
+      "date": "2026-12-08",
+      "what": "rec-engine flags on ~18:17 UTC: REC_NEUTRAL_PRICE_WORDING=1 (far-over-budget totals read 'about N times your budget of $X' instead of a percentage over 150%; the pricing position sentence is restated with its range, never 'expensive'/'affordable') and REC_GUESTS_TO_TOOLS=1 (responses carry stated_guests so Compare and Cost open at the guest count stated in the chat; events rec_free_tool and rec_compare_shown gain guests_source chat|profile). Members' answers change wording; free couples no longer get the position sentence in the Assistant.",
+      "affects": [
+        "AI Assistant answers",
+        "AI Assistant Compare and Cost tools"
+      ],
+      "source": "railway-var",
+      "ref": "tulle_vendor_data_updates dcd14b4"
     }
   ]
 }
