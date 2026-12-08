@@ -7647,6 +7647,13 @@
       "affects": "all signed-in pages; anything read on load time, sign-up to first PDF, or purchases around this date",
       "source": "weweb",
       "ref": "builds 1450, 1452"
+    },
+    {
+      "date": "2026-12-08",
+      "what": "AI Assistant: REC_DEAD_END_FIXES=1, REC_STATED_GUESTS=1 and REC_PICKUP=1 on rec-engine about 02:10 UTC (commit 31fcc23). Members only. (1) A request for a venue's source PDF returns the venue card; short commands, filters and place names are no longer answered with 'not in Tulle yet' (and send no team notice). (2) A guest count or whole-event budget stated in the message is used for the search, card totals and labels, and carries through the chat. (3) Data for the member pick-up line and chips (shows only once the chat component setting is on and published).",
+      "affects": "planner_engagement: answers to members change (guest count used for totals; fewer canned not-in-Tulle replies). Confounds before/after reads of Assistant second-question and return metrics from this date.",
+      "source": "railway",
+      "ref": "31fcc23"
     }
   ]
 }
