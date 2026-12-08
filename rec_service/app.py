@@ -229,6 +229,10 @@ def _public(out, **extra):
     resp.setdefault("plan_enabled", False)   # "My wedding" A/B arm (2026-11-07); the page also reads /rec/status
     resp.setdefault("plan_next", None)   # 2026-11-07: where the answer's facts came from ([] when none)
     n = len(out.get("more_cards") or [])
+    if config.GUESTS_TO_TOOLS:   # REC_GUESTS_TO_TOOLS: the one extra field, only when a count was stated in this chat
+        g = agent._clean_guests(out.get("stated_guests") or (out.get("search_filters") or {}).get("stated_guests"))
+        if g:
+            resp["stated_guests"] = g
     # widgets (cost tools, 2026-10-25): always present, [] by default, so the current page is unaffected.
     # questions / upsell_prompt (2026-10-26): always present ([] / null by default), so the page can bind them.
     return dict(resp, more_available=n if n >= agent.MORE_STEP else 0, widgets=list(out.get("widgets") or []),
@@ -290,6 +294,20 @@ def _active_filters(history):
         if t.get("role") == "assistant" and t.get("filters"):
             return dict(t["filters"])
     return {}
+
+
+def _carry_stated_guests(out, text, history):
+    """REC_GUESTS_TO_TOOLS: an answer with no search of its own (a venue lookup, a compare) still tells the page the count
+    the couple stated in this message, else the one the chat already carries. Off: nothing is touched."""
+    if not (config.GUESTS_TO_TOOLS and config.STATED_GUESTS) or not isinstance(out, dict):
+        return
+    if (out.get("search_filters") or {}).get("stated_guests") or out.get("stated_guests"):
+        return
+    if free_mode._REFRESH_MSG.search(text or ""):
+        return
+    g = agent.stated_guest_count(text) or agent._clean_guests(_active_filters(history).get("stated_guests"))
+    if g:
+        out["stated_guests"] = g
 
 
 def _model_inputs(history, text):
@@ -1781,6 +1799,7 @@ def _refine_in_chat(token, user, chat, text, background, tracker=None, quote=Non
         out["questions"] = rest[:1]
         out["chips"] = [o["label"] for o in rest[0]["options"]][:4]
     _open_ended(out)
+    _carry_stated_guests(out, text, history)
     if (chat.get("title") or "").startswith("Venue picks"):
         chat["title"] = _question_title(text)
 
@@ -1964,6 +1983,7 @@ def _refine(token, user, body, background, tracker):
         out["chips"] = free_mode.chips(out["chips"], planning=config.COST_TOOLS_IN_CHAT)
     out["chips"] = _next_step(out)   # client-held turns carry no chips
     _open_ended(out)
+    _carry_stated_guests(out, text, [])
     chat = xano.create_chat(user["id"], _question_title(text))
     earlier = msgs[:-1]
 
@@ -2036,6 +2056,7 @@ def chat_detail(chat_id: int, authorization: str = Header(None)):
                 t["text"] = free_mode.sanitize_text(t.get("text") or "")[0]
     left = _more_left(turns)
     last = max((i for i, t in enumerate(turns) if t["role"] == "assistant"), default=None)
+    reopened_guests = agent._clean_guests(_active_filters(turns).get("stated_guests")) if config.GUESTS_TO_TOOLS else 0
     if not photo_first.on(user):   # a row stored with the switch on, read with it off: its photo-first marks never go out
         for t in turns:
             t.pop("pf_meta", None)
@@ -2078,7 +2099,10 @@ def chat_detail(chat_id: int, authorization: str = Header(None)):
         if i != last:
             t["questions"] = []           # only the latest answer's questions are still open
         t["more_available"] = left if i == last else 0
-    return {"chat_id": chat["id"], "title": chat.get("title") or "", "turns": turns}
+    detail = {"chat_id": chat["id"], "title": chat.get("title") or "", "turns": turns}
+    if reopened_guests:    # REC_GUESTS_TO_TOOLS: a reopened chat's quick tools start at the count stated in it
+        detail["stated_guests"] = reopened_guests
+    return detail
 
 
 class MoreBody(BaseModel):
@@ -2152,9 +2176,12 @@ def _show_more(user, body, background, tracker):
         sheet_log.event(user, "Tapped Show more", "Show 3 more", text, chat["id"], picks)
     background.add_task(persist)
     left = reply["left"]
+    sg = agent._clean_guests(filters.get("stated_guests")) if config.GUESTS_TO_TOOLS else 0
     res = dict(text=text, cards=picks, chips=chips, chat_id=chat["id"], paid=paid, has_access=access,
                more_available=left if left >= agent.MORE_STEP else 0, widgets=[], questions=[], upsell_prompt=None,
                **_counters("refine", paid, rows, counted_free, feedback_given, access))
+    if sg:
+        res["stated_guests"] = sg
     if config.PHOTO_FIRST:   # the line names the search's own place and guests (server-side state, never sent)
         res = _pf(dict(res, search_filters=filters, is_more=True), user)   # is_more: T0-56, photo_first.today_shows_price
         res.pop("search_filters", None)
@@ -2197,7 +2224,10 @@ def run_tool(body: ToolBody, background: BackgroundTasks, authorization: str = H
                                              cost_tools.profile_defaults(user)["guests"])
             auto = {"auto_pick": kind, "pin_id": str(pin_card["vendor_id"]), "match_id": match}
             if match:
-                name, body = compare.TOOL, body.model_copy(update={"args": {"vendor_ids": [str(pin_card["vendor_id"]), match]}})
+                _ids = {"vendor_ids": [str(pin_card["vendor_id"]), match]}
+                if config.GUESTS_TO_TOOLS and (body.args or {}).get("guests"):   # the chat's stated count rides into the side by side
+                    _ids["guests"] = (body.args or {}).get("guests")
+                name, body = compare.TOOL, body.model_copy(update={"args": _ids})
     picked = name == compare.TOOL and compare.arm(user.get("id")) == "compare"
     pf_cost = name == photo_first.COST_TOOL and photo_first.on(user)   # "What it costs" (REC_PHOTO_FIRST + a photo-first page)
     if name not in cost_tools.TOOLS and not picked and not pf_cost:

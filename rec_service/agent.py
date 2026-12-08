@@ -314,6 +314,15 @@ _NOT_WEDDING_SIZE = re.compile(r"accommodat|\bsleep|\brooms?\b|lodging|overnight
                                r"wedding party|bridal party|bridesmaid|groomsm|\bholds?\b|\bcapacity\b", re.I)
 
 
+def _clean_guests(v):
+    """A carried stated count as an int in 2..1500, else 0 (the same bounds as stated_guest_count)."""
+    try:
+        n = int(v or 0)
+    except (TypeError, ValueError):
+        return 0
+    return n if 2 <= n <= 1500 else 0
+
+
 def stated_guest_count(text):
     """The guest count the couple's message states ("under $40,000 for 120 guests" -> 120), else 0. A range
     ("100-150 guests"), a count outside 2..1500, the profile sheet's own "I updated my wedding details" message, and a
@@ -1419,7 +1428,7 @@ def run(token, user, paid, messages, profile_override=None, memory_notes=None, o
     except (TypeError, ValueError):
         budget = 0
 
-    stated_g = stated_b = 0
+    stated_g = stated_b = stated_carry = 0
     if config.STATED_GUESTS:
         # The couple's own words beat the saved profile for this answer; with none, the count the chat already carries
         # (the last search's filters) stays in force. The profile sheet's refresh message means the profile is now right.
@@ -1434,6 +1443,10 @@ def run(token, user, paid, messages, profile_override=None, memory_notes=None, o
             except (TypeError, ValueError):
                 pass
         profile_guests = guests
+        if config.GUESTS_TO_TOOLS:   # REC_GUESTS_TO_TOOLS: the count the couple STATED (this turn, else carried), for the quick tools
+            if free_mode._REFRESH_MSG.search(last_user or ""):
+                active.pop("stated_guests", None)
+            stated_carry = stated_g or _clean_guests(active.get("stated_guests"))
         if stated_g:
             guests = stated_g
         elif active.get("guests"):
@@ -1773,6 +1786,8 @@ def run(token, user, paid, messages, profile_override=None, memory_notes=None, o
                  "ids": ids}
         if max_total:
             entry["filters"]["stated_budget"] = max_total   # carried to the chat's next turns
+        if stated_carry and stated_carry == int(eff.get("guests") or 0):   # only while the search IS at the stated count
+            entry["filters"]["stated_guests"] = stated_carry
         searches.append(entry)
         if later_f or tail:   # "Show 3 more" candidates still being priced: filtered + appended in _finish_deferred
             deferred.append({"entry": entry, "later": later_f, "tail": tail,
@@ -2543,7 +2558,8 @@ def run(token, user, paid, messages, profile_override=None, memory_notes=None, o
         context += ("\nWhat we learned in earlier conversations (use it, don't repeat it back): "
                     + json.dumps(memory_notes))
     if active:
-        shown_f = {k: v for k, v in active.items() if not (light and k in ("max_venue_fee", "max_food_per_person"))}
+        shown_f = {k: v for k, v in active.items() if not (light and k in ("max_venue_fee", "max_food_per_person"))
+                   and k != "stated_guests"}
         context += ("\nACTIVE FILTERS from this chat's latest search (the couple's stated criteria): "
                     + json.dumps(shown_f) + ". search_venues applies guests, city and price caps automatically when "
                     "you leave them empty; pass relax=[...] only for one the couple changed or dropped, and keep the "
@@ -2853,6 +2869,8 @@ def run(token, user, paid, messages, profile_override=None, memory_notes=None, o
               "notes_saved": saved_notes,
               "widgets": list(widgets),
               "dropped_unverified_ids": [v for v in final.get("vendor_ids", []) if v not in seen]}
+    if config.GUESTS_TO_TOOLS and stated_carry and not vprimary and result["search_filters"].get("guests", stated_carry) == stated_carry:
+        result["search_filters"]["stated_guests"] = stated_carry   # no search this turn: the count still rides with the chat
     if config.PHOTO_FIRST:   # "We don't have X" leads the photo-first line (photo_first.short_line)
         um = unmatched_name(timing, text, last_user, cards)
         if um:
