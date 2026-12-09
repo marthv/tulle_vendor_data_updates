@@ -7737,6 +7737,34 @@
       "affects": "AI Assistant engagement metrics (second question, return within days); Compare usage",
       "source": "WeWeb publish",
       "ref": "cacheVersion 1458 / ww-planner-chat 6c6f167"
+    },
+    {
+      "date": "2026-12-09",
+      "what": "go site (marthv/tulle-landing master 73d9a5c, ~22:45 UTC): coded venue page free-couple fixes live at go.tulletogether.app/vendors/ (nothing in the app links to it yet, so only couples who open that URL see it). Coded Discovery was deployed to the same site but is switched off (owner later shelved it); an allow list for one internal account (24debdb) is the only way to see it.",
+      "affects": "Venue page experiments only for couples who open the go site URL: EXP-2026-11-price-report-v2 and EXP-2026-11-pdf-limit-soft-redirect (free couples on a venue page). Expected exposure about 0 until a link exists; no Discovery experiment (EXP-2026-11-mobile-filter-chips) is affected because coded Discovery is off.",
+      "source": "go site deploy",
+      "ref": "tulle-landing 73d9a5c / 24debdb"
+    },
+    {
+      "date": "2026-12-09",
+      "what": "Tulle Bot (rec-engine service, main): upload-comparison message fixes (7ceb610, 22:54 UTC) and automatic hide of byte-identical PDF copies on the same listing in DRY RUN (8b1845d, 23:04 UTC; DUP_PDF_AUTO_HIDE=1 with dry run on, ~23:08 UTC, so nothing is hidden). Internal Slack only.",
+      "affects": "No couple-facing change; no live experiment affected.",
+      "source": "tvdu main + rec-engine flag",
+      "ref": "7ceb610 / 8b1845d"
+    },
+    {
+      "date": "2026-12-09",
+      "what": "831 pricing PDFs on international venues had their PDF link swapped to re-made files in Xano table 10 (prices NOT re-extracted). Backup and restore script: tulletogether/.claude/decisions_2026-12-09/today/gdpr_dryrun/.",
+      "affects": "PDF opens and viewed_vendor_pdf on those venues (non-US only): could shift EXP-2026-11-pdf-limit-soft-redirect (gate_hitters_paid), the planner_pdf_open_rate scorecard and EXP-2026-11-price-report-v2 for couples viewing those venues. Small share expected (international venues); not measured.",
+      "source": "Xano table 10 write",
+      "ref": "gdpr_dryrun backup (831 rows)"
+    },
+    {
+      "date": "2026-12-09",
+      "what": "AI Assistant (rec-engine): main 2ab8513 deployed 23:53 UTC (assistant fixes behind flags, default off), then REC_GAP_GEO_DC=1 set ~23:56 UTC: 'DMV' and 'Washington' searches resolve to Washington, DC instead of Washington, Virginia when the couple's states include DC, MD or VA. Held-out replay: ASSISTANT_REPLAY.md (4 design cases, 55 control questions; DMV picks 0.4 to 0.7 miles from DC instead of 16 to 23 from the Virginia village; 0 of 133 targeted questions changed otherwise). REC_GAP_KIND_GUARD and REC_FREE_STILL_BUDGET remain off.",
+      "affects": "Planner metrics (planner_second_question, planner_return_within_days, planner_pdf_open_rate) only for couples searching DC/MD/VA/DMV; confounds EXP-2026-11-planner-context-first, EXP-2026-11-free-budget-fit and EXP-2026-12-planner-members-only on those searches. Expected a handful of questions per week.",
+      "source": "rec-engine deploy + flag",
+      "ref": "2ab8513 / REC_GAP_GEO_DC"
     }
   ]
 }
