@@ -416,3 +416,24 @@ def upload_compare_drive_retry_s() -> float:   # how often to look again for a f
 
 def upload_compare_sheet_url() -> str:      # optional link to Kate's sheet, shown as "next step". Empty = no link.
     return _s("UPLOAD_COMPARE_SHEET_URL")
+
+
+# --- exact-copy PDFs shown twice on one venue page (dup_pdf_proposals.py): one proposal card per venue ----------------
+def dup_pdf_slack() -> bool:           # DUP_PDF_PROPOSALS_SLACK=1 -> the bot posts the proposals. OFF by default.
+    return _flag("DUP_PDF_PROPOSALS_SLACK", False)
+
+
+def dup_pdf_channel() -> str:          # DUP_PDF_PROPOSALS_CHANNEL: where the cards go. No default: empty = never posts.
+    return _s("DUP_PDF_PROPOSALS_CHANNEL")
+
+
+def dup_pdf_max_per_run() -> int:      # cards per run (a flood guard)
+    return int(_f("DUP_PDF_PROPOSALS_MAX_PER_RUN", 3))
+
+
+def dup_pdf_interval_h() -> float:     # hours between runs (a run reads the whole PDF table)
+    return _f("DUP_PDF_PROPOSALS_INTERVAL_H", 6.0)
+
+
+def pdf_hide_dry_run() -> bool:        # PDF_HIDE_DRY_RUN: stays on until a single-listing PDF-hide endpoint exists (see dup_pdf_proposals.py)
+    return _dry("PDF_HIDE_DRY_RUN")

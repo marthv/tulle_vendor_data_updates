@@ -71,7 +71,8 @@ def _now() -> str:
 
 def default_dry_run(kind: str) -> bool:
     return {"merge": config.merge_dry_run, "vendor_edit": config.vendor_edit_dry_run,
-            "task": config.task_dry_run, "visibility": config.visibility_dry_run}.get(kind, lambda: True)()
+            "task": config.task_dry_run, "visibility": config.visibility_dry_run,
+            "pdf_hide": config.pdf_hide_dry_run}.get(kind, lambda: True)()
 
 
 class Store:

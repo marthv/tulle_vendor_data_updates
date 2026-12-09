@@ -434,4 +434,16 @@ def task_status(payload: dict, proposal_id: str) -> dict:
                                         f"“proposal {proposal_id}”."}
 
 
-APPLIERS = {"merge": merge, "vendor_edit": vendor_edit, "task": task, "visibility": visibility}
+def pdf_hide(payload: dict, user: str, proposal_id: str, dry_run: bool = True) -> dict:
+    """Hide the extra copy of an exact-copy PDF (dup_pdf_proposals.py). Re-reads the live rows first; if the group is
+    not exactly as the card showed, nothing is done. The write itself is not wired (see dup_pdf_proposals.apply)."""
+    import dup_pdf_proposals
+    return dup_pdf_proposals.apply(payload, user, proposal_id, dry_run or config.pdf_hide_dry_run())
+
+
+def pdf_hide_status(payload: dict) -> dict:
+    import dup_pdf_proposals
+    return dup_pdf_proposals.status(payload)
+
+
+APPLIERS = {"merge": merge, "vendor_edit": vendor_edit, "task": task, "visibility": visibility, "pdf_hide": pdf_hide}

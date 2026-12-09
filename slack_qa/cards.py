@@ -24,7 +24,9 @@ MAX_FALLBACK = 3000
 
 FOOTER = "Proposed by Tulle Bot. Only approvers can apply this."
 KIND_LABEL = {"merge": "Merge duplicate vendors", "vendor_edit": "Vendor data fix", "task": "New task",
-              "visibility": "Hide or show a vendor"}
+              "visibility": "Hide or show a vendor", "pdf_hide": "Hide a repeated PDF"}
+# button words for kinds that say it in their own words: (approve, reject)
+BUTTON_WORDS = {"pdf_hide": ("Hide the extra copy", "Leave as is")}
 ACTION_APPROVE, ACTION_REJECT, ACTION_UNDO, ACTION_RECHECK = "tb_approve", "tb_reject", "tb_undo", "tb_recheck"
 ACTION_DETAILS = "tb_details"
 # duplicate-PDF choices on a merge card: value = "<proposal id>|<flag number>"; what it hides is read from the store
@@ -209,8 +211,9 @@ def render(p: dict, extra_blocks: list[dict] | None = None, confirm_text: str | 
         if dry_run_for(p):
             blocks.append(_context(":test_tube: Dry run is on: approving records the decision and shows what would "
                                    "happen. Nothing is written until dry run is switched off."))
-        buttons = [_btn(ACTION_APPROVE, p["id"], "Approve and apply", "primary", confirm=ask),
-                   _btn(ACTION_REJECT, p["id"], "Reject", "danger")][1 if waiting else 0:]
+        yes, no = BUTTON_WORDS.get(kind, ("Approve and apply", "Reject"))
+        buttons = [_btn(ACTION_APPROVE, p["id"], yes, "primary", confirm=ask),
+                   _btn(ACTION_REJECT, p["id"], no, None if kind in BUTTON_WORDS else "danger")][1 if waiting else 0:]
         losers = list(payload.get("losers") or [])
         if kind == "merge" and payload.get("snapshots") and not waiting:
             buttons += [_btn(ACTION_SWAP if n == 1 else f"{ACTION_SWAP}:{n}", f"{p['id']}|{n}", "Keep the duplicate instead" if len(losers) == 1 else
