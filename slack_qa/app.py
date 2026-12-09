@@ -67,6 +67,14 @@ async def lifespan(_app):
             except Exception:  # noqa: BLE001
                 log.exception("vendor review poll failed")
             try:
+                if config.upload_compare_slack():       # UPLOAD_COMPARE_SLACK=1 (+ UPLOAD_COMPARE_CHANNEL): one info-only message per new PDF upload
+                    import upload_compare
+                    if getattr(sweeper, "_uc", None) is None:
+                        sweeper._uc = upload_compare.UploadCompare(get_bot().slack, get_bot().xano)
+                    sweeper._uc.poll()
+            except Exception:  # noqa: BLE001
+                log.exception("upload compare poll failed")
+            try:
                 import merge_auto
                 merge_auto.AutoMerger(get_interactions()).refresh()      # today's automatic-merge message follows queued items to done
             except Exception:  # noqa: BLE001

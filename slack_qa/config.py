@@ -391,3 +391,28 @@ def vendor_review_max_cards() -> int:  # cards posted per poll (a flood guard)
 
 def vendor_review_max_age_h() -> float:   # only submissions newer than this get a card (no backlog flood when first switched on)
     return _f("VENDOR_REVIEW_MAX_AGE_H", 72.0)
+
+
+# --- upload comparison message (upload_compare.py): one information-only message per new pending PDF upload ------------
+def upload_compare_slack() -> bool:    # UPLOAD_COMPARE_SLACK=1 -> the bot posts the comparison message. OFF by default.
+    return _flag("UPLOAD_COMPARE_SLACK", False)
+
+
+def upload_compare_channel() -> str:   # UPLOAD_COMPARE_CHANNEL: where it posts. No default: empty = never posts.
+    return _s("UPLOAD_COMPARE_CHANNEL")
+
+
+def upload_compare_max_per_poll() -> int:   # a flood guard
+    return int(_f("UPLOAD_COMPARE_MAX_PER_POLL", 5))
+
+
+def upload_compare_max_age_h() -> float:    # only uploads newer than this get a message (no backlog flood when first switched on)
+    return _f("UPLOAD_COMPARE_MAX_AGE_H", 72.0)
+
+
+def upload_compare_grace_h() -> float:      # a row Make has not copied to Drive yet waits this long (so md5 can be compared), then posts size-only
+    return _f("UPLOAD_COMPARE_GRACE_H", 6.0)
+
+
+def upload_compare_sheet_url() -> str:      # optional link to Kate's sheet, shown as "next step". Empty = no link.
+    return _s("UPLOAD_COMPARE_SHEET_URL")
