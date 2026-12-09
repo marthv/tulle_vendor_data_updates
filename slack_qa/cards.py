@@ -96,6 +96,13 @@ UNDO_CONFIRM = {"title": {"type": "plain_text", "text": "Undo this merge?"},
                 "style": "danger"}
 
 
+UNDO_HIDE_CONFIRM = {"title": {"type": "plain_text", "text": "Show the PDF again?"},
+                     "text": {"type": "plain_text", "text": "Puts the hidden copy back on the listing from the backup Xano took. "
+                                                        "Anything someone changed since stays as it is."},
+                     "confirm": {"type": "plain_text", "text": "Undo"}, "deny": {"type": "plain_text", "text": "Cancel"},
+                     "style": "danger"}
+
+
 def confirm_dialog(text: str, base: dict | None = None) -> dict:
     """A Slack confirm dialog that asks `text` first (Block Kit limit: 300 characters), then `base`'s own text."""
     import html
@@ -239,6 +246,8 @@ def render(p: dict, extra_blocks: list[dict] | None = None, confirm_text: str | 
             buttons.append(_btn(ACTION_UNDO, p["id"], "Undo again", confirm=UNDO_CONFIRM))     # ep578 v3 allows a re-run
         if status in ("applied", "partial") and kind == "merge" and p.get("undoable", True):
             buttons.append(_btn(ACTION_UNDO, p["id"], "Undo merge", confirm=UNDO_CONFIRM))
+        if status == "applied" and kind == "pdf_hide":
+            buttons.append(_btn(ACTION_UNDO, p["id"], "Undo hide", confirm=UNDO_HIDE_CONFIRM))
     pdf = (payload.get("pdf_check") or {}) if kind == "merge" else {}
     if pdf.get("status") == "unavailable" and status in ("pending", "dry_run"):
         buttons.append(_btn(ACTION_PDF_RECHECK, p["id"], "Run PDF check again"))
@@ -297,6 +306,8 @@ def outcome_line(p: dict) -> str:
     if st == "applied" and ((p.get("result") or {}).get("warnings")
                             or (p.get("result") or {}).get("status") == "applied_with_warnings"):
         return f":warning: Merged, but something needs a look. {res} {by}."
+    if st == "applied" and p.get("kind") == "pdf_hide":
+        return f":white_check_mark: Done. {res} {by}."
     if st == "applied":
         return f":white_check_mark: Applied. {res} {by}."
     if st == "dry_run":
@@ -322,6 +333,9 @@ def outcome_line(p: dict) -> str:
     if st == "undoing":
         undo = f"<@{p['undo_by']}>" if p.get("undo_by") else who
         return f":hourglass_flowing_sand: Undoing… (up to a minute) asked for by {undo}."
+    if st == "undone" and p.get("kind") == "pdf_hide":
+        undo = f"<@{p['undo_by']}>" if p.get("undo_by") else who
+        return f":leftwards_arrow_with_hook: Hide undone by {undo} (first {_by(p.get('decided_by'), True)}). {res}"
     if st == "undone":
         undo = f"<@{p['undo_by']}>" if p.get("undo_by") else who
         mark = ":warning: Merge mostly undone" if (p.get("result") or {}).get("warnings") else \

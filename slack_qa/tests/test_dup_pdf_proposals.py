@@ -229,11 +229,3 @@ def test_stale_at_click_refuses_and_changes_nothing(tmp_path, monkeypatch, chang
     monkeypatch.setattr(dp, "live_rows", lambda vid: live)
     out, after = approve(slack, store, p)
     assert out == "approved:failed" and "Nothing was changed" in after["result_text"]
-
-
-def test_live_write_is_not_wired_even_with_dry_run_off(tmp_path, monkeypatch):
-    monkeypatch.setenv("PDF_HIDE_DRY_RUN", "0")
-    rows, slack, store, p = posted(tmp_path, monkeypatch)
-    monkeypatch.setattr(dp, "live_rows", lambda vid: rows)
-    res = appliers.pdf_hide(p["payload"], OWNER, p["id"], dry_run=False)
-    assert res["ok"] is False and "not wired" in res["text"]

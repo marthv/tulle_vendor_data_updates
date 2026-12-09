@@ -19,11 +19,13 @@ HELD BACK FOR A PERSON (no card is posted; they are listed, never silently dropp
   - a copy to hide has no PDF_ID, or its PDF_ID is shared with another row (it cannot be addressed safely);
   - the pricing rows could not be read (never guessed).
 
-THE WRITE: the only existing way to hide a PDF is ep578's hide_pdf_ids, which exists inside a MERGE and refuses a request
-without 1-3 distinct losers ("Need survivor_vendor_id and 1-3 distinct loser_vendor_ids"). There is no single-listing
-hide endpoint, and this module does not invent one: approving with PDF_HIDE_DRY_RUN on (the default) re-checks the live
-rows and says what it would hide; with it off, apply() refuses in plain words until the owner decides how the write is
-done (see the report). Hiding a PDF does not remove its prices either way: fn21 / fn54 ignore Show_PDF.
+THE WRITE: ep578's hide-only modes (proposed 2026-12-09, see .claude/xano_backups/ep578_PROPOSED_hide_only_2026-12-09.xs): hide_apply
+hides the listed PDFs on ONE listing with no losers, through the same URL, secret, lock, table-72 backup rows and result shape
+as a merge; hide_undo restores them (the merge's own undo refuses a record with no losers, so it cannot be used). Until that
+endpoint version is live, an approve with PDF_HIDE_DRY_RUN off gets "doesn't know the hide-only mode yet" and nothing changes.
+PDF_HIDE_DRY_RUN (on by default) means nothing is sent anywhere: approve only re-checks the live rows and says what it would
+do. A reply never says a PDF was hidden unless the endpoint lists it in hide_pdf_ids. Hiding does not remove prices either way:
+fn21 / fn54 ignore Show_PDF.
 
 Behind DUP_PDF_PROPOSALS_SLACK (default off) and DUP_PDF_PROPOSALS_CHANNEL (no default).
 """
@@ -277,25 +279,75 @@ def recheck(payload: dict, rows: list[dict]) -> str | None:
     return None
 
 
-def apply(payload: dict, user: str, proposal_id: str, dry_run: bool = True) -> dict:
-    def out(ok, text, dry=False, unknown=False):
-        return {"ok": ok, "dry_run": dry, "unknown": unknown, "text": text, "result": {}}
+def apply(payload: dict, user: str, proposal_id: str, dry_run: bool = True, mode: str = "apply") -> dict:
+    """mode = apply | undo. The write is ep578's hide-only mode: hide_apply / hide_undo (same URL, secret, lock, backup rows in
+    table 72 and result shape as a merge). With dry_run (PDF_HIDE_DRY_RUN, on by default) nothing is sent anywhere."""
+    import appliers
+
+    def out(ok, text, dry=False, unknown=False, result=None):
+        return {"ok": ok, "dry_run": dry, "unknown": unknown, "text": text, "result": result or {}}
     hide = payload.get("hide") or []
-    if not payload.get("vendor_id") or not hide or not (payload.get("keep") or {}).get("row_id"):
+    vid = payload.get("vendor_id")
+    if not vid or not hide or not (payload.get("keep") or {}).get("row_id"):
         return out(False, "This card is missing the listing or the PDFs, so nothing was sent.")
-    try:
-        why = recheck(payload, live_rows(payload["vendor_id"]))
-    except Exception as e:  # noqa: BLE001
-        return out(False, f"I couldn't re-read the listing's PDFs just now ({type(e).__name__}). Nothing was changed.")
-    if why:
-        return out(False, f"Nothing was changed: {esc(why)}. A new card will not be posted for this listing; check it by hand.")
-    names = ", ".join(esc(h.get("pdf_id") or h.get("row_id")) for h in hide)
+    ids = [str(h.get("pdf_id") or "").strip() for h in hide]
+    if not all(ids):
+        return out(False, "A PDF on this card has no PDF_ID, so it cannot be hidden by id. Nothing was sent.")
+    names = ", ".join(esc(i) for i in ids)
+    undo = mode == "undo"
+    if not undo:
+        try:
+            why = recheck(payload, live_rows(vid))
+        except Exception as e:  # noqa: BLE001
+            return out(False, f"I couldn't re-read the listing's PDFs just now ({type(e).__name__}). Nothing was changed.")
+        if why:
+            return out(False, f"Nothing was changed: {esc(why)}. A new card will not be posted for this listing; check it by hand.")
     if dry_run:
-        log.info("DRY RUN pdf_hide %s %s by %s (%s)", payload["vendor_id"], names, user, proposal_id)
-        return out(True, f"Dry run: would hide {names} on {payload['vendor_id']} and keep "
-                         f"{esc((payload.get('keep') or {}).get('pdf_id'))}. Nothing was written.", dry=True)
-    return out(False, "Hiding one PDF on its own is not wired yet: the only hide Xano has runs inside a merge, which needs a "
-                      "second listing. Nothing was changed.")
+        log.info("DRY RUN pdf_hide %s %s %s by %s (%s)", mode, vid, names, user, proposal_id)
+        verb = "would show again" if undo else "would hide"
+        return out(True, f"Dry run: {verb} {names} on {vid}"
+                         + ("" if undo else f" and keep {esc((payload.get('keep') or {}).get('pdf_id'))}") + ". Nothing was written.",
+                   dry=True)
+    if not config.merge_url() or not config.merge_secret():
+        return out(False, "The merge endpoint isn't configured (XANO_MERGE_URL / XANO_MERGE_SECRET), so nothing was sent.")
+    body = {"mode": "hide_undo" if undo else "hide_apply", "survivor_vendor_id": vid, "proposal_id": proposal_id,
+            "approved_by": user, "secret": config.merge_secret()}
+    if not undo:
+        body["hide_pdf_ids"] = ids
+    res = appliers._post(config.merge_url(), body, timeout=config.merge_timeout())
+    if res.get("unknown"):
+        return out(False, f"I sent it but got {esc(res['error'])}, so I can't tell whether it ran.", unknown=True)
+    err = str(res.get("error") or "")
+    if not res.get("ok"):
+        if re.search(r"mode must be", err, re.I):
+            return out(False, "Xano's merge endpoint doesn't know the hide-only mode yet (it hasn't been updated), so nothing "
+                              "was changed.")
+        if appliers.ASK_STATUS.search(err):
+            return out(False, f"Xano says: {esc(err)}", unknown=True)
+        if appliers._is_running(res):
+            return out(False, appliers.RUNNING_TEXT, unknown=True)
+        plain = appliers.plain_refusals(err)
+        if plain:
+            return out(False, "Xano refused, so nothing was changed. " + " ".join(plain))
+        return out(False, f"Xano answered something I don't recognise ({esc(err)}), so I can't tell whether it ran.", unknown=True)
+    result = {k: v for k, v in res.items() if k != "secret"}
+    st = res.get("status")
+    if st not in (("undone", "undone_with_warnings") if undo else ("applied", "applied_with_warnings")):
+        return out(False, f"Xano replied with a status I don't know ({esc(st or 'none')}), so I can't tell whether it ran.",
+                   unknown=True, result=result)
+    note = appliers._warnings(res) if not undo else (
+        " :warning: Not everything was put back: " + esc("; ".join(str(x.get("detail") or x.get("code")) if isinstance(x, dict) else str(x)
+                                                          for x in (res.get("warnings") or [])[:3])[:300]) if res.get("warnings") else "")
+    if undo:
+        return out(True, f"Showing again: {esc(res.get('restored_total', res.get('repointed_total', '?')))} PDF(s) restored from "
+                         f"backup {esc(res.get('backup_id', '?'))}.{note}", result=result)
+    done = res.get("hide_pdf_ids")
+    if not (isinstance(done, list) and set(ids) <= {str(x) for x in done}):
+        # never say a PDF was hidden unless the endpoint lists it as hidden
+        return out(False, f"I asked Xano to hide {names} but it didn't confirm that: check the listing, then press Re-check.",
+                   unknown=True, result=result)
+    return out(True, f"Hid {names} on {esc(vid)} (backup {esc(res.get('backup_id', '?'))}). The kept copy stays visible.{note}",
+               result=result)
 
 
 def status(payload: dict) -> dict:
