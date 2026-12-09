@@ -67,7 +67,7 @@ REFUSALS = (
     (r"Another merge already involves one of these records",
      "An earlier merge of one of these listings isn't finished (stopped part-way, being undone, or undone with problems). "
      "Finish or undo that one first."),
-    (r"A later merge involves one of these records",
+    (r"A later merge( or hide)? involves one of these records",
      "A later merge used one of these listings. Undo that one first (newest first)."),
     (r"stale card", "One of these listings, or its PDFs, changed after this card was posted. Ask for a fresh card."),
     (r"a hidden listing \(", "The duplicate is hidden from search. Find out why, then answer the question on a fresh card."),
@@ -93,6 +93,14 @@ REFUSALS = (
     (r"survivor has since been merged", "The kept listing has since been merged into another one. Undo that later merge "
                                         "first."),
     (r"Need survivor_vendor_id", "The card is missing a listing, or has the same one twice. Ask for a fresh card."),
+    # ep578 hide-only (hide_preview / hide_apply / hide_undo), 2026-12-09
+    (r"only visible copy of its file", "Hiding it would remove the only visible copy of that file. Nothing was hidden; ask for a fresh card."),
+    (r"nothing to hide", "Every PDF on the card is already hidden."),
+    (r"hide-only takes no loser", "The request was malformed. Ask the owner."),
+    (r"belongs to a merge, not a hide-only", "That proposal id belongs to a merge. Ask the owner."),
+    (r"This hide stopped part-way", "Xano says an earlier try stopped part-way. Press Re-check, then Undo hide to put it back."),
+    (r"merged into .*hide its PDFs there", "This listing was merged into another one; its PDFs are on that listing now."),
+    (r"at most 10 PDF ids", "Too many PDFs on one card (10 at most). Ask for a fresh card."),
     (r"proposal_id is required|mode must be", "The request was malformed. Ask the owner."),
     (r"Invalid or missing secret", "Xano didn't accept the bot's key. Ask the owner."),
 )
@@ -434,4 +442,16 @@ def task_status(payload: dict, proposal_id: str) -> dict:
                                         f"“proposal {proposal_id}”."}
 
 
-APPLIERS = {"merge": merge, "vendor_edit": vendor_edit, "task": task, "visibility": visibility}
+def pdf_hide(payload: dict, user: str, proposal_id: str, dry_run: bool = True, mode: str = "apply") -> dict:
+    """Hide the extra copy of an exact-copy PDF, or undo that (dup_pdf_proposals.py). Re-reads the live rows first; if the
+    group is not exactly as the card showed, nothing is done. The write is ep578's hide-only mode (hide_apply / hide_undo)."""
+    import dup_pdf_proposals
+    return dup_pdf_proposals.apply(payload, user, proposal_id, dry_run or config.pdf_hide_dry_run(), mode=mode)
+
+
+def pdf_hide_status(payload: dict) -> dict:
+    import dup_pdf_proposals
+    return dup_pdf_proposals.status(payload)
+
+
+APPLIERS = {"merge": merge, "vendor_edit": vendor_edit, "task": task, "visibility": visibility, "pdf_hide": pdf_hide}

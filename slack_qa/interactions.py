@@ -73,7 +73,8 @@ def _status_fns():
     return {"merge": lambda p: appliers.merge_status(p["payload"], p["id"]),
             "vendor_edit": lambda p: appliers.vendor_edit_status(p["payload"]),
             "task": lambda p: appliers.task_status(p["payload"], p["id"]),
-            "visibility": lambda p: appliers.visibility_status(p["payload"])}
+            "visibility": lambda p: appliers.visibility_status(p["payload"]),
+            "pdf_hide": lambda p: appliers.pdf_hide_status(p["payload"])}
 
 
 class Interactions:
@@ -593,7 +594,7 @@ class Interactions:
         return f"approved:{to}"
 
     def _undo(self, p, user, chan, thread) -> str:
-        if p.get("kind") != "merge":
+        if p.get("kind") not in ("merge", "pdf_hide"):
             return "ignored:undo-not-merge"
         was = p.get("status")
         again = was == "undone" and bool((p.get("result") or {}).get("warnings"))      # ep578 v3: undo may be run again
@@ -607,7 +608,7 @@ class Interactions:
         self._ephemeral(chan, user, "Undoing… (up to a minute; the card updates)", thread)
         self._refresh(p)
         t0 = time.monotonic()
-        res = self._run(self.apply_fns["merge"], p, user, mode="undo")
+        res = self._run(self.apply_fns[p["kind"]], p, user, mode="undo")
         if res.get("unknown"):
             p, _ = self.store.transition(p["id"], {"undoing"}, "unknown", user, result_text=res["text"],
                                          unknown_from="undoing")
