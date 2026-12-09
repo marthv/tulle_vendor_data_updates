@@ -7723,6 +7723,13 @@
       ],
       "source": "weweb-publish",
       "ref": "WeWeb cacheVersion 1457; workflows 3cb30243 / 5d3294ce action 4394b242"
+    },
+    {
+      "date": "2026-12-09",
+      "what": "AI Assistant: Compare follow-up memory switched on (REC_COMPARE_MEMORY=1 on rec-engine, ~01:10 UTC; server 66dc267). A Compare started with no chat now starts one, and follow-up questions know which venues were compared. The matching chat component (ww-planner-chat 6c6f167) is on staging only; production still has the previous component until the next production publish.",
+      "affects": "AI Assistant engagement metrics (second question, return within days); Compare usage",
+      "source": "rec-engine flag",
+      "ref": "66dc267 / ww-planner-chat 6c6f167"
     }
   ]
 }
