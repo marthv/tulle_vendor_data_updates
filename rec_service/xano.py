@@ -14,6 +14,7 @@ import time
 import requests
 
 import config
+import gap_fixes
 import geo_sanity
 import estimate
 import prefs
@@ -425,6 +426,10 @@ def geocode_city(city, states=()):
     couple's states when they have any - "Flower Mound" alone also matches New Jersey. Only the place name
     leaves the service."""
     name = re.sub(r"\s+", " ", (city or "").split(",")[0]).strip()
+    if config.GAP_GEO_DC:        # REC_GAP_GEO_DC: "Washington" / "DMV" with DC, Maryland or Virginia = Washington DC
+        dc = gap_fixes.dc_alias(name, states)
+        if dc:
+            return dc
     states = [s for s in (states or []) if s and s != "International"]
     key = (name.lower(), tuple(sorted(states)))
     if not name:

@@ -64,6 +64,7 @@ import compare
 import config
 import cost_tools
 import dead_ends
+import gap_fixes
 import free_mode
 import guards
 import lookup
@@ -1041,7 +1042,8 @@ def _find_and_price(q, token, full, prefer=()):
         elif res["status"] == "not_found" and not lookup.destination_in(q["name"]):
             # Not a venue we have: maybe a photographer, florist, caterer ... by name (one more parallel round).
             other = lookup.resolve(q, lookup.find(q, _any_vendor_search(token, OTHER_VENDOR_CATS), spell=False), prefer)
-            if other["status"] != "not_found":
+            if other["status"] != "not_found" and not (       # REC_GAP_KIND_GUARD: "sapphire estate" is not "Sapphire Orchestra"
+                    config.GAP_KIND_GUARD and other.get("matches") and gap_fixes.venue_word_mismatch(q, other["matches"][0])):
                 res = other
         if q.get("dym"):
             # REC_DID_YOU_MEAN (2026-11-18): still not found -> a close venue that holds their words ("Did you mean");
@@ -1158,6 +1160,8 @@ def _lookup_fast(token, user, text, last_assistant="", chat_id=0, tracker=None, 
                       dym=config.DID_YOU_MEAN, v3=config.LOOKUP_V3, edits=config.LOOKUP_EDITS, strict=config.DYM_STRICT)
     if not q:
         return None
+    if config.GAP_KIND_GUARD and gap_fixes.category_only(q):
+        return None          # REC_GAP_KIND_GUARD: "videographer in philadelphia" is a search, not a vendor named "videographer"
     if config.LOOKUP_OWN_NAME_PLACE:
         q["own_name"] = True     # place_fix: a place word that is part of the venue's own name is not a place
     t0 = time.time()

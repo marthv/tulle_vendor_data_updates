@@ -492,3 +492,10 @@ PICKUP = os.environ.get("REC_PICKUP", "0").strip() == "1"
 # 1 = the band sentence is rebuilt from its own numbers ("above the typical New York range ($221 to $661 a guest ...)") and a
 # total far above the budget is stated as "about 9.6 times your budget of $X" instead of a giant percentage. 0 = as before.
 NEUTRAL_PRICE_WORDING = os.environ.get("REC_NEUTRAL_PRICE_WORDING", "0").strip() == "1"
+# GAP FIXES (2026-12-09, decisions_2026-12-09/today/ASSISTANT_WORK.md). Each OFF by default = exactly as before.
+# KIND GUARD: a vendor-type word alone ("videographer in philadelphia") is a search, not a name; a typed venue-type word
+#   ("sapphire estate") the matched vendor's name lacks is not a match (it was answered with two entertainers).
+GAP_KIND_GUARD = os.environ.get("REC_GAP_KIND_GUARD", "0").strip() == "1"
+# DC: "Washington" / "DMV" with Washington DC, Maryland or Virginia in the couple's states is Washington DC (the geocoder
+#   dropped it, then centred the search on Washington, Virginia, population 128).
+GAP_GEO_DC = os.environ.get("REC_GAP_GEO_DC", "0").strip() == "1"
