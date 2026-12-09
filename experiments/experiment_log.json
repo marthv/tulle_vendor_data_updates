@@ -7714,7 +7714,7 @@
     },
     {
       "date": "2026-12-09",
-      "what": "WeWeb production publish 1457 (~00:25 UTC): 'See Pricing' for PAYING members now opens the PDF link directly on every device. Before, members on tablets and sideways phones (button shown above 480 px wide, device type not 'desktop') were sent through Google's viewer, which showed 'No preview available' for our Drive links (12 of 12 sampled) - yet each failed click still fired viewed_vendor_pdf and added to total_pdf_views, so paid PDF opens on those devices were overstated before this date. Five buttons: venue page PDF rows and similar-vendor cards, Other Vendors page rows and cards, Discovery cards. Paid check, free-view counter and 3-PDF limit unchanged. Same publish: purchase-complete button now opens /planner?from=purchase&ask=venues_near.",
+      "what": "WeWeb production publish 1457 (~00:05 UTC): 'See Pricing' for PAYING members now opens the PDF link directly on every device. Before, members on tablets and sideways phones (button shown above 480 px wide, device type not 'desktop') were sent through Google's viewer, which showed 'No preview available' for our Drive links (12 of 12 sampled) - yet each failed click still fired viewed_vendor_pdf and added to total_pdf_views, so paid PDF opens on those devices were overstated before this date. Five buttons: venue page PDF rows and similar-vendor cards, Other Vendors page rows and cards, Discovery cards. Paid check, free-view counter and 3-PDF limit unchanged. Same publish: purchase-complete button now opens /planner?from=purchase&ask=venues_near.",
       "affects": [
         "viewed_vendor_pdf (paid, tablet)",
         "total_pdf_views",
