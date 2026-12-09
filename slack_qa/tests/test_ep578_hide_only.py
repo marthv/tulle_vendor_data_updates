@@ -81,6 +81,8 @@ REFUSALS = [
     ("Refused: this proposal_id belongs to a merge, not a hide-only request", "belongs to a merge", False),
     ("Refused: at most 10 PDF ids per request", "10 at most", False),
     ("Refused: Another merge already involves one of these records (me1, partial). Finish or undo it first.", "isn't finished", False),
+    ("Refused: A later merge or hide involves one of these records. Undo that one first (newest first).", "newest first", False),
+    ("Refused: Another merge already involves one of these records (me1, undone_with_warnings). Finish or undo it first.", "isn't finished", False),
     ("Refused: This hide stopped part-way; undo it first with hide_undo.", "part-way", False),
     ("Refused: the listing was merged into V9; hide its PDFs there", "merged into another", False),
     ("Refused: Survivor vendor not found.", "doesn't exist", False),

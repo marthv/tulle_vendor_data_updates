@@ -212,7 +212,7 @@ def test_approve_unchanged_group_is_dry_run_only(tmp_path, monkeypatch):
     assert out == "approved:dry_run" and "would hide P2" in after["result_text"] and "Nothing was written" in after["result_text"]
 
 
-@pytest.mark.parametrize("change", ["hidden", "link", "new_copy", "gone", "md5"])
+@pytest.mark.parametrize("change", ["hidden", "link", "new_copy", "gone", "md5", "pdf_id_kept", "pdf_id_hide"])
 def test_stale_at_click_refuses_and_changes_nothing(tmp_path, monkeypatch, change):
     rows, slack, store, p = posted(tmp_path, monkeypatch)
     live = [dict(r) for r in rows]
@@ -224,6 +224,10 @@ def test_stale_at_click_refuses_and_changes_nothing(tmp_path, monkeypatch, chang
         live.append(row(9, assign="Supplemental 2"))
     elif change == "gone":
         live = live[:1]
+    elif change == "pdf_id_kept":                    # same row id, link and md5, but another PDF_ID: not the file the card showed
+        live[0]["PDF_ID"] = "P99"
+    elif change == "pdf_id_hide":
+        live[1]["PDF_ID"] = "P98"
     else:
         live[0]["drive_md5"] = M2
     monkeypatch.setattr(dp, "live_rows", lambda vid: live)

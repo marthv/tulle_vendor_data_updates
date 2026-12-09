@@ -67,7 +67,7 @@ REFUSALS = (
     (r"Another merge already involves one of these records",
      "An earlier merge of one of these listings isn't finished (stopped part-way, being undone, or undone with problems). "
      "Finish or undo that one first."),
-    (r"A later merge involves one of these records",
+    (r"A later merge( or hide)? involves one of these records",
      "A later merge used one of these listings. Undo that one first (newest first)."),
     (r"stale card", "One of these listings, or its PDFs, changed after this card was posted. Ask for a fresh card."),
     (r"a hidden listing \(", "The duplicate is hidden from search. Find out why, then answer the question on a fresh card."),

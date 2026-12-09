@@ -270,7 +270,7 @@ def recheck(payload: dict, rows: list[dict]) -> str | None:
         r = by_id.get(int(s.get("row_id") or 0))
         if r is None:
             return "a PDF on this listing is gone"
-        if not visible(r) or md5_of(r) != md5 or str(r.get("PDF_Link") or "").strip() != s.get("link"):
+        if not visible(r) or md5_of(r) != md5 or str(r.get("PDF_Link") or "").strip() != s.get("link")                 or str(r.get("PDF_ID") or "").strip() != str(s.get("pdf_id") or ""):
             return "a PDF on this listing changed since the card was posted"
     now = {int(r.get("id") or 0) for r in mine if visible(r) and md5_of(r) == md5}
     shown = {int(keep.get("row_id") or 0)} | {int(h.get("row_id") or 0) for h in hide}
