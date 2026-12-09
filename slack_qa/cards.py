@@ -303,6 +303,10 @@ def outcome_line(p: dict) -> str:
     by = _by(p.get("decided_by"))
     res = p.get("result_text") or ""
     st = p.get("status")
+    if p.get("kind") == "pdf_hide" and p.get("decided_by") == AUTO_USER:       # the one automatic action (owner 2026-12-09): say so in its own words
+        by = {"applied": "Hidden automatically by Tulle Bot (the file is identical)",
+              "dry_run": "Tulle Bot would hide this automatically (the file is identical)",
+              "undone": "hidden automatically by Tulle Bot"}.get(st, "Tulle Bot tried to hide this automatically")
     if st == "applied" and ((p.get("result") or {}).get("warnings")
                             or (p.get("result") or {}).get("status") == "applied_with_warnings"):
         return f":warning: Merged, but something needs a look. {res} {by}."
@@ -335,7 +339,8 @@ def outcome_line(p: dict) -> str:
         return f":hourglass_flowing_sand: Undoing… (up to a minute) asked for by {undo}."
     if st == "undone" and p.get("kind") == "pdf_hide":
         undo = f"<@{p['undo_by']}>" if p.get("undo_by") else who
-        return f":leftwards_arrow_with_hook: Hide undone by {undo} (first {_by(p.get('decided_by'), True)}). {res}"
+        first = by if p.get("decided_by") == AUTO_USER else _by(p.get('decided_by'), True)
+        return f":leftwards_arrow_with_hook: Hide undone by {undo} (first {first}). {res}"
     if st == "undone":
         undo = f"<@{p['undo_by']}>" if p.get("undo_by") else who
         mark = ":warning: Merge mostly undone" if (p.get("result") or {}).get("warnings") else \

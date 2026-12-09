@@ -435,5 +435,13 @@ def dup_pdf_interval_h() -> float:     # hours between runs (a run reads the who
     return _f("DUP_PDF_PROPOSALS_INTERVAL_H", 6.0)
 
 
+def dup_pdf_auto_hide() -> bool:       # DUP_PDF_AUTO_HIDE=1: the bot hides a byte-identical copy on the SAME listing WITHOUT a click (owner 2026-12-09). OFF by default.
+    return _flag("DUP_PDF_AUTO_HIDE", False)
+
+
+def dup_pdf_auto_hide_daily_cap() -> int:   # at most this many automatic hides per UTC day (default 10); 0 = none
+    return max(0, int(_f("DUP_PDF_AUTO_HIDE_DAILY_CAP", 10)))
+
+
 def pdf_hide_dry_run() -> bool:        # PDF_HIDE_DRY_RUN: stays on until a single-listing PDF-hide endpoint exists (see dup_pdf_proposals.py)
     return _dry("PDF_HIDE_DRY_RUN")

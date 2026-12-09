@@ -28,12 +28,21 @@ do. A reply never says a PDF was hidden unless the endpoint lists it in hide_pdf
 fn21 / fn54 ignore Show_PDF.
 
 Behind DUP_PDF_PROPOSALS_SLACK (default off) and DUP_PDF_PROPOSALS_CHANNEL (no default).
+
+AUTOMATIC HIDE (owner 2026-12-09), the ONE case the bot acts without a click, behind DUP_PDF_AUTO_HIDE (default OFF):
+a pair that is a byte-for-byte identical copy (same md5, re-read from Drive at action time) of another PDF on the SAME listing,
+with the same year label and the same number of extracted prices, nothing held back, no earlier card/decision/undo for the pair,
+under the daily cap (DUP_PDF_AUTO_HIDE_DAILY_CAP, default 10). It goes through the same apply() as a click (re-read of the live rows,
+Drive md5 re-read, ep578 hide_apply, table-72 backup row) and posts ONE card in the channel with an Undo button. PDF_HIDE_DRY_RUN
+(on by default) makes it post "would hide" and write nothing. Everything less certain stays a proposal card needing a click.
 """
 from __future__ import annotations
 
 import logging
 import re
+import threading
 import time
+from datetime import datetime, timezone
 from dataclasses import dataclass, field
 
 import config
@@ -46,6 +55,8 @@ EMPTY_MD5 = "d41d8cd98f00b204e9800998ecf8427e"
 PRICE_TABLES = (36, 37, 84, 85, 87, 92, 93)      # all carry PDF_ID (36 is read by VENDOR_ID: no index on PDF_ID there)
 MAX_COPIES = 4
 KEY_PREFIX = "pdfdup:"
+AUTO_SOURCE = "dup_pdf_auto"
+_AUTO_LOCK = threading.Lock()
 
 
 def visible(r: dict) -> bool:
@@ -182,6 +193,22 @@ class Decision:
     held: list[str]
 
 
+def auto_reasons(d: "Decision") -> list[str]:
+    """Why a pair is NOT certain enough to hide without a click. [] = every automatic-hide condition holds (the md5 is re-read from
+    Drive at action time by apply(); same listing and same md5 are what a Group is)."""
+    if d.held:
+        return list(d.held)
+    why: list[str] = []
+    pid = lambda r: str(r.get("PDF_ID") or "").strip()      # noqa: E731
+    if years_differ(d.keep, d.hide):
+        why.append("the copies carry different year labels")
+    if any(d.counts.get(pid(h)) is None or d.counts.get(pid(h)) != d.counts.get(pid(d.keep)) for h in d.hide):
+        why.append("the copies carry different numbers of extracted prices")
+    if len(d.group.rows) != 1 + len(d.hide) or any(md5_of(r) != d.group.md5 for r in d.group.rows):
+        why.append("the md5 is not the same on every copy")
+    return why
+
+
 def decide(rows: list[dict], price_counts) -> list[Decision]:
     """price_counts(vendor_id, [pdf_ids]) -> {pdf_id: n} or None when it could not be read."""
     out = []
@@ -227,10 +254,14 @@ class DupPdfProposals:
         self.price_counts = price_counts or xano_price_counts(xano)
         self.clock = clock
         self._last = 0.0
+        self.last_auto: list[str] = []
 
     def poll(self) -> list[str]:
-        """Venues a card was posted for. Nothing unless the flag is on AND a channel is set; at most once per interval."""
-        if not config.dup_pdf_slack():
+        """Venues a card was posted for (automatic hides are in self.last_auto). Nothing unless a flag is on AND a channel is set;
+        at most once per interval."""
+        auto_on, cards_on = config.dup_pdf_auto_hide(), config.dup_pdf_slack()
+        self.last_auto = []
+        if not (auto_on or cards_on):
             return []
         channel = config.dup_pdf_channel()
         if not channel:
@@ -252,9 +283,13 @@ class DupPdfProposals:
         store = self.store or Store()
         posted: list[str] = []
         for d in decide(rows, self.price_counts):
-            if len(posted) >= config.dup_pdf_max_per_run():
-                break
             if d.held:
+                continue
+            if config.dup_pdf_auto_hide() and not auto_reasons(d):      # kill switch re-read before every pair
+                if self.auto_hide(d, store, channel):
+                    self.last_auto.append(d.group.vendor_id)
+                continue                                  # certain enough for the bot: never also a card
+            if not cards_on or len(posted) >= config.dup_pdf_max_per_run():
                 continue
             pr = build(d.group, d.keep, d.hide, d.counts)
             p = store.create(pr["kind"], pr["title"], pr["what"], pr["why"], pr["next_steps"], pr["payload"],
@@ -267,6 +302,71 @@ class DupPdfProposals:
             else:
                 log.warning("dup pdf card for %s not posted: %s", d.group.vendor_id, res.get("error"))
         return posted
+
+    # --- the one automatic action ------------------------------------------------------------------------------------
+    def _blocked_by_history(self, store, key: str, dry: bool) -> bool:
+        """Any earlier card or decision for this pair (pending, answered, rejected, dry run by a person, failed, undone ...) means a
+        person has the pair: the bot never acts on it. Only the bot's OWN earlier would-hide (dry run) lets it go live later."""
+        for q in store.by_key(key):
+            if q.get("status") == "post_failed":
+                continue
+            if q.get("source") == AUTO_SOURCE and q.get("status") == "dry_run" and not dry:
+                continue
+            return True
+        return False
+
+    def auto_hide(self, d: "Decision", store, channel: str) -> bool:
+        """Hide the extra copy of ONE qualifying pair, or do nothing. True = a record was made and its message posted."""
+        import cards
+        from interactions import post_proposal
+        dry = config.pdf_hide_dry_run()
+        pr = build(d.group, d.keep, d.hide, d.counts)
+        key, payload = pr["key"], pr["payload"]
+        if self._blocked_by_history(store, key, dry):
+            return False
+        # certain-or-nothing: re-read the live rows and Drive BEFORE any record exists (a failed read leaves no sticky record, the next scan retries)
+        try:
+            why = recheck(payload, live_rows(d.group.vendor_id)) or drive_md5_check(payload)
+        except Exception as e:  # noqa: BLE001
+            why = f"the live rows or Drive could not be read ({type(e).__name__})"
+        if why:
+            log.info("dup pdf auto-hide skipped %s: %s", key, why)
+            return False
+        with _AUTO_LOCK:                                   # the cap is claimed by creating the record, under one lock
+            cap = config.dup_pdf_auto_hide_daily_cap()
+            day = datetime.now(timezone.utc).strftime("%Y-%m-%d")
+            if cap <= 0 or store.count_source_since(AUTO_SOURCE, day) >= cap:
+                log.info("dup pdf auto-hide: today's cap of %s is used up", cap)
+                return False
+            if not config.dup_pdf_auto_hide():
+                return False
+            why_txt = ("Handled by Tulle Bot without a click because the file is byte-for-byte identical (same md5, read from Drive just now) to the kept copy "
+                       "on the SAME venue listing, with the same year label and the same number of extracted prices. "
+                       f"The kept copy has {d.counts.get(str(d.keep.get('PDF_ID') or '').strip(), 0)} extracted pricing rows.")
+            steps = ("If the copy was hidden, the Undo button puts it back on the venue page (it restores the Show_PDF flag from the backup row). "
+                     "Nothing is deleted, and prices already read from the copy stay in the venue's pricing.")
+            p = store.create(pr["kind"], pr["title"], pr["what"], why_txt, steps, payload, key=key, source=AUTO_SOURCE, dry_run=dry)
+        if p is None:
+            return False
+        pid = p["id"]
+        p, why = store.transition(pid, {"pending"}, "applying", cards.AUTO_USER)
+        if why:
+            return False
+        try:
+            res = apply(payload, cards.AUTO_USER, pid, dry_run=dry)
+        except Exception as e:  # noqa: BLE001
+            log.exception("dup pdf auto-hide apply failed for %s", pid)
+            res = {"ok": False, "unknown": True, "dry_run": False, "text": f"The automatic hide hit an error ({type(e).__name__}), so I can't tell whether it ran.",
+                   "result": {}}
+        to = "unknown" if res.get("unknown") else "failed" if not res.get("ok") else "dry_run" if res.get("dry_run") else "applied"
+        store.transition(pid, {"applying"}, to, cards.AUTO_USER, result_text=res.get("text") or "", result=res.get("result") or {})
+        store._log({"event": "auto_hide", "id": pid, "key": key, "vendor_id": d.group.vendor_id, "hide": [h.get("pdf_id") for h in payload["hide"]],
+                    "keep": payload["keep"].get("pdf_id"), "outcome": to, "dry_run": dry})
+        p = store.get(pid)
+        res_post = post_proposal(self.slack, store, channel, p)
+        if not res_post.get("ok"):
+            log.warning("dup pdf auto-hide message for %s not posted: %s", d.group.vendor_id, res_post.get("error"))
+        return True
 
 
 # --- at click time ----------------------------------------------------------------------------------------------------

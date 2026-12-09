@@ -75,7 +75,7 @@ async def lifespan(_app):
             except Exception:  # noqa: BLE001
                 log.exception("upload compare poll failed")
             try:
-                if config.dup_pdf_slack():              # DUP_PDF_PROPOSALS_SLACK=1 (+ _CHANNEL): one card per venue showing the same PDF file twice
+                if config.dup_pdf_slack() or config.dup_pdf_auto_hide():   # DUP_PDF_AUTO_HIDE=1 (identical copies, no click) and/or DUP_PDF_PROPOSALS_SLACK=1 (+ _CHANNEL): one card per venue showing the same PDF file twice
                     import dup_pdf_proposals
                     if getattr(sweeper, "_dp", None) is None:
                         sweeper._dp = dup_pdf_proposals.DupPdfProposals(get_bot().slack, get_bot().xano, store=get_interactions().store)
