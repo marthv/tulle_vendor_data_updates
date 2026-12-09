@@ -10,7 +10,7 @@ import upload_compare as uc
 from slack_api import Slack
 
 NOW = 1_796_700_000.0                       # fixed clock
-SUBMITTED = int((NOW - 8 * 3600) * 1000)    # 8 h before NOW: past the 6 h grace
+SUBMITTED = int((NOW - 8 * 3600) * 1000)    # 8 h before NOW
 FID_NEW, FID_A, FID_B = "N" * 28, "A" * 28, "B" * 28
 
 
@@ -313,7 +313,7 @@ def on(channel="CTEST"):
 
 @pytest.fixture(autouse=True)
 def _uc_env(monkeypatch):
-    for k in ("UPLOAD_COMPARE_SLACK", "UPLOAD_COMPARE_CHANNEL", "UPLOAD_COMPARE_MAX_AGE_H", "UPLOAD_COMPARE_GRACE_H",
+    for k in ("UPLOAD_COMPARE_SLACK", "UPLOAD_COMPARE_CHANNEL", "UPLOAD_COMPARE_MAX_AGE_H", "UPLOAD_COMPARE_DRIVE_RETRY_S",
               "UPLOAD_COMPARE_MAX_PER_POLL", "UPLOAD_COMPARE_SHEET_URL"):
         monkeypatch.delenv(k, raising=False)
     yield
@@ -346,14 +346,74 @@ def test_posts_once_per_upload_even_after_restart():
     assert p2.poll() == [] and len(slack.posts) == 2                 # new object, same stored state (a restart)
 
 
-def test_waits_for_drive_copy_then_posts_size_only():
+def test_posts_immediately_with_no_drive_link():
     on()
-    fresh = row(id=1, submitted=int((NOW - 3600) * 1000))            # 1 h old, not in Drive: inside the 6 h grace
-    p, slack, _ = make([fresh])
-    assert p.poll() == [] and slack.posts == []
-    p.clock = lambda: NOW + 6 * 3600                                 # grace over: posts, size-only
-    assert p.poll() == ["1"]
+    fresh = row(id=1, submitted=int((NOW - 60) * 1000))              # 1 minute old, not in Drive: posts at once
+    p, slack, _ = make([fresh], pdfs=FakePdfs({"V1": [pdf("V1", FID_A)]}), drive=FakeDrive({FID_A: ("m", 999)}))
+    assert p.poll() == ["1"] and len(slack.posts) == 1
     assert "not in Drive yet" in json.dumps(slack.posts[0]["blocks"])
+    assert "thread_ts" not in slack.posts[0]
+
+
+def _drive_arrives_setup():
+    on()
+    r0 = row(id=1, submitted=int((NOW - 60) * 1000), size=1000)
+    held = FakePdfs({"V1": [pdf("V1", FID_A)]})
+    drive = FakeDrive({FID_A: ("m-held", 1000)})
+    p, slack, xano = make([r0], pdfs=held, drive=drive)
+    return p, slack, xano, drive
+
+
+def test_drive_arrives_later_adds_one_thread_reply_and_never_repeats():
+    p, slack, xano, drive = _drive_arrives_setup()
+    assert p.poll() == ["1"] and len(slack.posts) == 1
+    top_ts = "170.1"
+    xano._rows = [row(id=1, submitted=int((NOW - 60) * 1000), size=1000, link=drive_link(FID_NEW))]
+    drive.metas[FID_NEW] = ("m-held", 1000)                         # same md5 as the held PDF
+    p.clock = lambda: NOW + 700
+    assert p.poll() == [] and len(slack.posts) == 2                  # no second top-level message
+    assert slack.posts[1]["thread_ts"] == top_ts and "Exact copy of" in json.dumps(slack.posts[1]["blocks"])
+    p.clock = lambda: NOW + 5000
+    p.poll(); p.poll()
+    assert len(slack.posts) == 2                                     # no repeat reply
+    p2 = uc.UploadCompare(slack, xano, p.pdfs, FakeIndex(), drive, p.store, clock=lambda: NOW + 9000)
+    p2.poll()
+    assert len(slack.posts) == 2                                     # nor after a restart
+
+
+def test_drive_reply_waits_until_md5_is_readable():
+    p, slack, xano, drive = _drive_arrives_setup()
+    p.poll()
+    xano._rows = [row(id=1, submitted=int((NOW - 60) * 1000), size=1000, link=drive_link(FID_NEW))]
+    p.clock = lambda: NOW + 700                                      # link there but Drive cannot read the new file yet
+    p.poll()
+    assert len(slack.posts) == 1
+    drive.metas[FID_NEW] = ("other-md5", 1000)
+    p.clock = lambda: NOW + 1500
+    p.poll()
+    assert len(slack.posts) == 2 and "Not an exact copy" in json.dumps(slack.posts[1]["blocks"])
+
+
+def test_row_deleted_before_drive_arrives_breaks_nothing():
+    p, slack, xano, drive = _drive_arrives_setup()
+    p.poll()
+    xano._rows = []                                                  # approved or deleted
+    p.clock = lambda: NOW + 700
+    assert p.poll() == [] and len(slack.posts) == 1
+    assert p.store.get(1)["gave_up"] is True
+    xano._rows = [row(id=1, link=drive_link(FID_NEW))]               # even if it somehow came back, no reply
+    drive.metas[FID_NEW] = ("m-held", 1000)
+    p.clock = lambda: NOW + 5000
+    p.poll()
+    assert len(slack.posts) == 1
+
+
+def test_row_already_in_drive_needs_no_reply():
+    on()
+    p, slack, _ = make([row(id=1, submitted=int((NOW - 60) * 1000), link=drive_link(FID_NEW))],
+                       pdfs=FakePdfs({"V1": [pdf("V1", FID_A)]}), drive=FakeDrive({FID_NEW: ("n", 1), FID_A: ("a", 2)}))
+    p.poll(); p.clock = lambda: NOW + 5000; p.poll()
+    assert len(slack.posts) == 1
 
 
 def test_row_already_in_drive_posts_at_once():

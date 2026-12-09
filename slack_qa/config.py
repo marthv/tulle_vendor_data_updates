@@ -410,8 +410,8 @@ def upload_compare_max_age_h() -> float:    # only uploads newer than this get a
     return _f("UPLOAD_COMPARE_MAX_AGE_H", 72.0)
 
 
-def upload_compare_grace_h() -> float:      # a row Make has not copied to Drive yet waits this long (so md5 can be compared), then posts size-only
-    return _f("UPLOAD_COMPARE_GRACE_H", 6.0)
+def upload_compare_drive_retry_s() -> float:   # how often to look again for a file that has reached Drive (md5 follow-up reply)
+    return _f("UPLOAD_COMPARE_DRIVE_RETRY_S", 600.0)
 
 
 def upload_compare_sheet_url() -> str:      # optional link to Kate's sheet, shown as "next step". Empty = no link.

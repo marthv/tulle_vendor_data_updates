@@ -288,6 +288,7 @@ class XanoPdfSource:
 class ExactResult:
     status: str                # "exact" | "not_exact" | "could_not"
     text: str
+    md5_used: bool = False     # True only when the NEW file's md5 was read from Drive and compared
 
 
 def _held_label(r: dict) -> str:
@@ -369,7 +370,7 @@ def exact_copy(up: Upload, held_rows: list[dict], drive, deadline_s: float = DRI
         r = same[0]
         more = f" (and {len(same) - 1} more)" if len(same) > 1 else ""
         return ExactResult("exact", f":warning: *Exact copy of* {_link(r.get('PDF_Link'), _held_label(r))} "
-                                    f"({cards.esc(r.get('Vendor_ID'))}){more}: same md5 and same size.")
+                                    f"({cards.esc(r.get('Vendor_ID'))}){more}: same md5 and same size.", md5_used=True)
     if same_size_only:
         r = same_size_only[0]
         return cant(f"the new file is the same size as {_link(r.get('PDF_Link'), _held_label(r))} "
@@ -384,7 +385,8 @@ def exact_copy(up: Upload, held_rows: list[dict], drive, deadline_s: float = DRI
         return cant("; ".join(why) + f". The {different} that were read all differ.")
     return ExactResult("not_exact", f"*Not an exact copy of any PDF we hold for these listings* "
                                     f"(compared with {different} PDF{'s' if different != 1 else ''}, by {basis}). "
-                                    f"A re-saved or edited version of a held PDF would not be caught by this check.")
+                                    f"A re-saved or edited version of a held PDF would not be caught by this check.",
+                       md5_used=bool(new_md5))
 
 
 # --- repeat submissions ------------------------------------------------------------------------------------------------
@@ -541,7 +543,7 @@ def to_plain(blocks: list[dict]) -> str:
 
 # --- the poller --------------------------------------------------------------------------------------------------------
 class PostedStore:
-    """table-6 id -> {channel, ts}. Ids and Slack timestamps only."""
+    """table-6 id -> {channel, ts, drive, replied, gave_up}. Ids, Slack timestamps and flags only."""
 
     def __init__(self, path: Path | None = None):
         self.path = path or (config.state_dir() / "upload_compare_posted.json")
@@ -553,17 +555,31 @@ class PostedStore:
         except (OSError, ValueError):
             return {}
 
+    def _save(self, d: dict) -> None:
+        tmp = self.path.with_suffix(".tmp")
+        tmp.write_text(json.dumps(d, indent=1, sort_keys=True), encoding="utf-8")
+        tmp.replace(self.path)
+
     def get(self, uid) -> dict | None:
         with self._lock:
             return self._load().get(str(uid))
 
-    def put(self, uid, channel: str, ts: str) -> None:
+    def all(self) -> dict:
+        with self._lock:
+            return self._load()
+
+    def put(self, uid, channel: str, ts: str, drive: bool = True) -> None:
         with self._lock:
             d = self._load()
-            d[str(uid)] = {"channel": channel, "ts": ts}
-            tmp = self.path.with_suffix(".tmp")
-            tmp.write_text(json.dumps(d, indent=1, sort_keys=True), encoding="utf-8")
-            tmp.replace(self.path)
+            d[str(uid)] = {"channel": channel, "ts": ts, "drive": bool(drive), "replied": False}
+            self._save(d)
+
+    def mark(self, uid, **flags) -> None:
+        with self._lock:
+            d = self._load()
+            if str(uid) in d:
+                d[str(uid)].update(flags)
+                self._save(d)
 
 
 class UploadCompare:
@@ -576,6 +592,8 @@ class UploadCompare:
         self.store = store or PostedStore()
         self.clock = clock
         self._mem: set[int] = set()
+        self._replied_mem: set[int] = set()
+        self._last_try: dict[int, float] = {}
 
     def pending(self) -> list[Upload]:
         rows, _trunc = self.xano.rows(TABLE_PENDING)
@@ -588,7 +606,8 @@ class UploadCompare:
         return out
 
     def due(self, ups: list[Upload]) -> list[Upload]:
-        """Not yet posted, newer than MAX_AGE_H; a row Make has not copied to Drive waits GRACE_H first (so the md5 can be compared)."""
+        """Not yet posted and newer than MAX_AGE_H. No waiting for Drive: the message posts at once (the exact-copy
+        result is added later as a thread reply, see poll_drive)."""
         now = self.clock()
         out = []
         for u in sorted(ups, key=lambda x: x.id):
@@ -596,8 +615,6 @@ class UploadCompare:
                 continue
             age_h = (now - (u.submitted_ms or 0) / 1000) / 3600 if u.submitted_ms else 0.0
             if u.submitted_ms and age_h > config.upload_compare_max_age_h():
-                continue
-            if not u.drive_link and u.submitted_ms and age_h < config.upload_compare_grace_h():
                 continue
             out.append(u)
         return out
@@ -630,10 +647,55 @@ class UploadCompare:
                 self._mem.add(u.id)                        # remembered in memory first, so a failed save cannot re-post
                 posted.append(str(u.id))
                 try:
-                    self.store.put(u.id, res.get("channel") or channel, res.get("ts"))
+                    self.store.put(u.id, res.get("channel") or channel, res.get("ts"), drive=bool(u.drive_link))
                 except Exception as e:  # noqa: BLE001
                     log.error("upload %s posted but not saved (%s); stopping this poll", u.id, type(e).__name__)
                     break
             else:
                 log.warning("upload %s not posted: %s", u.id, res.get("error"))
+        try:
+            self.poll_drive(ups)
+        except Exception as e:  # noqa: BLE001
+            log.error("upload compare drive follow-up failed (%s)", type(e).__name__)
         return posted
+
+    def poll_drive(self, ups: list[Upload]) -> list[str]:
+        """For messages posted before the file reached Drive: once the pending row has a Google_Drive_Link and the md5
+        comparison actually ran, add the exact-copy result ONCE as a reply in that message's thread. A thread reply (not
+        an edit) because it cannot overwrite what the reviewer already read or any reaction/reply context, needs no
+        stored copy of the message, and fails harmlessly. A row deleted first is just left alone."""
+        by_id = {u.id: u for u in ups}
+        now = self.clock()
+        done = []
+        for key, st in self.store.all().items():
+            uid = int(key)
+            if st.get("drive", True) or st.get("replied") or st.get("gave_up") or uid in self._replied_mem:
+                continue
+            u = by_id.get(uid)
+            if u is None:                                   # row deleted or approved before the file arrived
+                self.store.mark(uid, gave_up=True)
+                continue
+            if not u.drive_link:
+                age_h = (now - (u.submitted_ms or 0) / 1000) / 3600 if u.submitted_ms else 0.0
+                if u.submitted_ms and age_h > config.upload_compare_max_age_h():
+                    self.store.mark(uid, gave_up=True)
+                continue
+            if now - self._last_try.get(uid, 0) < config.upload_compare_drive_retry_s():
+                continue
+            self._last_try[uid] = now
+            c = compare(u, self.index, self.pdfs, self.drive, ups)
+            if not c.exact.md5_used:                        # file in Drive but md5 not readable (yet): try again later
+                continue
+            text = f"Upload #{u.id}: exact-copy result now that the file is in Drive"
+            blocks = [{"type": "section", "text": {"type": "mrkdwn", "text": cards.clip(
+                "*Exact copy? (update: the file is now in Drive)*\n" + c.exact.text, cards.MAX_SECTION)}}]
+            if cards.validate(blocks):
+                continue
+            res = self.slack.post_blocks(st.get("channel"), text, blocks, thread_ts=st.get("ts"))
+            if res.get("ok"):
+                self._replied_mem.add(uid)
+                done.append(str(uid))
+                self.store.mark(uid, replied=True)
+            else:
+                log.warning("upload %s drive reply not posted: %s", uid, res.get("error"))
+        return done
