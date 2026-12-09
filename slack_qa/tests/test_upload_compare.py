@@ -448,3 +448,57 @@ def test_block_kit_is_valid_and_has_no_buttons():
 def test_hostile_venue_name_cannot_ping_or_link():
     *_, plain = run(row(name="<!channel> <@U123> <http://x.invalid|click>"))
     assert "<!channel>" not in plain and "<@U123>" not in plain and "<http://x.invalid|click>" not in plain
+
+
+# --- review fixes 2026-12-09 ------------------------------------------------------------------------------------------
+def _wall_ms(y, mo, d, h, mi):
+    """What table 6 stores: the Eastern wall-clock reading written as if it were UTC."""
+    from datetime import datetime, timezone
+    return int(datetime(y, mo, d, h, mi, tzinfo=timezone.utc).timestamp() * 1000)
+
+
+DEITY_INDEX = INDEX + [[836, "V836", "Deity Brooklyn", "New York", "Brooklyn", 9]]
+
+
+def test_typed_name_without_the_listings_city_still_matches():
+    # live miss: typed "Deity", listing stored as "Deity Brooklyn"
+    c, _t, _b, plain = run(row(name="Deity", address="368 Atlantic Ave. Brooklyn, NY"), rows=DEITY_INDEX)
+    assert [x.listing.vid for x in c.candidates] == ["V836"]
+    assert c.candidates[0].label == "strong match" and "city Brooklyn is in the address" in plain
+    assert "no listing found" not in plain.lower()
+
+
+def test_listing_city_strip_does_not_match_other_city_strongly():
+    # same stripped name, but the address is in another city and state: never a strong match
+    c, *_ = run(row(name="Deity", address="5 Test St, Austin, TX 78701"), rows=DEITY_INDEX)
+    assert all(x.label != "strong match" for x in c.candidates)
+
+
+def test_two_candidates_say_possible_matches_and_list_both():
+    two = DEITY_INDEX + [[837, "V837", "Deity Brooklyn", "New York", "Brooklyn", 1]]
+    c, _t, _b, plain = run(row(name="Deity", address="368 Atlantic Ave. Brooklyn, NY"), rows=two)
+    assert sorted(x.listing.vid for x in c.candidates) == ["V836", "V837"]
+    assert "possible matches (2 listings fit" in plain
+    assert "V836" in plain and "V837" in plain
+
+
+def test_no_match_tells_the_reader_to_search_by_hand():
+    c, _t, _b, plain = run(row(name="Zzyzx Quarry", address="3 Test Rd, Reno, NV 89501"), rows=DEITY_INDEX)
+    assert c.candidates == []
+    assert "Search by hand" in plain
+
+
+def test_received_time_is_eastern_not_utc_winter_and_summer():
+    assert uc.fmt_received(_wall_ms(2026, 12, 9, 7, 25)) == "2026-12-09 07:25 EST (US Eastern)"
+    assert uc.fmt_received(_wall_ms(2026, 7, 9, 14, 0)) == "2026-07-09 14:00 EDT (US Eastern)"
+    assert uc.fmt_received(None) == "time unknown"
+    _c, _t, _b, plain = run(row(submitted=_wall_ms(2026, 12, 9, 7, 25)))
+    assert "Received: 2026-12-09 07:25 EST" in plain and "07:25 UTC" not in plain
+
+
+def test_dst_switch_days():
+    # 2026: DST starts Sun 8 March 02:00, ends Sun 1 November 02:00
+    assert "EST" in uc.fmt_received(_wall_ms(2026, 3, 8, 1, 59))
+    assert "EDT" in uc.fmt_received(_wall_ms(2026, 3, 8, 3, 0))
+    assert "EDT" in uc.fmt_received(_wall_ms(2026, 11, 1, 1, 59))
+    assert "EST" in uc.fmt_received(_wall_ms(2026, 11, 1, 2, 0))
