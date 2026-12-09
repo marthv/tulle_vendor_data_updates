@@ -196,7 +196,10 @@ def match(up: Upload, listings: list[Listing]) -> list[Candidate]:
         city_n = norm_keep_the(l.city)
         # "The Mason Dallas" vs listing "The Mason" in Dallas: also try the typed name without the listing's city at the end
         alt = n_up[: -len(city_n)].strip() if city_n and n_up.endswith(" " + city_n) else ""
-        s = max(_sim(n_up, l.norm), _sim(alt, l.norm) if alt else 0.0)
+        # and the other way round: typed "Deity" vs a listing stored as "Deity Brooklyn" (its own city on the end of the name)
+        l_alt = l.norm[: -len(city_n)].strip() if city_n and l.norm.endswith(" " + city_n) else ""
+        s = max(_sim(n_up, l.norm), _sim(alt, l.norm) if alt else 0.0,
+                _sim(n_up, l_alt) if l_alt else 0.0, _sim(alt, l_alt) if alt and l_alt else 0.0)
         if s >= 80:
             scored.append((s, l))
     out = []
@@ -406,9 +409,27 @@ def repeat_of(up: Upload, all_pending: list[Upload]) -> int | None:
 
 # --- the message -------------------------------------------------------------------------------------------------------
 def fmt_time(ms) -> str:
+    """A true epoch (e.g. time.time() * 1000), shown in UTC."""
     if ms is None:
         return "time unknown"
     return datetime.fromtimestamp(ms / 1000, tz=timezone.utc).strftime("%Y-%m-%d %H:%M UTC")
+
+
+def _nth_sunday(year: int, month: int, n: int) -> datetime:
+    d = datetime(year, month, 1)
+    first = (6 - d.weekday()) % 7                      # weekday(): Monday=0, Sunday=6
+    return d.replace(day=1 + first + 7 * (n - 1))
+
+
+def fmt_received(ms) -> str:
+    """Table 6's Time_of_Submission is US Eastern wall-clock time stored as if it were UTC (the notifier shows the same
+    clock reading), so reading the components gives the Eastern time; EDT/EST follows the US rule (2nd Sunday of March
+    02:00 to 1st Sunday of November 02:00), with no timezone database needed."""
+    if ms is None:
+        return "time unknown"
+    wall = datetime.fromtimestamp(ms / 1000, tz=timezone.utc).replace(tzinfo=None)
+    dst = _nth_sunday(wall.year, 3, 2).replace(hour=2) <= wall < _nth_sunday(wall.year, 11, 1).replace(hour=2)
+    return wall.strftime("%Y-%m-%d %H:%M ") + ("EDT" if dst else "EST") + " (US Eastern)"
 
 
 def fmt_size(sizes) -> str:
@@ -470,7 +491,7 @@ def render(c: Comparison) -> tuple[str, list[dict]]:
         f"• Category: {cards.esc(cat) or '_blank_'}",
         f"• Address as typed: {cards.esc(cards.clip(up.address, 160)) or '_blank_'}",
         f"• Pricing year given: {cards.esc(up.years) or '_blank_'}",
-        f"• Received: {fmt_time(up.submitted_ms)} · file {fmt_size(up.sizes)} · {where}",
+        f"• Received: {fmt_received(up.submitted_ms)} · file {fmt_size(up.sizes)} · {where}",
     ]
     if c.repeat_of:
         lines.append(f":repeat: Same sender, same venue name and same file size as row #{c.repeat_of}: probably one upload submitted twice.")
@@ -483,12 +504,15 @@ def render(c: Comparison) -> tuple[str, list[dict]]:
     elif c.error:
         m = [f"*Listing match: could not check.* {c.error}."]
     elif not c.candidates:
-        m = ["*Listing match: no listing found.* Nothing in the index is close enough in name and place. A venue Tulle lists "
-             "but has not made visible, or created today, would not show here."]
+        m = ["*Listing match: no listing found by the bot. Search by hand* (the venue name, then the city) before treating this "
+             "as a new venue: the bot can miss a listing whose name is written differently, and a venue Tulle lists but has "
+             "not made visible, or created today, would not show here."]
     else:
         top = c.candidates[0]
-        m = [f"*Listing match: {top.label}*"]
         strong = [x for x in c.candidates if x.label == "strong match"]
+        # more than one listing fits strongly: show them all as possible matches, never pick one silently
+        m = [f"*Listing match: possible matches ({len(strong)} listings fit; check which one)*" if len(strong) > 1
+             else f"*Listing match: {top.label}*"]
         for x in c.candidates:
             l = x.listing
             place = ", ".join(p for p in (l.city, l.state) if p) or "place not on file"

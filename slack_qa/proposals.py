@@ -37,7 +37,14 @@ NEVER_AGAIN = ACTIVE | {"rejected"}
 def _never(kind: str) -> set[str]:
     """Statuses that block the same key being proposed again. A merge a human UNDID was wrong, so it is as final as a
     Reject (2026-11-22); a person asking for it by name gets a new ':asked:' key (bot.merge_request)."""
-    return NEVER_AGAIN | {"undone"} if kind == "merge" else NEVER_AGAIN
+    if kind == "merge":
+        return NEVER_AGAIN | {"undone"}
+    if kind == "pdf_hide":
+        # sticky per pair (review 2026-12-09): a card that was answered in a dry run, refused at click time (failed) or
+        # undone must not come back as a new card 6 h later. A dry-run answer blocks only while dry run is on: once it is
+        # switched off, that approved-in-dry-run pair may get its first real card.
+        return NEVER_AGAIN | {"undone", "failed"} | ({"dry_run"} if config.pdf_hide_dry_run() else set())
+    return NEVER_AGAIN
 
 
 # Merge cards carry the build that made them. A pending / approved-in-dry-run card from an older build was made under older
@@ -71,7 +78,8 @@ def _now() -> str:
 
 def default_dry_run(kind: str) -> bool:
     return {"merge": config.merge_dry_run, "vendor_edit": config.vendor_edit_dry_run,
-            "task": config.task_dry_run, "visibility": config.visibility_dry_run}.get(kind, lambda: True)()
+            "task": config.task_dry_run, "visibility": config.visibility_dry_run,
+            "pdf_hide": config.pdf_hide_dry_run}.get(kind, lambda: True)()
 
 
 class Store:

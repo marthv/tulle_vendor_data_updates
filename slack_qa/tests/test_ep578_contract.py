@@ -62,6 +62,13 @@ REFUSED = [
     ("This proposal was undone (or is mid-undo); it cannot be applied again.", "unknown", "cannot be applied again"),
     ("No merge exists for this proposal_id.", "unknown", "No merge exists"),
     ("This merge is already undone.", "unknown", "already undone"),
+    # v6 (PROPOSED 2026-12-09, hide-only modes; the live endpoint is still v5): the widened mode message and the new refusals
+    ("mode must be preview, apply, undo, status, hide_preview, hide_apply or hide_undo.", "failed", "malformed"),
+    ("Refused: PDF P2 is not an exact copy of another visible PDF on this listing: it is the only visible copy of its file",
+     "failed", "only visible copy"),
+    ("Refused: nothing to hide: every listed PDF is already hidden", "failed", "already hidden"),
+    ("Refused: this proposal_id belongs to a merge, not a hide-only request", "failed", "belongs to a merge"),
+    ("Refused: This hide stopped part-way; undo it first with hide_undo.", "failed", "part-way"),
 ]
 
 
