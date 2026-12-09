@@ -7730,6 +7730,13 @@
       "affects": "AI Assistant engagement metrics (second question, return within days); Compare usage",
       "source": "rec-engine flag",
       "ref": "66dc267 / ww-planner-chat 6c6f167"
+    },
+    {
+      "date": "2026-12-09",
+      "what": "WeWeb production publish 1458 (~02:00 UTC): AI Assistant chat component ww-planner-chat 6c6f167 live (Compare with no chat open starts a chat; follow-ups know the compared venues; what-if replaces the stored Compare) - completes REC_COMPARE_MEMORY, on since ~01:10 UTC. Also: Sign In page logs a signed-in visitor out when opened with ?logout=1 (used by the coded venue page preview at go.tulletogether.app/vendors/, which nothing links to yet).",
+      "affects": "AI Assistant engagement metrics (second question, return within days); Compare usage",
+      "source": "WeWeb publish",
+      "ref": "cacheVersion 1458 / ww-planner-chat 6c6f167"
     }
   ]
 }
