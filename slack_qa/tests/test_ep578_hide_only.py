@@ -17,6 +17,9 @@ ROWS = [row(1, assign="Primary"), row(2, assign="Supplemental 1")]
 
 @pytest.fixture(autouse=True)
 def _live_env(monkeypatch):
+    import drive_ro
+    from test_dup_pdf_proposals import FakeDrive
+    monkeypatch.setattr(drive_ro, "get", lambda: FakeDrive())
     monkeypatch.setenv("XANO_MERGE_URL", "https://x.example/api:g/vendor/merge")
     monkeypatch.setenv("XANO_MERGE_SECRET", "s3cret-for-tests")
     monkeypatch.setenv("PDF_HIDE_DRY_RUN", "0")

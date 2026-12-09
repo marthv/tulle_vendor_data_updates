@@ -26,8 +26,22 @@ def pc(table):
     return lambda vid, pids: {p: table.get(p, 0) for p in pids}
 
 
+class FakeDrive:
+    """drive_ro stand-in: md5 per Drive file id (default: every file reads as M1, the md5 the test rows carry)."""
+    def __init__(self, md5s=None, fail=()):
+        self.md5s, self.fail, self.calls = md5s or {}, set(fail), []
+
+    def meta(self, fid):
+        self.calls.append(fid)
+        if fid in self.fail:
+            raise RuntimeError("Drive meta HTTP 500")
+        return {"id": fid, "md5Checksum": self.md5s.get(fid, M1), "trashed": False}
+
+
 @pytest.fixture(autouse=True)
 def _env(monkeypatch):
+    import drive_ro
+    monkeypatch.setattr(drive_ro, "get", lambda: FakeDrive())
     def boom(*a, **k):
         raise AssertionError("network write attempted in a test")
     monkeypatch.setattr(requests, "post", boom)
@@ -233,3 +247,136 @@ def test_stale_at_click_refuses_and_changes_nothing(tmp_path, monkeypatch, chang
     monkeypatch.setattr(dp, "live_rows", lambda vid: live)
     out, after = approve(slack, store, p)
     assert out == "approved:failed" and "Nothing was changed" in after["result_text"]
+
+
+# --- review fixes 2026-12-09 ------------------------------------------------------------------------------------------
+def _poller(monkeypatch, tmp_path, rows, **kw):
+    on(monkeypatch)
+    t = [0.0]
+    store = Store(tmp_path / "p.json")
+    slack = RecSlack()
+    b = dp.DupPdfProposals(slack, FakeXano(rows), store=store, price_counts=pc(kw.get("counts") or {}), clock=lambda: t[0])
+    return b, slack, store, t
+
+
+def _later(b, t):
+    t[0] += 7 * 3600                                     # past the 6 h interval
+    return b.poll()
+
+
+def test_card_answered_in_dry_run_is_not_posted_again(tmp_path, monkeypatch):
+    rows = [row(1), row(2, assign="Supplemental 1")]
+    b, slack, store, t = _poller(monkeypatch, tmp_path, rows)
+    assert b.poll() == ["V1"]
+    monkeypatch.setattr(dp, "live_rows", lambda vid: rows)
+    out, after = approve(slack, store, store.all()[0])
+    assert out == "approved:dry_run" and after["status"] == "dry_run"
+    assert _later(b, t) == [] and _later(b, t) == [] and len(slack.of("chat.postMessage")) == 1
+
+
+def test_card_refused_at_click_time_is_not_posted_again(tmp_path, monkeypatch):
+    rows = [row(1), row(2, assign="Supplemental 1")]
+    b, slack, store, t = _poller(monkeypatch, tmp_path, rows)
+    b.poll()
+    live = [dict(r) for r in rows]
+    live[1]["Show_PDF"] = False
+    monkeypatch.setattr(dp, "live_rows", lambda vid: live)
+    out, after = approve(slack, store, store.all()[0])
+    assert out == "approved:failed" and "A new card will not be posted" in after["result_text"]
+    assert _later(b, t) == [] and len(slack.of("chat.postMessage")) == 1          # the sentence on the card is now true
+
+
+def test_undone_hide_is_not_posted_again(tmp_path, monkeypatch):
+    rows = [row(1), row(2, assign="Supplemental 1")]
+    b, slack, store, t = _poller(monkeypatch, tmp_path, rows)
+    b.poll()
+    pid = store.all()[0]["id"]
+    store._data["proposals"][pid]["status"] = "undone"      # what a finished Undo leaves behind
+    store._save()
+    assert _later(b, t) == [] and len(slack.of("chat.postMessage")) == 1
+
+
+def test_new_file_on_the_same_listing_is_a_new_pair(tmp_path, monkeypatch):
+    rows = [row(1), row(2, assign="Supplemental 1")]
+    b, slack, store, t = _poller(monkeypatch, tmp_path, rows)
+    b.poll()
+    p = store.all()[0]
+    store._data["proposals"][p["id"]]["status"] = "undone"
+    store._save()
+    b.xano._rows = [row(1, md5=M2), row(2, md5=M2, assign="Supplemental 1")]       # a different file now repeated
+    assert _later(b, t) == ["V1"]
+
+
+def test_dry_run_answer_stops_blocking_once_dry_run_is_off(tmp_path, monkeypatch):
+    rows = [row(1), row(2, assign="Supplemental 1")]
+    b, slack, store, t = _poller(monkeypatch, tmp_path, rows)
+    b.poll()
+    monkeypatch.setattr(dp, "live_rows", lambda vid: rows)
+    approve(slack, store, store.all()[0])
+    assert _later(b, t) == []
+    monkeypatch.setenv("PDF_HIDE_DRY_RUN", "0")             # the go-live step: the approved-in-dry-run pair gets its first real card
+    assert _later(b, t) == ["V1"]
+
+
+# --- Drive md5 re-read at click time ---------------------------------------------------------------------------------------
+def _drive_case(tmp_path, monkeypatch, drive):
+    import drive_ro
+    rows, slack, store, p = posted(tmp_path, monkeypatch)
+    monkeypatch.setattr(dp, "live_rows", lambda vid: rows)
+    monkeypatch.setattr(drive_ro, "get", lambda: drive)
+    return approve(slack, store, p)
+
+
+def test_drive_md5_unchanged_lets_the_dry_run_through(tmp_path, monkeypatch):
+    d = FakeDrive()
+    out, after = _drive_case(tmp_path, monkeypatch, d)
+    assert out == "approved:dry_run" and sorted(d.calls) == ["F1", "F2"]            # every copy was re-read from Drive
+
+
+def test_drive_file_revised_in_place_refuses(tmp_path, monkeypatch):
+    out, after = _drive_case(tmp_path, monkeypatch, FakeDrive({"F2": M2}))          # table 10 still says M1; Drive says M2
+    assert out == "approved:failed" and "Nothing was changed" in after["result_text"] and "fingerprint" in after["result_text"]
+
+
+def test_drive_unreadable_refuses(tmp_path, monkeypatch):
+    out, after = _drive_case(tmp_path, monkeypatch, FakeDrive(fail={"F1"}))
+    assert out == "approved:failed" and "Google Drive could not be read" in after["result_text"]
+
+
+def test_no_drive_credential_refuses(tmp_path, monkeypatch):
+    out, after = _drive_case(tmp_path, monkeypatch, None)
+    assert out == "approved:failed" and "no read access" in after["result_text"] and "Nothing was changed" in after["result_text"]
+
+
+def test_trashed_copy_refuses(tmp_path, monkeypatch):
+    class Trashed(FakeDrive):
+        def meta(self, fid):
+            return dict(super().meta(fid), trashed=(fid == "F2"))
+    out, after = _drive_case(tmp_path, monkeypatch, Trashed())
+    assert out == "approved:failed" and "trash" in after["result_text"]
+
+
+# --- different year labels on identical files ----------------------------------------------------------------------------
+def test_card_flags_different_years_and_says_to_check_prices(tmp_path, monkeypatch):
+    on(monkeypatch)
+    b, slack, store = mk([row(1, year="2025"), row(2, assign="Supplemental 1", year="2026")], tmp_path)
+    assert b.poll() == ["V1"]
+    text = str(slack.of("chat.postMessage")[0]["blocks"])
+    assert "labelled with different years" in text and "check the prices" in text and "2025" in text and "2026" in text
+
+
+def test_card_has_no_year_warning_when_years_match(tmp_path, monkeypatch):
+    on(monkeypatch)
+    b, slack, store = mk([row(1, year="2026"), row(2, assign="Supplemental 1", year=" 2026 ")], tmp_path)
+    b.poll()
+    assert "different years" not in str(slack.of("chat.postMessage")[0]["blocks"])
+
+
+def test_different_years_and_different_price_counts_is_held_not_proposed(tmp_path, monkeypatch):
+    on(monkeypatch)
+    rows = [row(1, year="2025"), row(2, assign="Supplemental 1", year="2026")]
+    b, slack, store = mk(rows, tmp_path, counts={"P1": 5, "P2": 3})           # kept copy has MORE rows: the old rule would propose
+    assert b.poll() == [] and store.all() == []
+    held = dp.decide(rows, pc({"P1": 5, "P2": 3}))[0].held
+    assert any("different years" in h and "prices may differ" in h for h in held)
+    assert dp.decide(rows, pc({"P1": 4, "P2": 4}))[0].held == []              # same number of rows: a card, with the warning

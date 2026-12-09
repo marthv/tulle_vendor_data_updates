@@ -109,6 +109,9 @@ def hold_reasons(group: Group, keep: dict, hide: list[dict], all_rows: list[dict
         if counts.get(pid(h), 0) > counts.get(pid(keep), 0):
             why.append(f"{pid(h) or h.get('id')} has {counts.get(pid(h), 0)} extracted pricing rows tied to it, the kept copy "
                        f"{counts.get(pid(keep), 0)}")
+    if years_differ(keep, hide) and any(counts.get(pid(h), 0) != counts.get(pid(keep), 0) for h in hide):
+        why.append("the copies carry different years and different numbers of extracted prices, so the prices may differ: "
+                   "a person should check them first")
     hid = {int(h.get("id") or 0) for h in hide}
     vis = [r for r in all_rows if str(r.get("Vendor_ID") or "").strip() == group.vendor_id and visible(r)]
     if any(is_primary(r) for r in vis) and not any(is_primary(r) for r in vis if int(r.get("id") or 0) not in hid):
@@ -130,6 +133,15 @@ def _line(r: dict) -> str:
     return f"<{u}|{text}>" if u else text
 
 
+def _year_label(r: dict) -> str:
+    return re.sub(r"\s+", " ", str(r.get("Year_of_Pricing") or "").strip().lower())
+
+
+def years_differ(keep: dict, hide: list[dict]) -> bool:
+    """True when the copies of the one file carry different Year_of_Pricing labels (review 2026-12-09: 6 of 15)."""
+    return len({_year_label(r) for r in [keep] + list(hide)}) > 1
+
+
 def snap(r: dict) -> dict:
     return {"row_id": int(r.get("id") or 0), "pdf_id": str(r.get("PDF_ID") or "").strip(), "link": str(r.get("PDF_Link") or "").strip(),
             "year": str(r.get("Year_of_Pricing") or ""), "assignment": str(r.get("Current_Assignment") or ""),
@@ -146,11 +158,16 @@ def build(group: Group, keep: dict, hide: list[dict], counts: dict[str, int]) ->
     why = (f"Same file (identical Drive md5) on {n + 1} visible rows of this listing. The kept copy is "
            + ("the Primary" if is_primary(keep) else "chosen by pricing rows, then year, then oldest row")
            + f"; {counts.get(str(keep.get('PDF_ID') or '').strip(), 0)} extracted pricing rows are tied to it.")
+    if years_differ(keep, hide):
+        why += ("\n:warning: *The copies are labelled with different years* (kept: "
+                + esc(keep.get("Year_of_Pricing") or "no year") + "; to hide: "
+                + esc(", ".join(str(h.get("Year_of_Pricing") or "no year") for h in hide))
+                + "). It is the same file, but check the prices and which year couples should see before you hide anything.")
     steps = ("*Hide the extra copy* hides only the copy listed above (Show_PDF off; the row and its PDF are not deleted). "
              "Prices already read from a hidden copy stay in the venue's pricing, because the pricing code ignores Show_PDF. "
              "*Leave as is* closes this card and it is not proposed again.")
     return {"kind": "pdf_hide", "title": f"{esc(name)} ({group.vendor_id}): repeated PDF", "what": what, "why": why,
-            "next_steps": steps, "key": KEY_PREFIX + group.vendor_id,
+            "next_steps": steps, "key": f"{KEY_PREFIX}{group.vendor_id}:{group.md5[:12]}",
             "payload": {"vendor_id": group.vendor_id, "name": name, "md5": group.md5, "keep": snap(keep),
                         "hide": [snap(h) for h in hide]}}
 
@@ -279,6 +296,30 @@ def recheck(payload: dict, rows: list[dict]) -> str | None:
     return None
 
 
+def drive_md5_check(payload: dict) -> str | None:
+    """Click-time re-read of every copy's md5 straight from Drive (read-only). None = all match the card's md5; else why not.
+    Table 10's drive_md5 was filled once, so it cannot show that a Drive file was revised in place since. Unreadable Drive,
+    no credential, a missing file id, a trashed file or a different md5 all refuse: never 'same file' on a guess."""
+    import drive_ro
+    d = drive_ro.get()
+    if d is None:
+        return "Google Drive could not be read (no read access), so I can't confirm the copies are still the same file"
+    want = str(payload.get("md5") or "").lower()
+    for s in [payload.get("keep") or {}] + list(payload.get("hide") or []):
+        fid = str(s.get("file_id") or "").strip() or drive_ro.file_id(s.get("link"))
+        if not fid:
+            return "a copy has no Drive file id, so I can't confirm it is still the same file"
+        try:
+            m = d.meta(fid)
+        except Exception as e:  # noqa: BLE001
+            return f"Google Drive could not be read just now ({type(e).__name__}), so I can't confirm the copies are still the same file"
+        if m.get("trashed"):
+            return "a copy is in Drive's trash"
+        if str(m.get("md5Checksum") or "").lower() != want:
+            return "a copy no longer has the same Drive fingerprint (md5) as when the card was posted"
+    return None
+
+
 def apply(payload: dict, user: str, proposal_id: str, dry_run: bool = True, mode: str = "apply") -> dict:
     """mode = apply | undo. The write is ep578's hide-only mode: hide_apply / hide_undo (same URL, secret, lock, backup rows in
     table 72 and result shape as a merge). With dry_run (PDF_HIDE_DRY_RUN, on by default) nothing is sent anywhere."""
@@ -301,7 +342,13 @@ def apply(payload: dict, user: str, proposal_id: str, dry_run: bool = True, mode
         except Exception as e:  # noqa: BLE001
             return out(False, f"I couldn't re-read the listing's PDFs just now ({type(e).__name__}). Nothing was changed.")
         if why:
-            return out(False, f"Nothing was changed: {esc(why)}. A new card will not be posted for this listing; check it by hand.")
+            return out(False, f"Nothing was changed: {esc(why)}. A new card will not be posted for this file; check it by hand.")
+        try:
+            why = drive_md5_check(payload)
+        except Exception as e:  # noqa: BLE001
+            why = f"Google Drive check failed ({type(e).__name__})"
+        if why:
+            return out(False, f"Nothing was changed: {esc(why)}. A new card will not be posted for this file; check it by hand.")
     if dry_run:
         log.info("DRY RUN pdf_hide %s %s %s by %s (%s)", mode, vid, names, user, proposal_id)
         verb = "would show again" if undo else "would hide"
