@@ -29,6 +29,7 @@ import anthropic
 from anthropic import beta_tool
 
 import config
+import core_v2
 import cost_tools
 import dead_ends
 import estimate
@@ -241,11 +242,13 @@ def system_prompt(listings=None):
             if text.count(old) != 1:
                 raise RuntimeError("LISTINGS_PROMPT_EDITS no longer matches SYSTEM: %r" % old[:60])
             text = text.replace(old, new)
-    if config.OPEN_ENDED:
+    if config.CORE_V2:      # REC_CORE_V2: the contract leads; OPEN_ENDED and DIRECT_ANSWER are superseded by it
+        text = core_v2.CONTRACT + "\n" + core_v2.apply_edits(text)
+    elif config.OPEN_ENDED:
         text += "\n\n" + OPEN_ENDED_RULES
     if config.SOURCED_ANSWERS:
         text += "\n\n" + SOURCES_RULES
-    if config.DIRECT_ANSWER:
+    if config.DIRECT_ANSWER and not config.CORE_V2:
         text += "\n\n" + DIRECT_ANSWER_RULES
     if config.DEAD_END_FIXES:
         text += "\n\n" + dead_ends.DEAD_END_RULES
@@ -1809,6 +1812,12 @@ def run(token, user, paid, messages, profile_override=None, memory_notes=None, o
                              "limits": (guests, max_venue_fee, max_food_per_person), "gcard": gst["n"],
                              "max_total": max_total})
         res = {"total_matches": r["total_matches"], "venues": out}
+        if config.CORE_V2:      # the ONE next step the data can answer, chosen here, worded by the model (core_v2.search_steps)
+            steps = core_v2.search_steps([{"name": x.get("name"), "estimate_total": (seen.get(x.get("vendor_id")) or {}).get("estimate_total")}
+                                          for x in out], detail, int(eff.get("guests") or 0), budget, core_v2.chips_in_messages(messages),
+                                      area_missing=bool(states and states != ["International"] and not (active or {}).get("city") and not city))
+            res["next_steps"] = steps
+            flags["core_steps"] = steps
         if city:   # ep119's total is the whole state's (candidates still being priced count as matches)
             res["total_matches"] = len(out) + len(rest) + len(later_f) + len(tail)
             if near:
@@ -2444,11 +2453,15 @@ def run(token, user, paid, messages, profile_override=None, memory_notes=None, o
     elif states != ["International"] and not (active or {}).get("city") and "area" not in pq_ids:
         # 2026-10-21 chat 247: the profile only says "Texas", so the opening picks were Abilene, San Antonio and
         # Plano for a couple near Flower Mound, and nothing asked where. The profile has no city field.
-        context += ("\nLOCATION: STATE ONLY (%s) - no city or area yet (see the state-only rule). Unless this chat, "
-                    "the notes or what they asked you to keep in mind already say where, END your message with the "
-                    "question which city or area of %s they want to be close to - in the message itself, not only "
-                    "as a chip. It takes the place of the closing next-step line in this reply."
-                    % (", ".join(states), " or ".join(states)))
+        if config.CORE_V2:      # where in the state is a next-step OPTION (core_v2 "area" step), never a reflex on every reply
+            context += ("\nLOCATION: STATE ONLY (%s) - no city or area yet. Search the state; ask which city or area only if "
+                        "the \"area\" step is offered in next_steps." % ", ".join(states))
+        else:
+            context += ("\nLOCATION: STATE ONLY (%s) - no city or area yet (see the state-only rule). Unless this chat, "
+                        "the notes or what they asked you to keep in mind already say where, END your message with the "
+                        "question which city or area of %s they want to be close to - in the message itself, not only "
+                        "as a chip. It takes the place of the closing next-step line in this reply."
+                        % (", ".join(states), " or ".join(states)))
     if free:
         context += "\nDETAIL: FREE. This couple has no Tulle plan: no prices of any kind (see FREE MODE)."
         try:
@@ -2594,6 +2607,13 @@ def run(token, user, paid, messages, profile_override=None, memory_notes=None, o
         context += ("\nALREADY SAID in this chat: which PDF to open. Don't write \"open X's PDF\" again - the cards "
                     "have the button. If the top pick's PDF answers something specific, say what it shows "
                     "(\"its PDF lists the per-head menu tiers\") in a few words.")
+    if config.CORE_V2:
+        _kind = core_v2.intent(last_user if isinstance(last_user, str) else "")
+        _ctx, _steps = core_v2.context(_kind, detail, guests, budget, states, messages, config.COST_TOOLS_IN_CHAT)
+        context += _ctx
+        flags["core_kind"] = _kind
+        if _steps is not None:
+            flags["core_steps"] = _steps
     t_prefetch_end = time.time()   # prefetch_ms stays the benchmark + saved-card prefetch alone; the pre-search has its own ms
     # LIGHT gets no market-rate tools (market_benchmarks / pe_market_rates are all figures).
     # FREE gets no price-bearing tool at all, and price-free wrappers of the rest (free_mode.tools).
@@ -2871,13 +2891,24 @@ def run(token, user, paid, messages, profile_override=None, memory_notes=None, o
     primary = max(reversed(searches), key=lambda s: len(picked & set(s["ids"])), default=None)
     pool = primary["ids"] if primary else []
     cards, pool, usage["picks_trimmed"] = trim_picks(cards, pool)
+    if config.CORE_V2 and cards and not core_v2.cards_allowed(
+            last_user, lambda n: named_in(last_user, n), [c.get("name") for c in cards]):
+        usage["core_cards_dropped"] = len(cards)      # a planning / advice / off-topic answer carries no venue cards
+        cards, pool = [], []
     venue_searches = [s for s in searches if not s["filters"].get("category")]
     vprimary = primary if primary in venue_searches else (venue_searches[-1] if venue_searches else None)
     text = final.get("message") or ""
     if said_peak and not free:
         text = strip_repeat_caveat(text)
     usage["web_urls_found"] = len(web_found)
-    result = {"text": text, "cards": cards, "chips": final.get("chips") or [], "sources": final.get("sources") or [],
+    chips_out = final.get("chips") or []
+    if config.CORE_V2:
+        text = core_v2.strip_generic_tail(text)
+        if not flags.get("core_steps") and not (text or "").rstrip().endswith("?"):   # no real next step and no question asked: no chips (rule 4)
+            chips_out = []
+        usage["core_kind"] = flags.get("core_kind")
+        usage["core_steps"] = [s.get("id") for s in flags.get("core_steps") or []]
+    result = {"text": text, "cards": cards, "chips": chips_out, "sources": final.get("sources") or [],
               "more_cards": more_cards(pool, {**extra, **seen}, cards, prior),
               # stored with this answer (hidden) - the chat's active filters from now on
               "search_filters": dict(vprimary["filters"]) if vprimary else dict(active),

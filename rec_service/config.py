@@ -506,3 +506,9 @@ GAP_KIND_GUARD = os.environ.get("REC_GAP_KIND_GUARD", "0").strip() == "1"
 # DC: "Washington" / "DMV" with Washington DC, Maryland or Virginia in the couple's states is Washington DC (the geocoder
 #   dropped it, then centred the search on Washington, Virginia, population 128).
 GAP_GEO_DC = os.environ.get("REC_GAP_GEO_DC", "0").strip() == "1"
+
+
+# REC_CORE_V2 (2026-12-10, default off = today's behaviour exactly): the Assistant's core behaviour in the owner's order - answer
+# what was asked (Tulle data, else marked general knowledge), a card or comparison only when the data supports it, ONE next step
+# chosen by the server (core_v2.py) and worded by the model. Replaces OPEN_ENDED / DIRECT_ANSWER while on.
+CORE_V2 = os.environ.get("REC_CORE_V2", "0").strip() == "1"

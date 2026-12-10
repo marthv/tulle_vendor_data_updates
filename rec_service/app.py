@@ -57,6 +57,7 @@ from fastapi.middleware.cors import CORSMiddleware
 from pydantic import BaseModel, Field
 
 import agent
+import core_v2
 import anthropic
 from chips import (STARTER_CHIPS, STARTER_CHIPS_COST_TOOLS, CHIP_TOPUPS, dedupe_chips, ensure_chips,
                    guarantee_next_step, more_chips, place_action_chip, tool_chips)
@@ -217,6 +218,9 @@ def _open_ended(out):
     """OPEN_ENDED (owner 2026-11-07): no chips, no questions, no closing question. A lookup that found several venues
     keeps its name chips - those are the answer, not a nudge."""
     if not config.OPEN_ENDED or not isinstance(out, dict):
+        return out
+    if config.CORE_V2:      # REC_CORE_V2: the next step is chosen by the server (core_v2.py); a question and chips are wanted when one exists
+        out["questions"] = []
         return out
     if ((out.get("lookup") or {}).get("status")) != "best":    # "best" offers the other names; nothing else keeps chips
         out["chips"] = []
@@ -1156,6 +1160,8 @@ def _lookup_fast(token, user, text, last_assistant="", chat_id=0, tracker=None, 
             return None      # "nevermind", "start over", "exclude New York City": never a venue name; the model reads it
     if not config.NAME_LOOKUP:
         return None
+    if config.CORE_V2 and (core_v2.not_a_name(text) or dead_ends.classify(text)):
+        return None          # REC_CORE_V2: a constraint, a question or "<vendor> in <place>" is never a venue name
     q = lookup.detect(text, last_assistant, v2=config.NAME_MATCH_V2, guard=config.LOOKUP_GUARD,
                       dym=config.DID_YOU_MEAN, v3=config.LOOKUP_V3, edits=config.LOOKUP_EDITS, strict=config.DYM_STRICT)
     if not q:
@@ -1569,6 +1575,19 @@ def _opening_chips(text, model_chips, user, price_locked):
     return out[:4] if answers else starters
 
 
+def _chips_v2(out, history=()):
+    """REC_CORE_V2: the model's own chips (the first answers its next-step question), de-duplicated against the chat, at most 3, never a
+    generic top-up. A fast-path lookup keeps the chips it built. Free couples still go through the free-mode money guard."""
+    chips = [str(c).strip() for c in (out.get("chips") or []) if str(c or "").strip()]
+    seen_ = {str(c).strip().lower() for t in history or [] if t.get("role") == "assistant" for c in t.get("chips") or []}
+    if not out.get("lookup"):
+        chips = [c for c in chips if c.lower() not in seen_]
+    chips = chips[:3] if not out.get("lookup") else chips
+    if out.get("price_locked"):      # the free-mode money guard WITHOUT its generic top-up
+        chips = [c for c in chips if (config.COST_TOOLS_IN_CHAT and free_mode._chips.free_ok(c)) or not free_mode._PRICE_CHIP.search(c)]
+    return chips
+
+
 def _next_step(out, history=()):
     """Chip post-processing after de-dupe and the free price guard (owner 2026-10-25: "make sure the chips still
     exist to push them to the next step"). Flag on: a reply with a cost widget always carries a planning or action
@@ -1810,10 +1829,13 @@ def _refine_in_chat(token, user, chat, text, background, tracker=None, quote=Non
     if out.get("stopped"):
         sheet_log.event(user, action, text, "", chat["id"], flag="stopped by the couple")
         return dict(out, chat_id=chat["id"])   # nothing saved: not even the question (as on an error)
-    out["chips"] = ensure_chips(dedupe_chips(out.get("chips"), history))
-    if out.get("price_locked"):
-        out["chips"] = free_mode.chips(out["chips"], history, planning=config.COST_TOOLS_IN_CHAT)
-    out["chips"] = _next_step(out, history)
+    if config.CORE_V2:      # no generic top-up chips: none when no real next step exists (core_v2.py)
+        out["chips"] = _chips_v2(out, history)
+    else:
+        out["chips"] = ensure_chips(dedupe_chips(out.get("chips"), history))
+        if out.get("price_locked"):
+            out["chips"] = free_mode.chips(out["chips"], history, planning=config.COST_TOOLS_IN_CHAT)
+        out["chips"] = _next_step(out, history)
     rest = [q for q in pending if q["id"] not in answered]
     if answered and rest:
         # They answered one of the opening's 2 questions: ask the other one now, its answers as the chips.
@@ -1999,10 +2021,13 @@ def _refine(token, user, body, background, tracker):
             _ob_release(user["id"])
     if out.get("stopped"):
         return out           # no chat created, nothing saved
-    out["chips"] = ensure_chips(out.get("chips"))
-    if out.get("price_locked"):
-        out["chips"] = free_mode.chips(out["chips"], planning=config.COST_TOOLS_IN_CHAT)
-    out["chips"] = _next_step(out)   # client-held turns carry no chips
+    if config.CORE_V2:
+        out["chips"] = _chips_v2(out, [])
+    else:
+        out["chips"] = ensure_chips(out.get("chips"))
+        if out.get("price_locked"):
+            out["chips"] = free_mode.chips(out["chips"], planning=config.COST_TOOLS_IN_CHAT)
+        out["chips"] = _next_step(out)   # client-held turns carry no chips
     _open_ended(out)
     _carry_stated_guests(out, text, [])
     chat = xano.create_chat(user["id"], _question_title(text))
