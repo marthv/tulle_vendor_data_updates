@@ -270,7 +270,10 @@ def controls(venues, when):
         (_low_in(v, m) and not _low_in(v, cur)) or (_peak_in(v, m) and _low_in(v, cur)) for v in full)]
     reset = bool(cur and any(_low_in(v, cur) for v in full))
     picker = bool(opts or reset)
-    return {"season": any(v.get("off_peak") for v in full), "picker": picker,
+    # With the Lowest Saturday switch on (and no month) the card shows each venue's lowest price, so a month changes a total only
+    # where a venue lists it as peak. The switch is the couple's, on the card: send both lists and let it pick.
+    lo = [m for m in range(1, 13) if any(_peak_in(v, m) for v in full)]
+    return {"season": any(v.get("off_peak") for v in full), "picker": picker, "low": {"months": lo, "picker": bool(lo)},
             "months": sorted(set(opts + ([cur] if (cur and picker) else []))), "reset": reset,
             "months_list": any((v.get("dates") or {}).get("matched") and ((v.get("dates") or {}).get("peak_text") or (v.get("dates") or {}).get("low_text")) for v in full)}
 
@@ -294,23 +297,31 @@ def followups(venues, guests, when, profile_month_=None, ask_ok=False):
         return []
     out = []
     probes = [v.get("_probe") or {} for v in full]
+    lowm = set(controls(venues, when)["low"]["months"])
     for g in sorted({int(x) for p in probes for x in (p.get("guests") or {})}, reverse=True):
         cur = {v["vendor_id"]: (v.get("_after_cost") or v["cost"])["total"] for v in full}
         moves = any((p.get("guests") or {}).get(g) not in (None, cur.get(v["vendor_id"])) for v, p in zip(full, probes))
+        # the same test on the Lowest Saturday totals (a venue with no lowest price is the same in both views)
+        lmoves = any(((p.get("guests_low") or p.get("guests") or {}).get(g)) not in (None, v.get("_cur_low", cur.get(v["vendor_id"])))
+                     for v, p in zip(full, probes))
         if moves and g != guests and len(out) < 2:
-            out.append({"id": "guests-%d" % g, "kind": "whatif", "label": "What if we had %d guests?" % g, "args": {"guests": g}})
+            out.append({"id": "guests-%d" % g, "kind": "whatif", "label": "What if we had %d guests?" % g, "args": {"guests": g}, "lowok": lmoves})
     cur_month = (when or {}).get("month")
     elig = [m for m in controls(venues, when)["months"] if m != cur_month]       # only months that would change a total
     months = []
-    if profile_month_ and profile_month_ in elig:
+    both = [m for m in sorted(set(elig) | (lowm - {cur_month}))]
+    if profile_month_ and profile_month_ in both:
         months.append((profile_month_, "What if our date is in %s?" % MONTHS[profile_month_ - 1]))
-    for m in elig:
-        if not any(m == x for x, _ in months):
-            months.append((m, "What about a %s Saturday?" % MONTHS[m - 1]))
-            break
+    for pool in (elig, sorted(lowm - {cur_month})):          # one month eligible in the peak view, one in the Lowest view
+        for m in pool:
+            if not any(m == x for x, _ in months):
+                months.append((m, "What about a %s Saturday?" % MONTHS[m - 1]))
+                break
     for m, label in months[:2]:
-        out.append({"id": "month-%d" % m, "kind": "whatif", "label": label, "args": {"when": {"month": m}}})
+        out.append({"id": "month-%d" % m, "kind": "whatif", "label": label, "args": {"when": {"month": m}},
+                    "lowok": m in lowm, "peakok": m in elig})
     if ask_ok and len(full) >= 2:
+        out = out[:3]
         out.append({"id": "ask-makeup", "kind": "ask", "label": "What makes up the difference?",
                     "text": "What makes up the difference between these totals?"})
     return out[:4]

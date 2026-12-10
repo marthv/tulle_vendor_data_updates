@@ -337,6 +337,12 @@ def _whatif_annotate(v, inp, o, sp, guests, when, prev):
             probe["season_by_month"][m] = sea
     v["_probe"] = probe
     v["_after_cost"] = at(guests, when)[0]
+    # What the card shows with the Lowest Saturday switch on (no month): guest steps must be judged on THOSE totals too.
+    if low:
+        probe["guests_low"] = {}
+        for g in probe["guests"]:
+            probe["guests_low"][g] = at(g, None, force_low=True)[0]["total"]
+        v["_cur_low"] = at(guests, None, force_low=True)[0]["total"]
     if prev is not None:
         pg = prev["guests"] or guests
         v["_before"], v["_before_season"] = at(pg, prev.get("when"))
@@ -561,7 +567,7 @@ def _whatif_widget(w, venues, g, when, prev, user):
     """REC_COMPARE_WHATIF: the widget-level pieces. Private per-venue keys are removed before anything leaves the server."""
     if (w.get("category") or "Venue") != "Venue":
         for v in venues:
-            for k in ("_probe", "_before", "_before_season", "_after_cost", "_before_low", "_after_low"):
+            for k in ("_probe", "_before", "_before_season", "_after_cost", "_before_low", "_after_low", "_cur_low"):
                 v.pop(k, None)
         return
     if when:
@@ -595,14 +601,16 @@ def _whatif_widget(w, venues, g, when, prev, user):
                       "to": {"guests": g, "when": cw.when_label(when)}, "venues": rows}
                 wc["text"] = cw.summary_text(wc)
                 w["what_changed"] = wc
-            elif changed == {"guests"} and all(cw.minimum_reason(v.get("_before"), v.get("_after_cost") or v.get("cost")) for v in venues if v.get("cost")):
-                # nothing moved and the reason is certain (a minimum applies at both counts): one line, no table
-                w["no_change"] = "Neither total changes with the guest count: each venue is priced at its minimum."
+            elif (changed == {"guests"} and venues and all(v.get("cost") for v in venues)
+                  and all(cw.minimum_reason(v.get("_before"), v.get("_after_cost") or v.get("cost")) for v in venues)):
+                # nothing moved and the reason is certain for EVERY compared venue (all priced, each at its minimum): one line
+                w["no_change"] = ("Neither total changes with the guest count: each venue is priced at its minimum." if len(venues) == 2
+                                  else "None of the totals changes with the guest count: each venue is priced at its minimum.")
     w["controls"] = cw.controls(venues, when)
     w["followups"] = cw.followups(venues, g, when, cw.profile_month((user or {}).get("Wedding_Date")),
                                   ask_ok=bool(config.COMPARE_MEMORY))
     for v in venues:
-        for k in ("_probe", "_before", "_before_season", "_after_cost", "_before_low", "_after_low"):
+        for k in ("_probe", "_before", "_before_season", "_after_cost", "_before_low", "_after_low", "_cur_low"):
             v.pop(k, None)
 
 

@@ -72,7 +72,7 @@ def test_beekman_vs_hotel_1857_march_to_july_shows_no_controls_and_no_what_chang
     cfg = {"V1": UNMATCHED, "V2": FLAT}
     w = bld(cfg, when={"month": 7}, prev={"guests": 100, "when": {"month": 3}})
     assert "what_changed" not in w and "no_change" not in w
-    assert w["controls"] == {"season": False, "picker": False, "months": [], "reset": False, "months_list": True}
+    assert w["controls"] == {"season": False, "picker": False, "months": [], "reset": False, "months_list": True, "low": {"months": [], "picker": False}}
     assert not any(c["kind"] == "whatif" and "when" in c["args"] for c in w["followups"])
     blob = repr(w)
     assert "No change" not in blob and "Both months use the same price" not in blob
@@ -122,8 +122,8 @@ def test_a_guest_change_that_moves_only_one_venue_keeps_the_table_and_marks_the_
 # ---------------------------------------------------------------- controls are server truth; prompts obey them
 
 def test_a_month_prompt_is_never_offered_when_the_month_would_change_nothing():
-    w = bld({"V1": LOWJF, "V2": FLAT}, wedding_date="2027-07-10")          # July: both stay at their peak price
-    assert not [c for c in w["followups"] if c["id"] == "month-7"]
+    w = bld({"V1": LOWJF, "V2": FLAT}, wedding_date="2027-07-10")          # July: both stay at their peak price in the peak view
+    assert not [c for c in w["followups"] if c["id"] == "month-7" and c["peakok"]]
     w = bld({"V1": LOWJF, "V2": FLAT}, wedding_date="2027-02-10")
     assert "month-2" in {c["id"] for c in w["followups"]}
 
@@ -158,31 +158,74 @@ def _pairs(n=72, seed=20261210):
     return [{"V1": _cfg(rnd, "V1"), "V2": _cfg(rnd, "V2")} for _ in range(n)]
 
 
-def test_sweep_no_reachable_control_state_gives_a_table_with_no_changed_row_and_every_offered_month_changes_a_total():
+def _vis(w, season):
+    """The rows the component draws: the Lowest Saturday figures when that switch is on, and only rows that moved."""
+    rows = (w.get("what_changed") or {}).get("venues", [])
+    return [r for r in ((r["low"] if season == "low" and r.get("low") else r) for r in rows) if r["diff"]]
+
+
+def _shown(chip, cur, season):
+    """Is this prompt drawn in this card state? (the component hides a prompt the server marked unable to move a total there)"""
+    if cur is None and season == "low":
+        return chip.get("lowok", True)
+    return chip.get("peakok", True)
+
+
+def test_sweep_every_reachable_state_including_the_lowest_switch():
     kinds = {"none": 0, "month": 0, "lowest": 0, "both": 0}
+    lowest_states = 0
     for cfg in _pairs():
         base = bld(cfg)
         ctl = base["controls"]
         kinds["both" if ctl["picker"] and ctl["season"] else "month" if ctl["picker"] else "lowest" if ctl["season"] else "none"] += 1
-        states = [None] + list(ctl["months"])
-        for cur in states:                                  # every state a couple can reach from the plain card
-            w0 = bld(cfg, when={"month": cur}, prev={"guests": 100}) if cur else base
+        states = [(None, "peak"), (None, "low")] + [(m, "peak") for m in ctl["months"]]
+        for cur, season in states:
+            if season == "low" and not ctl["season"]:
+                continue
+            w0 = base if cur is None else bld(cfg, when={"month": cur}, prev={"guests": 100})
             c0 = w0["controls"]
-            for m in [x for x in c0["months"] if x != cur]:
-                w = bld(cfg, when={"month": m}, prev={"guests": 100, "when": {"month": cur} if cur else None})
-                assert changed_rows(w), (cfg, cur, m)       # an offered month changes at least one total
-                assert all(r["diff"] or not r["moved"] for r in w["what_changed"]["venues"])
-            if c0["reset"]:
-                w = bld(cfg, when=None, prev={"guests": 100, "when": {"month": cur}})
-                assert changed_rows(w), (cfg, cur, "reset")
-            for m in range(1, 13):                          # from the plain card, a month that is not offered changes nothing
-                if cur is None and m not in c0["months"]:
-                    w = bld(cfg, when={"month": m}, prev={"guests": 100})
-                    assert not changed_rows(w), (cfg, cur, m)
-            for c in w0["followups"]:                       # every prompt the card offers moves a total
-                if c["kind"] == "whatif":
-                    a = c["args"]
-                    w = bld(cfg, guests=a.get("guests", 100), when=a.get("when") or ({"month": cur} if cur else None),
-                            prev={"guests": 100, "when": {"month": cur} if cur else None})
-                    assert changed_rows(w) or any((r.get("low") or {}).get("diff") for r in (w.get("what_changed") or {}).get("venues", [])), (cfg, cur, c)
-    assert sum(kinds.values()) == 72 and kinds["none"] > 0 and kinds["month"] + kinds["both"] > 0
+            offered = c0["low"]["months"] if (cur is None and season == "low") else [x for x in c0["months"] if x != cur]
+            lowest_states += season == "low"
+            prev = {"guests": 100, "when": {"month": cur} if cur else None}
+            for m in range(1, 13):
+                if m == cur:
+                    continue
+                w = bld(cfg, when={"month": m}, prev=prev)
+                moved = bool(_vis(w, season))
+                if m in offered:
+                    assert moved, ("offered month changes nothing", cfg, cur, season, m)
+                elif cur is None:           # from a card with no month, a month that is not offered changes nothing on screen,
+                    # except a month no venue lists at all (it would show the peak price with a pointer to the PDF: not data, so withheld)
+                    listed = any(v["off_peak"] and v["dates"]["matched"] and m in v["dates"]["peak"] for v in base["venues"] if v.get("off_peak"))
+                    assert not moved or (season == "low" and not listed), ("withheld month would change a total", cfg, cur, season, m)
+            for ch in w0["followups"]:
+                if ch["kind"] == "whatif" and _shown(ch, cur, season):
+                    a = ch["args"]
+                    w = bld(cfg, guests=a.get("guests", 100), when=a.get("when") or ({"month": cur} if cur else None), prev=prev)
+                    assert _vis(w, season), ("offered prompt changes nothing", cfg, cur, season, ch["id"])
+    assert sum(kinds.values()) == 72 and kinds["none"] > 0 and kinds["month"] + kinds["both"] > 0 and lowest_states > 10
+
+
+def test_under_the_lowest_switch_the_month_list_is_the_months_a_venue_lists_as_peak():
+    cfg = {"V1": LOWJF, "V2": FLAT}
+    c = bld(cfg)["controls"]
+    assert c["months"] == [1, 2] and c["low"]["months"] == [6, 7, 8, 9, 10]          # peak view: the lowest months; Lowest view: the peak months
+    w = bld(cfg, when={"month": 7}, prev={"guests": 100})
+    assert len(_vis(w, "low")) == 1 and not _vis(w, "peak")
+
+
+# ---------------------------------------------------------------- the minimum line is only said when certain
+
+def test_no_change_line_needs_every_venue_priced_and_at_its_minimum_and_works_for_three():
+    two = {"V1": {"peak": [], "floor": 175}, "V2": {"peak": [], "floor": 175}}
+    assert bld(two, guests=60, prev={"guests": 100})["no_change"].startswith("Neither total changes")
+    three = dict(two, V3={"peak": [], "floor": 175})
+    assert bld(three, guests=60, prev={"guests": 100})["no_change"].startswith("None of the totals changes")
+    x = CfgXano(two)
+    x.inp["V2"] = None                                           # one venue has no cost inputs, so no total
+    w = compare.build(x, "t", {"id": 5}, ["V1", "V2"], access=True, guests=60, prev={"guests": 100})
+    assert "no_change" not in w
+    x = CfgXano({"V1": {"peak": [], "floor": 175}, "V2": {"peak": []}})
+    x.inp["V2"] = inputs(rental=10000, pp_fb=0)                  # V2's total does not move either, but NOT because of a minimum
+    w = compare.build(x, "t", {"id": 5}, ["V1", "V2"], access=True, guests=60, prev={"guests": 100})
+    assert "what_changed" not in w and "no_change" not in w

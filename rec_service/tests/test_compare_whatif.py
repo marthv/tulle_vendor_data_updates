@@ -205,7 +205,7 @@ def test_profile_wedding_month_prompt_only_when_a_venue_lists_that_month(on):
     w = bld(wedding_date="2027-04-10")                  # Apr: listed by neither venue
     assert "month-4" not in {c["id"] for c in w["followups"]}
     w = bld(wedding_date="2027-07-10")                  # Jul: V1 lists it as peak: the total would not change, so it is not offered
-    assert "month-7" not in {c["id"] for c in w["followups"]}
+    assert "month-7" not in {c["id"] for c in w["followups"] if c.get("peakok", True)}
 
 
 def test_ask_prompt_needs_compare_memory_so_the_assistant_can_read_the_card(on, monkeypatch):
