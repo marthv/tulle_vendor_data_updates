@@ -7795,7 +7795,7 @@
     },
     {
       "date": "2026-12-10",
-      "what": "Compare what-if shows a comparison only where Tulle's data supports it. Server (rec-engine, 9483c7a) live: controls sent per view, no What changed card when no total moved, minimum line only when every venue is priced and at its minimum, Lowest-view Before kept, 'an April' wording. Component ww-planner-chat 836ff6b pushed, INERT until the owner activates it in WeWeb and publishes: controls drawn only as the server marks them, aligned table over 600px and stacked blocks on phone, one state for the Month box and the Lowest switch. Record the live time of the owner publish here (grep the live wwElement chunk for tpc-cmp-wct).",
+      "what": "Compare what-if shows a comparison only where Tulle's data supports it. Server (rec-engine, 9483c7a) live: controls sent per view, no What changed card when no total moved, minimum line only when every venue is priced and at its minimum, Lowest-view Before kept, 'an April' wording. Component ww-planner-chat 836ff6b pushed, INERT until the owner activates it in WeWeb and publishes: controls drawn only as the server marks them, aligned table over 600px and stacked blocks on phone, one state for the Month box and the Lowest switch. Record the live time of the owner publish here (grep the live wwElement chunk for tpc-cmp-wct). LIVE 2026-12-10: owner activated the component and published production; first seen live between 19:00 and 19:04 UTC (live main-CgjDD5gb.js; chunk wwElement-DScu6mVa.js holds tpc-cmp-wct). Rendering not checked on screen. The same publish carried Hide / Viewed on Discovery and the phone header spacing.",
       "affects": [
         "planner_engagement"
       ],
