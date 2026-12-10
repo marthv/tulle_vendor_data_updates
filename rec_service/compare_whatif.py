@@ -315,7 +315,7 @@ def followups(venues, guests, when, profile_month_=None, ask_ok=False):
     for pool in (elig, sorted(lowm - {cur_month})):          # one month eligible in the peak view, one in the Lowest view
         for m in pool:
             if not any(m == x for x, _ in months):
-                months.append((m, "What about a %s Saturday?" % MONTHS[m - 1]))
+                months.append((m, "What about %s %s Saturday?" % ("an" if MONTHS[m - 1][0] in "AO" else "a", MONTHS[m - 1])))
                 break
     for m, label in months[:2]:
         out.append({"id": "month-%d" % m, "kind": "whatif", "label": label, "args": {"when": {"month": m}},

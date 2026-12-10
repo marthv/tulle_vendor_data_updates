@@ -229,3 +229,10 @@ def test_no_change_line_needs_every_venue_priced_and_at_its_minimum_and_works_fo
     x.inp["V2"] = inputs(rental=10000, pp_fb=0)                  # V2's total does not move either, but NOT because of a minimum
     w = compare.build(x, "t", {"id": 5}, ["V1", "V2"], access=True, guests=60, prev={"guests": 100})
     assert "what_changed" not in w and "no_change" not in w
+
+
+def test_month_prompts_use_the_right_article():
+    for m, want in ((1, "a January"), (4, "an April"), (8, "an August"), (10, "an October"), (12, "a December")):
+        cfg = {"V1": {"peak": [6], "low": [m]}, "V2": FLAT}
+        labels = [c["label"] for c in bld(cfg)["followups"] if c["id"] == "month-%d" % m]
+        assert labels == ["What about %s Saturday?" % want], (m, labels)
