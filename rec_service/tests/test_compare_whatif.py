@@ -126,20 +126,20 @@ def test_month_change_uses_the_lowest_saturday_price_only_where_the_pdf_lists_th
     v1 = w["venues"][0]
     assert v1["scenario"]["season"] == "low" and w["when"] == {"month": 1, "day": None, "label": "January"}
     # V2 lists January under neither price, V3 lists no months at all: the total does not move and the block says why
-    assert r2["diff"] == 0 and "no price for January" in r2["note"]
-    assert r3["diff"] == 0 and "no price for January" in r3["note"]
+    assert r2["diff"] == 0 and "no separate price for January" in r2["note"]
+    assert r3["diff"] == 0 and "no separate price for January" in r3["note"]
     assert w["venues"][1]["scenario"]["season"] is None and w["venues"][2]["scenario"]["season"] is None
 
 
 def test_a_lowest_month_that_is_not_lower_never_shows_a_lower_total(on):
     r2 = bld(when={"month": 3}, prev={"guests": 100})["what_changed"]["venues"][1]      # V2: March is "lowest" but the price repeats
-    assert r2["diff"] == 0 and "stays at the peak" in r2["note"]
+    assert r2["diff"] == 0 and "peak Saturday price" in r2["note"] and "holds no lower price" in r2["note"]
 
 
-def test_a_day_of_the_week_never_changes_a_total_and_the_block_says_no_friday_price(on):
+def test_a_day_of_the_week_never_changes_a_total_and_the_block_says_it_is_not_available_yet(on):
     w = bld(ids=("V1", "V2"), when={"day": "Friday"}, prev={"guests": 100})
     for r, v in zip(w["what_changed"]["venues"], w["venues"]):
-        assert r["diff"] == 0 and "no Friday price" in r["note"] and r["moved"] == []
+        assert r["diff"] == 0 and "not available here yet" in r["note"] and r["moved"] == []
         assert v["cost"]["total"] == r["after"] == r["before"]
     assert w["when"]["label"] == "Friday" and w["what_changed"]["what"] == "day Saturday to Friday"
     d = bld(when={"date": "2027-03-12"}, prev={"guests": 100})["when"]                     # a date reads as month + weekday
@@ -270,7 +270,7 @@ def test_model_block_carries_the_scenario_figure_and_the_last_change(on):
     alpha = [l for l in blk.splitlines() if l.startswith("- Alpha")][0]
     assert "total $31,200 before tax" in alpha and "total $36,000" not in alpha
     assert "lowest Saturday rate for January" in blk and "Last change the couple made on the card" in blk and "$4,800 less" in blk
-    assert "no price for January" in blk                   # V2's note is read back too, so the Assistant cannot invent a figure
+    assert "no separate price for January" in blk                   # V2's note is read back too, so the Assistant cannot invent a figure
     # exact figures never reach a couple without them
     assert "$" not in compare.model_block(w, full_ok=False)
 
@@ -303,3 +303,120 @@ def test_endpoint_flag_off_ignores_the_new_args(env, monkeypatch):
         "vendor_ids": ["V1", "V2"], "guests": 60, "when": {"month": 1}, "prev": {"guests": 100}}})
     w = r.json()["widgets"][0]
     assert not ({"what_changed", "followups", "when"} & set(w))
+
+
+
+# ---------------------------------------------------------------- QA 2026-12-10 fixes
+
+CLAIMS_ABOUT_THE_DOCUMENT = re.compile(r"(pricing sheet|this PDF|the PDF|its sheet|the sheet)[^.]*\b(lists|has no|does not (list|say|have)|only)\b|"
+                                       r"\bno (Friday|Sunday|weekday|Saturday) price\b|only Saturday prices", re.I)
+
+
+def test_no_sentence_claims_what_the_venues_document_does_or_does_not_contain(on):
+    """QA: 'the pricing sheet lists no price for March' was false at 4 of 4 venues (the PDF priced March; our parsed data lacked it)."""
+    seen = []
+    for kw in ({"when": {"month": 1}}, {"when": {"month": 4}}, {"when": {"month": 3}}, {"when": {"day": "Friday"}}, {"when": {"month": 7, "day": "Sunday"}}):
+        w = bld(ids=("V1", "V2", "V3"), prev={"guests": 100}, **kw)
+        seen += texts(w) + [m for m in [compare.model_block(w, full_ok=True)]]
+    assert seen and not [t for t in seen if CLAIMS_ABOUT_THE_DOCUMENT.search(t)]
+    assert CLAIMS_ABOUT_THE_DOCUMENT.search("This venue's pricing sheet lists no price for March")      # canary: the old sentence is caught
+
+
+def test_a_month_with_no_price_in_our_data_names_the_price_shown_and_points_to_the_pdf(on):
+    v1, v2, v3 = bld(ids=("V1", "V2", "V3"), when={"month": 4}, prev={"guests": 100})["venues"]
+    for v in (v2, v3):
+        n = v["scenario"]["note"]
+        assert n.startswith("Tulle's data has no separate price for April") and "peak Saturday price" in n and "pricing PDF" in n
+    assert v1["scenario"]["note"] is None or "April" in v1["scenario"]["note"]       # V1: April is under neither list either
+
+
+def test_friday_is_not_available_yet_and_never_asserts_the_venue_has_no_friday_price(on):
+    w = bld(when={"day": "Friday"}, prev={"guests": 100})
+    for r in w["what_changed"]["venues"]:
+        assert r["note"] == "Comparing a Friday date is not available here yet, so this total stays at the Saturday price."
+    assert all(r["diff"] == 0 for r in w["what_changed"]["venues"])
+
+
+def _card(w, vid, season):
+    """What the component draws as a venue's total: a month decides per venue; otherwise the Saturday switch does."""
+    v = next(x for x in w["venues"] if x["vendor_id"] == vid)
+    if w.get("when") and w["when"].get("month"):
+        low = v["scenario"]["season"] == "low"
+    else:
+        low = season == "low"
+    return (v["off_peak"] if low and v.get("off_peak") else v["cost"])["total"]
+
+
+def _row(w, vid, season):
+    """The row the component shows: the lowest-Saturday figures when that switch is on and no month decides."""
+    r = next(x for x in w["what_changed"]["venues"] if x["vendor_id"] == vid)
+    return r["low"] if season == "low" and r.get("low") else r
+
+
+STATES = [(100, None), (80, None), (60, None), (100, {"month": 1}), (80, {"month": 1}), (100, {"month": 4}), (60, {"month": 7})]
+
+
+@pytest.mark.parametrize("season", ["peak", "low"])
+def test_the_what_changed_table_always_equals_the_card_in_every_order_of_the_three_controls(on, season):
+    """QA: Lowest Saturday, then guests 100 to 80, showed $22,355 in the table and $21,145 on the card. Every pair of
+    states x both Saturday switch positions: table 'now' = the card now, table 'before' = the card before."""
+    checked = 0
+    for g0, w0 in STATES:
+        for g1, w1 in STATES:
+            if (g0, w0) == (g1, w1):
+                continue
+            before = bld(guests=g0, when=w0)
+            now = bld(guests=g1, when=w1, prev={"guests": g0, "when": w0})
+            for vid in ("V1", "V2"):
+                r = _row(now, vid, season)
+                assert (r["before"], r["after"]) == (_card(before, vid, season), _card(now, vid, season)), (g0, w0, g1, w1, vid, season)
+                assert r["diff"] == r["after"] - r["before"]
+                checked += 1
+    assert checked == 2 * len(STATES) * (len(STATES) - 1)
+
+
+def test_the_lowest_saturday_row_exists_only_when_a_lower_price_does_and_a_month_is_not_set(on):
+    w = bld(guests=80, prev={"guests": 100})
+    r1, r2 = w["what_changed"]["venues"]
+    assert r1["low"]["before"] == 31200 and r1["low"]["after"] == 26400 and r1["low"]["diff"] == -4800
+    assert "low" not in r2                                                       # V2 has no lower price: the switch changes nothing
+    assert "low" not in bld(guests=80, when={"month": 1}, prev={"guests": 100, "when": {"month": 1}})["what_changed"]["venues"][1]
+
+
+FEES = ("Patron Membership Fee of $850 ($575 tax deductible) required; 26% Administrative Fee applied before tax; "
+        "Wedding Day Fee of $4,000 covers VIP server; Sales tax applied to total")
+
+
+def test_extras_are_listed_by_name_with_their_amounts_and_never_added_to_the_total():
+    sp = {"Additional_Fees": "Administrative Fee; Patron Membership Fee; Wedding Day Fee; Sales Tax", "Additional_Fees_Description": FEES}
+    assert cw.extras_of(sp) == [{"name": "Patron Membership Fee", "amount": 850}]
+    sp2 = {"Additional_Fees": "Staffing Costs; Event Transportation & Trucking; Administrative Fee; State Sales Tax",
+           "Additional_Fees_Description": "Staffing based on a 5 hour event; 12% administrative fee"}
+    assert cw.extras_of(sp2) == [{"name": "Staffing Costs", "amount": None}, {"name": "Event Transportation & Trucking", "amount": None}]
+    assert cw.extras_of({"Additional_Fees": "Not listed"}) == [] and cw.extras_of({}) == [] and cw.extras_of(None) == []
+    assert cw.extras_of({"Additional_Fees_Description": "$800 Patron Membership Fee ($677 tax deductible); Only Patron-level members may host events"}) == [{"name": "Patron Membership Fee", "amount": 800}]
+
+
+def test_widget_carries_extras_for_full_level_only_and_the_total_does_not_include_them(on):
+    class FeeXano(WiXano):
+        def cached_venue_details(self, vid, amounts):
+            d = super().cached_venue_details(vid, amounts)
+            if vid == "V1":
+                d["spaces"][0].update(Additional_Fees="Administrative Fee; Patron Membership Fee", Additional_Fees_Description=FEES)
+            return d
+    x = FeeXano()
+    w = bld(x)
+    assert w["venues"][0]["extras"] == [{"name": "Patron Membership Fee", "amount": 850}] and w["venues"][1]["extras"] == []
+    assert w["venues"][0]["cost"]["total"] == 36000                              # unchanged by the extra
+    assert not any("extras" in v for v in bld(x, access=False)["venues"])        # words level: nothing new leaks
+
+
+def test_model_block_names_the_extras_that_are_not_in_the_total(on):
+    class FeeXano(WiXano):
+        def cached_venue_details(self, vid, amounts):
+            d = super().cached_venue_details(vid, amounts)
+            if vid == "V1":
+                d["spaces"][0].update(Additional_Fees="Patron Membership Fee", Additional_Fees_Description=FEES)
+            return d
+    b = compare.model_block(bld(FeeXano()), full_ok=True)
+    assert "NOT in the total: Patron Membership Fee $850" in b

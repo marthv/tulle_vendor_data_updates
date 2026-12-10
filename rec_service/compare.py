@@ -311,20 +311,22 @@ def _whatif_annotate(v, inp, o, sp, guests, when, prev):
     dates = cw.dates_of(sp)
     low = v.get("off_peak")                               # the lowest-Saturday cost at THIS guest count, or None
     v["dates"] = dict(dates, has_low=bool(low))
+    v["extras"] = cw.extras_of(sp)                        # named costs that are NOT in the total (never added to it)
     scen = cw.scenario(dates, bool(low), when)
     if when and when.get("month") and dates["low"] and when["month"] in dates["low"] and not low:
-        scen["note"] = ("%s can't be priced differently here: this venue's lowest Saturday price is not shown as lower than its "
-                        "peak price, so the total stays at the peak Saturday rate." % cw.MONTHS[when["month"] - 1])
+        scen["note"] = ("Tulle's data lists %s as a lowest-Saturday month for this venue but holds no lower price, so the total "
+                        "shown is its peak Saturday price. Check the pricing PDF for %s." % (cw.MONTHS[when["month"] - 1], cw.MONTHS[when["month"] - 1]))
     v["scenario"] = scen
 
-    def at(g, w):
-        """(cost dict, season) for g guests under inputs w, from the same inputs and formula as the card."""
+    def at(g, w, force_low=False):
+        """(cost dict, season) for g guests under inputs w, from the same inputs and formula as the card. force_low: what the
+        card shows with the Lowest Saturday switch on and no month set."""
         ep = estimate.compute(inp, g)
         peak = _cost(ep, inp)
         eo = estimate.compute(inp, g, o) if o else None
         lowc = _cost(eo, inp) if eo and eo["total_before_tax_and_gratuity"] < ep["total_before_tax_and_gratuity"] else None
-        sc = cw.scenario(dates, bool(lowc), w)
-        return (lowc if sc["season"] == "low" and lowc else peak), sc["season"]
+        season = "low" if force_low else cw.scenario(dates, bool(lowc), w)["season"]
+        return (lowc if season == "low" and lowc else peak), season
 
     probe = {"guests": {}, "season_by_month": {}}
     for k in (0.8, 0.6):
@@ -338,7 +340,13 @@ def _whatif_annotate(v, inp, o, sp, guests, when, prev):
     v["_probe"] = probe
     v["_after_cost"] = at(guests, when)[0]
     if prev is not None:
-        v["_before"], v["_before_season"] = at(prev["guests"] or guests, prev.get("when"))
+        pg = prev["guests"] or guests
+        v["_before"], v["_before_season"] = at(pg, prev.get("when"))
+        if low:
+            # The Lowest Saturday switch is the couple's own, on the card: the table must follow it, so keep both versions.
+            # (A month decides on its own, so the switch only matters on the side that has no month.)
+            v["_before_low"] = at(pg, prev.get("when"), force_low=not (prev.get("when") or {}).get("month"))
+            v["_after_low"] = at(guests, when, force_low=not (when or {}).get("month"))
 
 
 # ---------------------------------------------------------------- what's different (facts, never a verdict)
@@ -555,7 +563,7 @@ def _whatif_widget(w, venues, g, when, prev, user):
     """REC_COMPARE_WHATIF: the widget-level pieces. Private per-venue keys are removed before anything leaves the server."""
     if (w.get("category") or "Venue") != "Venue":
         for v in venues:
-            for k in ("_probe", "_before", "_before_season", "_after_cost"):
+            for k in ("_probe", "_before", "_before_season", "_after_cost", "_before_low", "_after_low"):
                 v.pop(k, None)
         return
     if when:
@@ -576,7 +584,12 @@ def _whatif_widget(w, venues, g, when, prev, user):
                     continue
                 after = v.get("_after_cost") or v["cost"]
                 same = v.get("_before_season") == (v.get("scenario") or {}).get("season")
-                rows.append(cw.venue_change(v["name"], v["vendor_id"], v.get("_before"), after, changed, v.get("scenario") or {}, same))
+                row = cw.venue_change(v["name"], v["vendor_id"], v.get("_before"), after, changed, v.get("scenario") or {}, same)
+                if v.get("_after_low") and v.get("_before_low"):
+                    bl, al = v["_before_low"], v["_after_low"]
+                    row["low"] = {k: x for k, x in cw.venue_change(v["name"], v["vendor_id"], bl[0], al[0], changed, {},
+                                                                    bl[1] == "low").items() if k in ("before", "after", "diff", "moved", "note")}
+                rows.append(row)
             wc = {"what": cw.describe_change(prev["guests"], g, prev["when"], when), "changed": sorted(changed),
                   "from": {"guests": prev["guests"], "when": cw.when_label(prev["when"])},
                   "to": {"guests": g, "when": cw.when_label(when)}, "venues": rows}
@@ -585,7 +598,7 @@ def _whatif_widget(w, venues, g, when, prev, user):
     w["followups"] = cw.followups(venues, g, when, cw.profile_month((user or {}).get("Wedding_Date")),
                                   ask_ok=bool(config.COMPARE_MEMORY))
     for v in venues:
-        for k in ("_probe", "_before", "_before_season", "_after_cost"):
+        for k in ("_probe", "_before", "_before_season", "_after_cost", "_before_low", "_after_low"):
             v.pop(k, None)
 
 
@@ -821,6 +834,9 @@ def _model_block(w, full_ok=False):
             if sc.get("note"):
                 bits.append(sc["note"])
             bits += [_line_text(r) for r in c.get("lines") or []]
+            if sc is not None and v.get("extras") and config.COMPARE_WHATIF:
+                bits.append("other costs this venue's data names, NOT in the total: " + ", ".join(
+                    x["name"] + (" $%s" % format(x["amount"], ",") if x.get("amount") else "") for x in v["extras"]))
         elif full and venue_kind:
             bits.append("no pricing breakdown")
         words = [("%s %s" % (r.get("label"), r.get("word"))) for r in v.get("words") or [] if r.get("word")]
