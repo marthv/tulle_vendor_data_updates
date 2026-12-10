@@ -7792,6 +7792,15 @@
       ],
       "source": "WeWeb production publish (owner)",
       "ref": "live /data/dae212b5-....json and /data/0d69d71b-....json, wwElement-B03mZuoO.js; .claude/decisions_2026-12-10/"
+    },
+    {
+      "date": "2026-12-10",
+      "what": "Compare what-if shows a comparison only where Tulle's data supports it. Server (rec-engine, 9483c7a) live: controls sent per view, no What changed card when no total moved, minimum line only when every venue is priced and at its minimum, Lowest-view Before kept, 'an April' wording. Component ww-planner-chat 836ff6b pushed, INERT until the owner activates it in WeWeb and publishes: controls drawn only as the server marks them, aligned table over 600px and stacked blocks on phone, one state for the Month box and the Lowest switch. Record the live time of the owner publish here (grep the live wwElement chunk for tpc-cmp-wct).",
+      "affects": [
+        "planner_engagement"
+      ],
+      "source": "tulle_vendor_data_updates main 9483c7a + ww-planner-chat main 836ff6b",
+      "ref": ".claude/decisions_2026-12-10/ASSISTANT_COMPARE_ONLYDATA.md and _QA.md"
     }
   ]
 }
