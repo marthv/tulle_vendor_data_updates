@@ -346,7 +346,9 @@ def _whatif_annotate(v, inp, o, sp, guests, when, prev):
     if prev is not None:
         pg = prev["guests"] or guests
         v["_before"], v["_before_season"] = at(pg, prev.get("when"))
-        if low:
+        if low or o:
+            # (`o`, not only `low`: a venue can have a lowest price at the count the couple was looking at and none at the new count,
+            # and "before" must be the price they saw.)
             # The Lowest Saturday switch is the couple's own, on the card: the table must follow it, so keep both versions.
             # (A month decides on its own, so the switch only matters on the side that has no month.)
             v["_before_low"] = at(pg, prev.get("when"), force_low=not (prev.get("when") or {}).get("month"))
@@ -589,8 +591,9 @@ def _whatif_widget(w, venues, g, when, prev, user):
                 after = v.get("_after_cost") or v["cost"]
                 same = v.get("_before_season") == (v.get("scenario") or {}).get("season")
                 row = cw.venue_change(v["name"], v["vendor_id"], v.get("_before"), after, changed, v.get("scenario") or {}, same)
-                if v.get("_after_low") and v.get("_before_low"):
-                    bl, al = v["_before_low"], v["_after_low"]
+                bl, al = v.get("_before_low"), v.get("_after_low")
+                # a Lowest-view row only where the Lowest view differs from the peak one at either end
+                if bl and al and ((bl[0] or {}).get("total") != (v.get("_before") or {}).get("total") or (al[0] or {}).get("total") != after.get("total")):
                     row["low"] = {k: x for k, x in cw.venue_change(v["name"], v["vendor_id"], bl[0], al[0], changed, {},
                                                                     bl[1] == "low").items() if k in ("before", "after", "diff", "moved", "note")}
                 rows.append(row)

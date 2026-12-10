@@ -43,6 +43,8 @@ class CfgXano(FakeXano):
               "Venue_Fee_on_a_Peak_Season_Saturday": 10000}
         if c.get("low"):
             sp.update(Months__Lowest_Pricing=txt(c["low"]), Venue_Fee_on_Lowest_Saturday=c.get("low_rental", 6000))
+            if c.get("low_fb_min"):
+                sp["Food_and_Beverage_Min_on_Lowest_Saturday"] = c["low_fb_min"]
         return {"spaces": [sp] + ([{"space": names[1], "Venue_Fee_on_a_Peak_Season_Saturday": 9000}] if len(names) > 1 else [])}
 
 
@@ -236,3 +238,21 @@ def test_month_prompts_use_the_right_article():
         cfg = {"V1": {"peak": [6], "low": [m]}, "V2": FLAT}
         labels = [c["label"] for c in bld(cfg)["followups"] if c["id"] == "month-%d" % m]
         assert labels == ["What about %s Saturday?" % want], (m, labels)
+
+
+# ---------------------------------------------------------------- "Before" is what the couple was looking at (QA final check)
+
+# A lowest price that exists at 100 guests only because a food minimum binds there; at 160 the food bill beats both minimums, the
+# two prices are equal and the venue shows no lowest price at all (the Acqua al 2 case: 50 -> 60 guests).
+MINBOUND = {"peak": [6, 7, 8], "low": [1, 2], "low_rental": 10000, "fb_min": 30000, "low_fb_min": 20000}
+
+
+def test_before_is_the_lowest_price_the_couple_saw_even_when_the_new_count_has_no_lowest_price():
+    cfg = {"V1": MINBOUND, "V2": FLAT}
+    seen = bld(cfg)["venues"][0]
+    assert seen["off_peak"] and seen["off_peak"]["total"] < seen["cost"]["total"]            # at 100 guests the card shows the lowest price
+    w = bld(cfg, guests=160, prev={"guests": 100})
+    assert not w["venues"][0]["off_peak"]                                                    # at 160 there is none: the card shows peak
+    row = next(r for r in w["what_changed"]["venues"] if r["vendor_id"] == "V1")
+    assert row["low"]["before"] == seen["off_peak"]["total"] and row["low"]["before"] != row["before"]
+    assert row["low"]["after"] == w["venues"][0]["cost"]["total"]                            # after = what the card shows now (peak)
