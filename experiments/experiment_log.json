@@ -7772,6 +7772,15 @@
       "affects": "Planner metrics (planner_second_question, planner_return_within_days, planner_pdf_open_rate) only for couples typing a venue name that also matches another vendor type; expected a few questions per week. Confounds EXP-2026-11-planner-context-first and EXP-2026-12-planner-members-only only marginally.",
       "source": "rec-engine flag",
       "ref": "REC_GAP_KIND_GUARD / 2ab8513"
+    },
+    {
+      "date": "2026-12-10",
+      "what": "AI Assistant compare what-if (from Des's 12-09 feedback): server 9c007a4 pushed and REC_COMPARE_WHATIF=1 set on rec-engine ~03:30 UTC (live /rec/status shows compare_whatif true at 03:4x UTC). Server side is on for members' side-by-side requests (extra what-if fields; the Assistant's text may use them). The visible card pieces ('Total before tax and tip' label, Month picker, 'What changed' table, 'Keep exploring' prompts) need component ww-planner-chat 59bbd81 activated in WeWeb, prop compareWhatIf on, and a production publish: NOT live yet. Free and signed-out couples get none of it. Events when live: rec_compare_scenario, rec_compare_whatchanged_shown, rec_compare_months_open, rec_compare_followup. Undo: unset REC_COMPARE_WHATIF; prop off.",
+      "affects": [
+        "planner_engagement"
+      ],
+      "source": "rec-engine env + tulle_vendor_data_updates main + ww-planner-chat main",
+      "ref": "9c007a4 / 59bbd81; QA .claude/decisions_2026-12-10/ASSISTANT_COMPARE_QA.md"
     }
   ]
 }
