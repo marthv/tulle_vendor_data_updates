@@ -7765,6 +7765,13 @@
       "affects": "Planner metrics (planner_second_question, planner_return_within_days, planner_pdf_open_rate) only for couples searching DC/MD/VA/DMV; confounds EXP-2026-11-planner-context-first, EXP-2026-11-free-budget-fit and EXP-2026-12-planner-members-only on those searches. Expected a handful of questions per week.",
       "source": "rec-engine deploy + flag",
       "ref": "2ab8513 / REC_GAP_GEO_DC"
+    },
+    {
+      "date": "2026-12-10",
+      "what": "AI Assistant (rec-engine): REC_GAP_KIND_GUARD=1 set ~00:00 UTC (redeploy d03dd0bb SUCCESS 00:00:54, code 3f46a0b = 2ab8513 plus registry only). A name search that matches a vendor other than a venue (e.g. 'sapphire estate' matching entertainers Sapphire Orchestra and Sapphire Sky) no longer shows those cards when the couple was clearly looking for a venue; the lookup says it is not found and offers did-you-mean venues. Real vendor-type names (e.g. 'Sapphire Orchestra') still find the vendor. Live check 2026-12-10: 'sapphire estate' now returns a did-you-mean (The Sapphire Grand - Deptford, Sapphire Creek Winery, The Sapphire Grand-Woodbridge); 'Sapphire Orchestra' still returns the entertainer; replay found 0 of 133 other typed questions changed.",
+      "affects": "Planner metrics (planner_second_question, planner_return_within_days, planner_pdf_open_rate) only for couples typing a venue name that also matches another vendor type; expected a few questions per week. Confounds EXP-2026-11-planner-context-first and EXP-2026-12-planner-members-only only marginally.",
+      "source": "rec-engine flag",
+      "ref": "REC_GAP_KIND_GUARD / 2ab8513"
     }
   ]
 }
