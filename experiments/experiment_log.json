@@ -7781,6 +7781,17 @@
       ],
       "source": "rec-engine env + tulle_vendor_data_updates main + ww-planner-chat main",
       "ref": "9c007a4 / 59bbd81; QA .claude/decisions_2026-12-10/ASSISTANT_COMPARE_QA.md"
+    },
+    {
+      "date": "2026-12-10",
+      "what": "WeWeb production publish ~03:55 UTC (cacheVersion 1459), verified on the live files: (1) AI Assistant compare what-if is now visible to paying couples (ww-planner-chat 59bbd81 live: 'Total before tax and tip', 'Not in this total', 'Keep exploring', event rec_compare_whatchanged_shown found in the live component chunk; compareWhatIf true on the Assistant page chat; server REC_COMPARE_WHATIF=1 since ~03:30 UTC). Free and signed-out couples get none of it. (2) Discovery: the phone count label shows 'Loading vendors…' until the search answers and the second pager is not drawn until then (removes the '0 vendors' / 'Page 1 of 1' flash). (3) Discovery left rail, Flowers filters: one copy with a lock layer for couples without access (blurred duplicate removed; click still opens the upgrade popup). Also carried: removal of the 'Ask the Assistant' pill from the phone top bar (in the editor since 12-01).",
+      "affects": [
+        "planner_engagement",
+        "payment_funnel",
+        "search"
+      ],
+      "source": "WeWeb production publish (owner)",
+      "ref": "live /data/dae212b5-....json and /data/0d69d71b-....json, wwElement-B03mZuoO.js; .claude/decisions_2026-12-10/"
     }
   ]
 }
