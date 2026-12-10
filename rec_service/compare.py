@@ -310,12 +310,10 @@ def _whatif_annotate(v, inp, o, sp, guests, when, prev):
     (`scenario`), and the private pieces build() needs for the what-changed block and the follow-up prompts."""
     dates = cw.dates_of(sp)
     low = v.get("off_peak")                               # the lowest-Saturday cost at THIS guest count, or None
-    v["dates"] = dict(dates, has_low=bool(low))
-    v["extras"] = cw.extras_of(sp)                        # named costs that are NOT in the total (never added to it)
+    # Months are stated only for a room we matched with certainty; for any other room they are left out (another room of the
+    # same venue may list that month, and we cannot tell which one this total is for).
+    v["dates"] = dict(dates, has_low=bool(low), matched=bool(sp))
     scen = cw.scenario(dates, bool(low), when)
-    if when and when.get("month") and dates["low"] and when["month"] in dates["low"] and not low:
-        scen["note"] = ("Tulle's data lists %s as a lowest-Saturday month for this venue but holds no lower price, so the total "
-                        "shown is its peak Saturday price. Check the pricing PDF for %s." % (cw.MONTHS[when["month"] - 1], cw.MONTHS[when["month"] - 1]))
     v["scenario"] = scen
 
     def at(g, w, force_low=False):
@@ -834,9 +832,6 @@ def _model_block(w, full_ok=False):
             if sc.get("note"):
                 bits.append(sc["note"])
             bits += [_line_text(r) for r in c.get("lines") or []]
-            if sc is not None and v.get("extras") and config.COMPARE_WHATIF:
-                bits.append("other costs this venue's data names, NOT in the total: " + ", ".join(
-                    x["name"] + (" $%s" % format(x["amount"], ",") if x.get("amount") else "") for x in v["extras"]))
         elif full and venue_kind:
             bits.append("no pricing breakdown")
         words = [("%s %s" % (r.get("label"), r.get("word"))) for r in v.get("words") or [] if r.get("word")]

@@ -147,7 +147,7 @@ def season_for(dates, month, has_low):
 
 
 def scenario(dates, has_low, when):
-    """What a (month, day) means for one venue. season: 'low'|'peak'|None (Tulle holds no separate price for that month: the
+    """What a (month, day) means for one venue. season: 'low'|'peak'|None (no separate price known for that month: the
     total shown is the peak Saturday price); note: one plain sentence when the data does not vary by what was asked, else None.
     Nothing here says what the venue's own document contains: only what Tulle's data holds."""
     when = when or {}
@@ -155,38 +155,14 @@ def scenario(dates, has_low, when):
     season = season_for(dates, month, has_low)
     notes = []
     if month and season is None:
-        notes.append("Tulle's data has no separate price for %s at this venue, so the total shown is its peak Saturday price, "
-                     "unchanged. Check the pricing PDF for %s." % (MONTHS[month - 1], MONTHS[month - 1]))
+        notes.append("The total shown for %s is the peak Saturday price. This venue's pricing PDF may list a different price for it: "
+                     "check the pricing PDF." % MONTHS[month - 1])
     if day:
         notes.append("Comparing %s date is not available here yet, so this total stays at the Saturday price." % _DAY_PHRASE[day])
     return {"season": season if month else None, "month": month, "day": day, "note": " ".join(notes) or None}
 
 
 _DAY_PHRASE = {"friday": "a Friday", "saturday": "a Saturday", "sunday": "a Sunday", "weekday": "a weekday"}
-
-
-# ---------------------------------------------------------------- other costs a venue names (never added to the total)
-
-_EXTRA_SKIP = re.compile(r"admin|service charge|gratuity|\btax\b|wedding day|ceremony|not listed", re.I)
-_EXTRA_NAME = re.compile(r"(?:[A-Z][A-Za-z&/'-]*\s+){0,4}(?i:fee|deposit|charge)\b")
-_AMOUNT = re.compile(r"\$\s*([\d,]+(?:\.\d+)?)")
-
-
-def extras_of(sp):
-    """Other costs this venue's data names that are NOT in the total: [{name, amount | None}]. An amount only when the fee
-    text gives a flat dollar figure in the same sentence as that name; otherwise the name alone (the PDF has the figure).
-    Admin / service, tax and the ceremony / wedding-day fee are left out: the total already has them or the card shows them."""
-    sp = sp or {}
-    out = []
-    for d in (x.strip() for x in str(sp.get("Additional_Fees_Description") or "").split(";")):
-        m, nm = _AMOUNT.search(d), _EXTRA_NAME.search(d)
-        if m and nm and not _EXTRA_SKIP.search(nm.group(0)) and not _EXTRA_SKIP.search(d.split("$")[0]):
-            if not any(o["name"].lower() == nm.group(0).strip().lower() for o in out):
-                out.append({"name": nm.group(0).strip(), "amount": int(float(m.group(1).replace(",", "")))})
-    for n in (x.strip() for x in str(sp.get("Additional_Fees") or "").split(";")):
-        if n and not _EXTRA_SKIP.search(n) and not any(n.lower() in o["name"].lower() or o["name"].lower() in n.lower() for o in out):
-            out.append({"name": n, "amount": None})
-    return out
 
 
 # ---------------------------------------------------------------- the "what changed" block
@@ -230,7 +206,7 @@ def venue_change(name, vid, b, a, changed, scen, same_basis):
     if "guests" in changed and row["diff"] == 0 and not notes and _food_minimum(b) and _food_minimum(a):
         notes.append("Its food and drink minimum applies at both counts, so the guest count does not move this total.")
     if "month" in changed and not scen.get("note") and row["diff"] == 0 and same_basis:
-        notes.append("Tulle's data has the same price for both months, so the date does not change this total.")
+        notes.append("Both months use the same price here, so the date does not change this total.")
     if row["diff"] == 0 and not notes:
         notes.append("No change for this venue.")
     row["note"] = " ".join(notes) or None
