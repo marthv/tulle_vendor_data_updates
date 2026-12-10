@@ -58,6 +58,7 @@ from pydantic import BaseModel, Field
 
 import agent
 import core_v2
+import core_v2b
 import anthropic
 from chips import (STARTER_CHIPS, STARTER_CHIPS_COST_TOOLS, CHIP_TOPUPS, dedupe_chips, ensure_chips,
                    guarantee_next_step, more_chips, place_action_chip, tool_chips)
@@ -1160,7 +1161,7 @@ def _lookup_fast(token, user, text, last_assistant="", chat_id=0, tracker=None, 
             return None      # "nevermind", "start over", "exclude New York City": never a venue name; the model reads it
     if not config.NAME_LOOKUP:
         return None
-    if config.CORE_V2 and (core_v2.not_a_name(text) or dead_ends.classify(text)):
+    if config.CORE_V2 and (core_v2.not_a_name(text) or core_v2b.format_request(text) or dead_ends.classify(text)):
         return None          # REC_CORE_V2: a constraint, a question or "<vendor> in <place>" is never a venue name
     q = lookup.detect(text, last_assistant, v2=config.NAME_MATCH_V2, guard=config.LOOKUP_GUARD,
                       dym=config.DID_YOU_MEAN, v3=config.LOOKUP_V3, edits=config.LOOKUP_EDITS, strict=config.DYM_STRICT)

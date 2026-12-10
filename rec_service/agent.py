@@ -30,6 +30,7 @@ from anthropic import beta_tool
 
 import config
 import core_v2
+import core_v2b
 import cost_tools
 import dead_ends
 import estimate
@@ -2194,6 +2195,22 @@ def run(token, user, paid, messages, profile_override=None, memory_notes=None, o
             e["prices"] = "cheapest Saturday%s (this venue's PDF)" % (
                 " - " + override["months"] if override.get("months") else "")
             e["peak_total_before_tax_and_gratuity"] = estimate.compute(inp, g)["total_before_tax_and_gratuity"]
+        if config.CORE_V2 and not light:      # core_v2b: next steps from THIS venue's own estimate (no day-of-week figures)
+            season = None
+            if not off_peak:
+                try:
+                    d2 = xano.venue_details(kept, with_amounts=True)
+                    ov2 = estimate.off_peak_override(d2, inp.get("space"))
+                    if ov2:
+                        lo = estimate.compute(inp, g, ov2)["total_before_tax_and_gratuity"]
+                        season = {"months": ov2.get("months"), "delta": e["total_before_tax_and_gratuity"] - lo}
+                        e["lowest_season_option"] = {"months": ov2.get("months"), "total_before_tax_and_gratuity": lo}
+                except Exception:
+                    season = None
+            cs = core_v2b.cost_steps(e, core_v2.chips_in_messages(messages), off_peak_asked=bool(off_peak), season=season)
+            if cs:
+                e["next_steps"] = cs
+                flags["core_steps"] = cs
         return _ev(e)
 
     @beta_tool
@@ -2222,8 +2239,14 @@ def run(token, user, paid, messages, profile_override=None, memory_notes=None, o
         w = free_mode.widget(out["widget"]) if free else out["widget"]
         widgets[:] = [x for x in widgets if x.get("type") != w.get("type")] + [w]   # a what-if replaces the last
         if light:
-            return _ev({"shown": w["type"], "missing": w.get("missing") or [], "locked": bool(w.get("locked")),
-                        "note": "The couple sees this as a chart under your message. Describe it in words - no figures."})
+            ev = {"shown": w["type"], "missing": w.get("missing") or [], "locked": bool(w.get("locked")),
+                  "note": "The couple sees this as a chart under your message. Describe it in words - no figures."}
+            if config.CORE_V2 and w.get("type") == "venue_compare":    # 12-10 turn 6798: with no names the model claimed "you have saved nothing"
+                names = [str(r.get("name")) for r in w.get("rows") or [] if r.get("name")] + [str(r.get("name")) for r in w.get("unpriced") or [] if r.get("name")]
+                ev["venues_in_the_table"] = names
+                ev["saved_venue_count"] = w.get("saved_venue_count")
+                ev["note"] += " Name the venues in the table from venues_in_the_table; never say the Saved list is empty unless saved_venue_count is 0 and venues_in_the_table is empty."
+            return _ev(ev)
         return _ev({"shown": w["type"], "facts": out["facts"],
                     "note": "The couple sees this as a chart under your message - don't re-list it."})
 
@@ -2903,7 +2926,7 @@ def run(token, user, paid, messages, profile_override=None, memory_notes=None, o
     usage["web_urls_found"] = len(web_found)
     chips_out = final.get("chips") or []
     if config.CORE_V2:
-        text = core_v2.strip_generic_tail(text)
+        text = core_v2b.drop_seen_filler(core_v2b.phone_format(core_v2b.drop_day_prices(core_v2b.hedge_absence(core_v2.strip_generic_tail(text)))))
         if not flags.get("core_steps") and not (text or "").rstrip().endswith("?"):   # no real next step and no question asked: no chips (rule 4)
             chips_out = []
         usage["core_kind"] = flags.get("core_kind")
