@@ -155,8 +155,7 @@ def scenario(dates, has_low, when):
     season = season_for(dates, month, has_low)
     notes = []
     if month and season is None:
-        notes.append("The total shown for %s is the peak Saturday price. This venue's pricing PDF may list a different price for it: "
-                     "check the pricing PDF." % MONTHS[month - 1])
+        notes.append("Shown at the peak Saturday price for %s. This venue's pricing PDF may list a different price." % MONTHS[month - 1])
     if day:
         notes.append("Comparing %s date is not available here yet, so this total stays at the Saturday price." % _DAY_PHRASE[day])
     return {"season": season if month else None, "month": month, "day": day, "note": " ".join(notes) or None}
@@ -244,6 +243,45 @@ def describe_change(prev_guests, guests, prev_when, when):
     return ", ".join(out)
 
 
+# ---------------------------------------------------------------- which controls can do anything (one source of truth)
+
+def _low_in(v, month):
+    """True when this venue's total for `month` is its lowest-Saturday total: a lower price exists, is tied to the compared
+    room with certainty (room matched, and the panel and table 36 agree on the peak rental), and lists that month."""
+    d = v.get("dates") or {}
+    return bool(v.get("off_peak") and d.get("matched") and month and month in (d.get("low") or ()))
+
+
+def _peak_in(v, month):
+    d = v.get("dates") or {}
+    return bool(v.get("off_peak") and d.get("matched") and month and month in (d.get("peak") or ()))
+
+
+def controls(venues, when):
+    """Which what-if controls can change at least one total from the state the card is in (`when`). The component draws a
+    control only when it is marked here. {"season": bool, "months": [1..12] (months that would change a total, plus the
+    current one), "reset": bool (the 'Peak Saturday' option would change a total), "picker": bool, "months_list": bool}."""
+    full = [v for v in venues if v.get("cost")]
+    cur = (when or {}).get("month")
+    # A month is offered only when a venue's own listed price moves its total: it lists that month as lowest (and the card is not
+    # already at the lowest price), or lists it as peak while the card is at the lowest. A month a venue does not list would be
+    # shown at the peak price with a note: that is not data, so it is never offered.
+    opts = [m for m in range(1, 13) if m != cur and any(
+        (_low_in(v, m) and not _low_in(v, cur)) or (_peak_in(v, m) and _low_in(v, cur)) for v in full)]
+    reset = bool(cur and any(_low_in(v, cur) for v in full))
+    picker = bool(opts or reset)
+    return {"season": any(v.get("off_peak") for v in full), "picker": picker,
+            "months": sorted(set(opts + ([cur] if (cur and picker) else []))), "reset": reset,
+            "months_list": any((v.get("dates") or {}).get("matched") and ((v.get("dates") or {}).get("peak_text") or (v.get("dates") or {}).get("low_text")) for v in full)}
+
+
+def minimum_reason(b, a):
+    """True when a guest change cannot move this venue's total because a minimum applies at both counts (certain: it is the
+    same formula the card uses)."""
+    return bool(b and a and ((b.get("at_minimum") and a.get("at_minimum") and b.get("guests") == a.get("guests"))
+                             or (_food_minimum(b) and _food_minimum(a))))
+
+
 # ---------------------------------------------------------------- continuation prompts (only what the data can answer)
 
 def followups(venues, guests, when, profile_month_=None, ask_ok=False):
@@ -262,16 +300,13 @@ def followups(venues, guests, when, profile_month_=None, ask_ok=False):
         if moves and g != guests and len(out) < 2:
             out.append({"id": "guests-%d" % g, "kind": "whatif", "label": "What if we had %d guests?" % g, "args": {"guests": g}})
     cur_month = (when or {}).get("month")
-    months = []      # the months this couple could try, taken from what the venues themselves list
-    if profile_month_ and profile_month_ != cur_month:
-        for v, p in zip(full, probes):
-            if (p.get("season_by_month") or {}).get(profile_month_):
-                months.append((profile_month_, "What if our date is in %s?" % MONTHS[profile_month_ - 1]))
-                break
-    for v, p in zip(full, probes):
-        low = (v.get("dates") or {}).get("low") or []
-        if v.get("off_peak") and low and low[0] != cur_month and not any(m == low[0] for m, _ in months):
-            months.append((low[0], "What about a %s Saturday?" % MONTHS[low[0] - 1]))
+    elig = [m for m in controls(venues, when)["months"] if m != cur_month]       # only months that would change a total
+    months = []
+    if profile_month_ and profile_month_ in elig:
+        months.append((profile_month_, "What if our date is in %s?" % MONTHS[profile_month_ - 1]))
+    for m in elig:
+        if not any(m == x for x, _ in months):
+            months.append((m, "What about a %s Saturday?" % MONTHS[m - 1]))
             break
     for m, label in months[:2]:
         out.append({"id": "month-%d" % m, "kind": "whatif", "label": label, "args": {"when": {"month": m}}})

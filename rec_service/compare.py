@@ -588,11 +588,17 @@ def _whatif_widget(w, venues, g, when, prev, user):
                     row["low"] = {k: x for k, x in cw.venue_change(v["name"], v["vendor_id"], bl[0], al[0], changed, {},
                                                                     bl[1] == "low").items() if k in ("before", "after", "diff", "moved", "note")}
                 rows.append(row)
-            wc = {"what": cw.describe_change(prev["guests"], g, prev["when"], when), "changed": sorted(changed),
-                  "from": {"guests": prev["guests"], "when": cw.when_label(prev["when"])},
-                  "to": {"guests": g, "when": cw.when_label(when)}, "venues": rows}
-            wc["text"] = cw.summary_text(wc)
-            w["what_changed"] = wc
+            any_change = any(r.get("diff") for r in rows) or any((r.get("low") or {}).get("diff") for r in rows)
+            if any_change:
+                wc = {"what": cw.describe_change(prev["guests"], g, prev["when"], when), "changed": sorted(changed),
+                      "from": {"guests": prev["guests"], "when": cw.when_label(prev["when"])},
+                      "to": {"guests": g, "when": cw.when_label(when)}, "venues": rows}
+                wc["text"] = cw.summary_text(wc)
+                w["what_changed"] = wc
+            elif changed == {"guests"} and all(cw.minimum_reason(v.get("_before"), v.get("_after_cost") or v.get("cost")) for v in venues if v.get("cost")):
+                # nothing moved and the reason is certain (a minimum applies at both counts): one line, no table
+                w["no_change"] = "Neither total changes with the guest count: each venue is priced at its minimum."
+    w["controls"] = cw.controls(venues, when)
     w["followups"] = cw.followups(venues, g, when, cw.profile_month((user or {}).get("Wedding_Date")),
                                   ask_ok=bool(config.COMPARE_MEMORY))
     for v in venues:

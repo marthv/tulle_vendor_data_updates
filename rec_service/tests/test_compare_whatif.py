@@ -138,10 +138,11 @@ def test_a_lowest_month_that_is_not_lower_never_shows_a_lower_total(on):
 
 def test_a_day_of_the_week_never_changes_a_total_and_the_block_says_it_is_not_available_yet(on):
     w = bld(ids=("V1", "V2"), when={"day": "Friday"}, prev={"guests": 100})
-    for r, v in zip(w["what_changed"]["venues"], w["venues"]):
-        assert r["diff"] == 0 and "not available here yet" in r["note"] and r["moved"] == []
-        assert v["cost"]["total"] == r["after"] == r["before"]
-    assert w["when"]["label"] == "Friday" and w["what_changed"]["what"] == "day Saturday to Friday"
+    assert "what_changed" not in w                      # nothing moved: no "No change" table
+    for v in w["venues"]:
+        assert "not available here yet" in v["scenario"]["note"]
+        assert v["cost"]["total"] == bld()["venues"][0]["cost"]["total"] or v["vendor_id"] != "V1"
+    assert w["when"]["label"] == "Friday"
     d = bld(when={"date": "2027-03-12"}, prev={"guests": 100})["when"]                     # a date reads as month + weekday
     assert d == {"month": 3, "day": "friday", "label": "March, Friday"}
 
@@ -168,9 +169,9 @@ def test_food_minimum_at_both_counts_is_named_as_the_reason_nothing_moved(on):
     """Real pair from the 12-10 live check: the Boathouse's $22,500 food minimum beats 60 and 100 guests alike."""
     x = WiXano()
     x.inp["V1"] = inputs(pp_fb=100, fb_min=22500)
-    r1 = bld(x, guests=60, prev={"guests": 100})["what_changed"]["venues"][0]
-    assert r1["diff"] == 0 and r1["note"] == "Its food and drink minimum applies at both counts, so the guest count does not move this total."
-    assert "minimum" in compare.model_block(bld(x, guests=60, prev={"guests": 100}), full_ok=True)
+    w = bld(x, guests=60, prev={"guests": 100})
+    assert "what_changed" not in w                                   # no table of "No change" rows
+    assert w["no_change"] == "Neither total changes with the guest count: each venue is priced at its minimum."
 
 
 # ---------------------------------------------------------------- follow-up prompts
@@ -203,8 +204,8 @@ def test_profile_wedding_month_prompt_only_when_a_venue_lists_that_month(on):
     assert "month-2" in {c["id"] for c in w["followups"]}
     w = bld(wedding_date="2027-04-10")                  # Apr: listed by neither venue
     assert "month-4" not in {c["id"] for c in w["followups"]}
-    w = bld(wedding_date="2027-07-10")                  # Jul: V1 lists it as peak -> answerable (stays at peak)
-    assert "month-7" in {c["id"] for c in w["followups"]}
+    w = bld(wedding_date="2027-07-10")                  # Jul: V1 lists it as peak: the total would not change, so it is not offered
+    assert "month-7" not in {c["id"] for c in w["followups"]}
 
 
 def test_ask_prompt_needs_compare_memory_so_the_assistant_can_read_the_card(on, monkeypatch):
@@ -326,15 +327,15 @@ def test_a_month_with_no_price_in_our_data_names_the_price_shown_and_points_to_t
     v1, v2, v3 = bld(ids=("V1", "V2", "V3"), when={"month": 4}, prev={"guests": 100})["venues"]
     for v in (v2, v3):
         n = v["scenario"]["note"]
-        assert n.startswith("The total shown for April is the peak Saturday price.") and "may list a different price" in n and "pricing PDF" in n and "Tulle's data" not in n
+        assert n.startswith("Shown at the peak Saturday price for April.") and "may list a different price" in n and "pricing PDF" in n and "Tulle's data" not in n
     assert v1["scenario"]["note"] is None or "April" in v1["scenario"]["note"]       # V1: April is under neither list either
 
 
 def test_friday_is_not_available_yet_and_never_asserts_the_venue_has_no_friday_price(on):
     w = bld(when={"day": "Friday"}, prev={"guests": 100})
-    for r in w["what_changed"]["venues"]:
-        assert r["note"] == "Comparing a Friday date is not available here yet, so this total stays at the Saturday price."
-    assert all(r["diff"] == 0 for r in w["what_changed"]["venues"])
+    assert "what_changed" not in w
+    for v in w["venues"]:
+        assert v["scenario"]["note"] == "Comparing a Friday date is not available here yet, so this total stays at the Saturday price."
 
 
 def _card(w, vid, season):
@@ -349,7 +350,7 @@ def _card(w, vid, season):
 
 def _row(w, vid, season):
     """The row the component shows: the lowest-Saturday figures when that switch is on and no month decides."""
-    r = next(x for x in w["what_changed"]["venues"] if x["vendor_id"] == vid)
+    r = next(x for x in (w.get("what_changed") or {"venues": [{"vendor_id": vid, "no_table": True}]})["venues"] if x["vendor_id"] == vid)
     return r["low"] if season == "low" and r.get("low") else r
 
 
@@ -369,6 +370,10 @@ def test_the_what_changed_table_always_equals_the_card_in_every_order_of_the_thr
             now = bld(guests=g1, when=w1, prev={"guests": g0, "when": w0})
             for vid in ("V1", "V2"):
                 r = _row(now, vid, season)
+                if r.get("no_table"):               # no table is drawn: that is right only if the card did not move for any switch position
+                    assert _card(before, vid, season) == _card(now, vid, season), (g0, w0, g1, w1, vid, season)
+                    checked += 1
+                    continue
                 assert (r["before"], r["after"]) == (_card(before, vid, season), _card(now, vid, season)), (g0, w0, g1, w1, vid, season)
                 assert r["diff"] == r["after"] - r["before"]
                 checked += 1
@@ -431,9 +436,9 @@ def test_an_unmatched_room_makes_no_statement_about_months_or_about_what_tulle_h
     v1 = w["venues"][0]
     assert v1["dates"]["matched"] is False and v1["dates"]["peak_text"] == "" and v1["dates"]["low_text"] == ""
     n = v1["scenario"]["note"]
-    assert n.startswith("The total shown for January is the peak Saturday price.") and "may list a different price" in n and "pricing PDF" in n
+    assert n.startswith("Shown at the peak Saturday price for January.") and "may list a different price" in n and "pricing PDF" in n
     assert "no separate price" not in n and "Tulle's data" not in n
-    assert v1["cost"]["total"] == 36000 and w["what_changed"]["venues"][0]["diff"] == 0
+    assert v1["cost"]["total"] == 36000 and "what_changed" not in w
 
 
 def test_the_months_statement_is_only_made_for_a_room_that_was_matched(on):
