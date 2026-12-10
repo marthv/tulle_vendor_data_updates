@@ -14,6 +14,7 @@ import threading
 import time
 from concurrent.futures import ThreadPoolExecutor
 
+import compare_whatif as cw
 import config
 import estimate
 
@@ -261,7 +262,7 @@ def _one_other(xano, token, card, full):
     return v
 
 
-def _one(xano, token, user, vid, guests, full):
+def _one(xano, token, user, vid, guests, full, when=None, prev=None):
     card = _safe(xano.cached_vendor_card, vid)
     if card and _cat(card) != "Venue" and config.COMPARE_ANY_CATEGORY:
         return _one_other(xano, token, card, full)
@@ -291,14 +292,53 @@ def _one(xano, token, user, vid, guests, full):
         # The lowest-Saturday price comes from table 36, the peak from the panel: 4 of 20 disagree on the peak (different
         # room or an older PDF, 2026-11-22), so compare them only when both agree on the peak rental.
         sp = _match_space(details, room) or {}
+        o_ok = bool(o and estimate._num(sp.get("Venue_Fee_on_a_Peak_Season_Saturday")) == inp.get("rental"))
         if o and estimate._num(sp.get("Venue_Fee_on_a_Peak_Season_Saturday")) == inp.get("rental"):
             # An off-peak sheet that repeats the peak price is not a cheaper date: show it only when it changes the total.
             eo = estimate.compute(inp, guests, o)
             if eo and eo["total_before_tax_and_gratuity"] < e["total_before_tax_and_gratuity"]:
                 v["off_peak"] = dict(_cost(eo, inp), months=_months(o.get("months")))
+        if config.COMPARE_WHATIF and e:
+            _whatif_annotate(v, inp, o if o_ok else None, sp, guests, when, prev)
     else:
         v["words"] = _word_rows(p)
     return v
+
+
+def _whatif_annotate(v, inp, o, sp, guests, when, prev):
+    """REC_COMPARE_WHATIF: what this venue's own data says about dates (`dates`), what the asked month / day means for it
+    (`scenario`), and the private pieces build() needs for the what-changed block and the follow-up prompts."""
+    dates = cw.dates_of(sp)
+    low = v.get("off_peak")                               # the lowest-Saturday cost at THIS guest count, or None
+    v["dates"] = dict(dates, has_low=bool(low))
+    scen = cw.scenario(dates, bool(low), when)
+    if when and when.get("month") and dates["low"] and when["month"] in dates["low"] and not low:
+        scen["note"] = ("%s can't be priced differently here: this venue's lowest Saturday price is not shown as lower than its "
+                        "peak price, so the total stays at the peak Saturday rate." % cw.MONTHS[when["month"] - 1])
+    v["scenario"] = scen
+
+    def at(g, w):
+        """(cost dict, season) for g guests under inputs w, from the same inputs and formula as the card."""
+        ep = estimate.compute(inp, g)
+        peak = _cost(ep, inp)
+        eo = estimate.compute(inp, g, o) if o else None
+        lowc = _cost(eo, inp) if eo and eo["total_before_tax_and_gratuity"] < ep["total_before_tax_and_gratuity"] else None
+        sc = cw.scenario(dates, bool(lowc), w)
+        return (lowc if sc["season"] == "low" and lowc else peak), sc["season"]
+
+    probe = {"guests": {}, "season_by_month": {}}
+    for k in (0.8, 0.6):
+        g = int(round(guests * k / 10.0)) * 10
+        if 10 <= g < guests and g not in probe["guests"]:
+            probe["guests"][g] = at(g, when)[0]["total"]
+    for m in range(1, 13):
+        sea = cw.season_for(dates, m, bool(low))
+        if sea:
+            probe["season_by_month"][m] = sea
+    v["_probe"] = probe
+    v["_after_cost"] = at(guests, when)[0]
+    if prev is not None:
+        v["_before"], v["_before_season"] = at(prev["guests"] or guests, prev.get("when"))
 
 
 # ---------------------------------------------------------------- what's different (facts, never a verdict)
@@ -473,8 +513,9 @@ def near_venues(xano, railway_search, token, card, guests=0, limit=2):
 
 # ---------------------------------------------------------------- build
 
-def build(xano, token, user, vendor_ids, *, access, guests=0, default_guests=0, budget=0):
-    """The widget, or None when fewer than two of the ids are venues."""
+def build(xano, token, user, vendor_ids, *, access, guests=0, default_guests=0, budget=0, when=None, prev=None):
+    """The widget, or None when fewer than two of the ids are venues. when / prev: REC_COMPARE_WHATIF only (the month / day the
+    couple asked about; the inputs the card showed before this change)."""
     ids = clean_ids(vendor_ids)
     if len(ids) < MIN_VENUES:
         return None
@@ -483,8 +524,15 @@ def build(xano, token, user, vendor_ids, *, access, guests=0, default_guests=0, 
     known = bool(g)
     g = g or 100
     full = bool(access and xano.pi_entitled(user))
+    wi = bool(config.COMPARE_WHATIF and full)
+    when_ = cw.parse_when(when) if wi else None
+    prev_ = None
+    if wi and isinstance(prev, dict):
+        pg = _int(prev.get("guests"))
+        prev_ = {"guests": pg if 2 <= pg <= MAX_GUESTS else g, "when": cw.parse_when(prev.get("when"))}
     with ThreadPoolExecutor(max_workers=MAX_VENUES) as pool:
-        venues = [v for v in pool.map(lambda i: _one(xano, token, user, i, g, full), ids) if v]
+        venues = [v for v in pool.map(lambda i: _one(xano, token, user, i, g, full, when_, prev_) if wi
+                                      else _one(xano, token, user, i, g, full), ids) if v]
     by_id = {}
     for v in venues:     # a merged duplicate picked with its kept vendor is one venue
         by_id.setdefault(v["vendor_id"] or id(v), v)
@@ -498,7 +546,47 @@ def build(xano, token, user, vendor_ids, *, access, guests=0, default_guests=0, 
          "budget": _int(budget) or None, "venues": venues, "differences": differences(venues, g, full)}
     if config.COMPARE_ANY_CATEGORY:
         w["category"] = venues[0].get("category") or "Venue"
+    if wi:
+        _whatif_widget(w, venues, g, when_, prev_, user)
     return w if full else lock(w)
+
+
+def _whatif_widget(w, venues, g, when, prev, user):
+    """REC_COMPARE_WHATIF: the widget-level pieces. Private per-venue keys are removed before anything leaves the server."""
+    if (w.get("category") or "Venue") != "Venue":
+        for v in venues:
+            for k in ("_probe", "_before", "_before_season", "_after_cost"):
+                v.pop(k, None)
+        return
+    if when:
+        w["when"] = dict(when, label=cw.when_label(when))
+    if prev is not None:
+        changed = set()
+        if prev["guests"] != g:
+            changed.add("guests")
+        if (prev["when"] or {}).get("month") != (when or {}).get("month"):
+            changed.add("month")
+        if (prev["when"] or {}).get("day") != (when or {}).get("day"):
+            changed.add("day")
+        if changed:
+            rows = []
+            for v in venues:
+                if not v.get("cost"):
+                    rows.append(cw.venue_change(v["name"], v["vendor_id"], None, None, changed, {}, False))
+                    continue
+                after = v.get("_after_cost") or v["cost"]
+                same = v.get("_before_season") == (v.get("scenario") or {}).get("season")
+                rows.append(cw.venue_change(v["name"], v["vendor_id"], v.get("_before"), after, changed, v.get("scenario") or {}, same))
+            wc = {"what": cw.describe_change(prev["guests"], g, prev["when"], when), "changed": sorted(changed),
+                  "from": {"guests": prev["guests"], "when": cw.when_label(prev["when"])},
+                  "to": {"guests": g, "when": cw.when_label(when)}, "venues": rows}
+            wc["text"] = cw.summary_text(wc)
+            w["what_changed"] = wc
+    w["followups"] = cw.followups(venues, g, when, cw.profile_month((user or {}).get("Wedding_Date")),
+                                  ask_ok=bool(config.COMPARE_MEMORY))
+    for v in venues:
+        for k in ("_probe", "_before", "_before_season", "_after_cost"):
+            v.pop(k, None)
 
 
 _WORD_KEEP = ("vendor_id", "vendor_idx", "name", "place", "image", "category", "pdf_count", "pdf_year", "setting", "style",
@@ -717,6 +805,9 @@ def _model_block(w, full_ok=False):
         if venue_kind and v.get("seats"):
             bits.append("seats %s" % v["seats"])
         c = v.get("cost") if full else None
+        sc = (v.get("scenario") or {}) if (full and config.COMPARE_WHATIF) else {}
+        if c and sc.get("season") == "low" and v.get("off_peak") and w.get("when"):
+            c = v["off_peak"]        # the card shows the lowest-Saturday figure for the month the couple asked about
         if c:
             cg, hg = c.get("guests") or w.get("guests"), w.get("guests")
             how = ""
@@ -725,6 +816,10 @@ def _model_block(w, full_ok=False):
             elif hg and cg and hg != cg:
                 how = " (priced for %s guests, not the %s guests above)" % (cg, hg)
             bits.append("total %s before tax and gratuity for %s guests%s" % (_money(c.get("total") or 0), cg, how))
+            if sc and w.get("when"):
+                bits.append("priced at its %s Saturday rate for %s" % ("lowest" if sc.get("season") == "low" else "peak", w["when"].get("label")))
+            if sc.get("note"):
+                bits.append(sc["note"])
             bits += [_line_text(r) for r in c.get("lines") or []]
         elif full and venue_kind:
             bits.append("no pricing breakdown")
@@ -739,4 +834,7 @@ def _model_block(w, full_ok=False):
     tail = "Vendors shown: " + "; ".join("%s (%s)" % (v.get("name") or "", v["vendor_id"])
                                          for v in w.get("venues") or [] if isinstance(v, dict) and v.get("vendor_id"))
     foot = "" if full else ". Exact prices are in each pricing PDF."
+    wc = w.get("what_changed") if (full and config.COMPARE_WHATIF) else None
+    if isinstance(wc, dict) and wc.get("text"):
+        rows.append("Last change the couple made on the card: " + str(wc["text"])[:700])
     return head + "\n" + "\n".join(rows) + foot + "\n" + tail + "]"

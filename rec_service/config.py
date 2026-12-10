@@ -406,6 +406,13 @@ COMPARE_MEMORY = os.environ.get("REC_COMPARE_MEMORY", "0").strip() == "1"
 # Xano can never push a working Compare past the page's own 15-20 s limit (it falls back to today's response).
 COMPARE_CHATS_PER_DAY = max(1, int(os.environ.get("REC_COMPARE_CHATS_PER_DAY", "20") or 20))
 COMPARE_CHAT_TIMEOUT_S = max(1.0, float(os.environ.get("REC_COMPARE_CHAT_TIMEOUT_S", "4") or 4))
+# COMPARE WHAT-IFS (2026-12-10, Des's screen-share of Compare, 12-09). With REC_COMPARE_WHATIF=1 a full-level side by side also
+# carries: per venue the months its PDF ties to the peak and the lowest Saturday price (`dates`) and what a requested month /
+# day means for it (`scenario`); a `what_changed` block when the page sends the previous inputs (`prev`) with a changed guest
+# count, month or day; and `followups` (continuation prompts chosen only from what the two venues' data can answer). POST
+# /rec/tool compare_picked accepts args.when {month, day | date} and args.prev {guests, when}. Words-level (no plan) widgets are
+# unchanged. OFF by default: every response is exactly as before. The page needs its own compareWhatIf prop to draw any of it.
+COMPARE_WHATIF = os.environ.get("REC_COMPARE_WHATIF", "0").strip() == "1"
 # SOURCED ANSWERS (owner 2026-11-07: "I really really don't want to hallucinate, so I want very clear sources"): venue
 # questions beyond price are answered from venue_details (PDF facts, vibes, description, Google reviews) and, for full
 # members, the web; every answer lists its sources and a web source must be a URL the search returned this request.

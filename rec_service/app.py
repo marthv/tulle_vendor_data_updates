@@ -2286,8 +2286,10 @@ def run_tool(body: ToolBody, background: BackgroundTasks, authorization: str = H
     try:
         if picked:
             d = cost_tools.profile_defaults(user)
+            wi_kw = ({"when": (body.args or {}).get("when") or ({"date": (body.args or {}).get("date")} if (body.args or {}).get("date") else None),
+                      "prev": (body.args or {}).get("prev")} if config.COMPARE_WHATIF else {})
             out = {"widget": compare.build(xano, token, user, ids, access=access, guests=(body.args or {}).get("guests"),
-                                           default_guests=d["guests"], budget=d["budget"])}
+                                           default_guests=d["guests"], budget=d["budget"], **wi_kw)}
         elif pf_cost:
             d = cost_tools.profile_defaults(user)
             out = {"widget": photo_first.build_cost_lines(xano, token, user, (body.args or {}).get("vendor_id"), access=access,
@@ -3687,7 +3689,7 @@ def status(authorization: str = Header(None)):
             "ab_plan": plan.arm(user.get("id")), "plan_enabled": plan.arm(user.get("id")) == "plan",
             # 2026-11-22 Planner batch: the three flags' live values, so a flip can be read back (plan_ab_pct: real
             # couples see 'Next for your wedding' only when it is > 0; internal accounts always get the plan).
-            "flags": {"plan_next_step": config.PLAN_NEXT_STEP, "free_budget_fit": config.FREE_BUDGET_FIT,
+            "flags": {"compare_whatif": config.COMPARE_WHATIF, "plan_next_step": config.PLAN_NEXT_STEP, "free_budget_fit": config.FREE_BUDGET_FIT,
                       "package_totals": config.PACKAGE_TOTALS, "plan_ab_pct": plan.PLAN_AB_PCT},
             # Whole-wedding proposal (2026-11-15): true = this account is assigned; the page shows "Plan my wedding".
             "whole_wedding": whole_wedding.assigned(user.get("id")), "ww_arm": whole_wedding.arm(user.get("id")),
