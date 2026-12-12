@@ -354,7 +354,7 @@ def summary_text(widget):
 
 # ---------------------------------------------------------------- run one tool (shared by /rec/tool and the agent)
 
-def run_tool(name, args, token, user, *, access, xano):
+def run_tool(name, args, token, user, *, access, xano, extra_ids=()):
     """Fetch what the tool needs (read-only GETs with the user's token) and compute it. args override the
     profile defaults. access = any active plan (has_paid_access); False -> compare is locked."""
     if name not in TOOLS:
@@ -387,13 +387,21 @@ def run_tool(name, args, token, user, *, access, xano):
     with ThreadPoolExecutor(max_workers=8) as pool:   # one table-11 read + one ep230 call per saved vendor
         cards = [c for c in pool.map(lambda v: _safe(xano.vendor_card, v), xano.saved_vendor_ids(user)) if c]
         cards = _unique(cards)
+        from_chat = False
+        if not cards and extra_ids:   # 12-12 (REC_CORE_V2, turn 6798): nothing saved -> the venues being discussed in this chat
+            cards = _unique([c for c in pool.map(lambda v: _safe(xano.vendor_card, v), list(extra_ids)) if c and (c.get("category") or "Venue") == "Venue"])
+            from_chat = bool(cards)
         venues = [c for c in cards if (c.get("category") or "Venue") not in xano.PE_CATEGORIES]
         priced = []
         if access:   # free users: never fetch PDF pricing at all (free mode shows no vendor prices)
             pays = pool.map(lambda c: _safe(xano.venue_pricing, token, c["vendor_id"], True), venues)
             priced = [(c, (p or {}).get("cost_inputs")) for c, p in zip(venues, pays)]
-    return compare_venues(user, guests, priced=priced, quotes=quotes, locked=not access, budget=d["budget"],
-                          saved_venue_count=len(venues))
+    res = compare_venues(user, guests, priced=priced, quotes=quotes, locked=not access, budget=d["budget"],
+                         saved_venue_count=len(venues))
+    if from_chat:
+        res["from_chat"] = True
+        res["chat_names"] = [str(c.get("name")) for c in venues if c.get("name")]
+    return res
 
 
 def _unique(cards):

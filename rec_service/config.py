@@ -512,3 +512,6 @@ GAP_GEO_DC = os.environ.get("REC_GAP_GEO_DC", "0").strip() == "1"
 # what was asked (Tulle data, else marked general knowledge), a card or comparison only when the data supports it, ONE next step
 # chosen by the server (core_v2.py) and worded by the model. Replaces OPEN_ENDED / DIRECT_ANSWER while on.
 CORE_V2 = os.environ.get("REC_CORE_V2", "0").strip() == "1"
+# REC_SUPPORT_CONTACT (2026-12-12): how a couple reaches the Tulle team, as the AI Assistant words it ("... through <this>"). Empty = the routes that
+# already exist in the product (the Contact Us option in the menu, the thumbs-down box under an answer). Set an email or a link here to override.
+SUPPORT_CONTACT = os.environ.get("REC_SUPPORT_CONTACT", "").strip()

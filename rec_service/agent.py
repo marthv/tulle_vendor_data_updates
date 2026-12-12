@@ -31,6 +31,7 @@ from anthropic import beta_tool
 import config
 import core_v2
 import core_v2b
+import core_v2c
 import cost_tools
 import dead_ends
 import estimate
@@ -2207,6 +2208,9 @@ def run(token, user, paid, messages, profile_override=None, memory_notes=None, o
                         e["lowest_season_option"] = {"months": ov2.get("months"), "total_before_tax_and_gratuity": lo}
                 except Exception:
                     season = None
+            if e.get("estimated_lines"):
+                e["estimated_lines_note"] = ("%s: not in this PDF, so the total includes a market estimate for them. Say the total includes "
+                                             "an estimate; never say they are left out or not included." % ", ".join(e["estimated_lines"]))
             cs = core_v2b.cost_steps(e, core_v2.chips_in_messages(messages), off_peak_asked=bool(off_peak), season=season)
             if cs:
                 e["next_steps"] = cs
@@ -2233,7 +2237,10 @@ def run(token, user, paid, messages, profile_override=None, memory_notes=None, o
         (no figures for the model), only what was shown. The widget is the couple's to see either way; free mode's
         widget guard (free_mode.widget) keeps vendor PDF prices out of venue_compare."""
         try:
-            out = cost_tools.run_tool(name, args, token, tool_user, access=paid, xano=xano)
+            _extra = []
+            if config.CORE_V2 and name == "compare_venues":     # 12-12 (turn 6798): nothing saved -> compare the venues shown in this chat
+                _extra = [v for v in list(dict.fromkeys(list(prior)[-6:] + [k for k in seen]))[-3:] if v]
+            out = cost_tools.run_tool(name, args, token, tool_user, access=paid, xano=xano, extra_ids=_extra)
         except Exception as e:
             return _ev({"error": "could not run %s right now" % name, "detail": str(e)[:100]})
         w = free_mode.widget(out["widget"]) if free else out["widget"]
@@ -2243,11 +2250,21 @@ def run(token, user, paid, messages, profile_override=None, memory_notes=None, o
                   "note": "The couple sees this as a chart under your message. Describe it in words - no figures."}
             if config.CORE_V2 and w.get("type") == "venue_compare":    # 12-10 turn 6798: with no names the model claimed "you have saved nothing"
                 names = [str(r.get("name")) for r in w.get("rows") or [] if r.get("name")] + [str(r.get("name")) for r in w.get("unpriced") or [] if r.get("name")]
+                if not names and out.get("chat_names"):
+                    names = list(out["chat_names"])
                 ev["venues_in_the_table"] = names
                 ev["saved_venue_count"] = w.get("saved_venue_count")
                 ev["note"] += " Name the venues in the table from venues_in_the_table; never say the Saved list is empty unless saved_venue_count is 0 and venues_in_the_table is empty."
+                if out.get("from_chat"):
+                    ev["venues_source"] = "nothing is saved; these are the venues shown earlier in this chat. Say so, and offer the heart to save them."
             return _ev(ev)
-        return _ev({"shown": w["type"], "facts": out["facts"],
+        facts = out["facts"]
+        if config.CORE_V2 and name == "estimate_cost" and facts.get("budget") and facts.get("minimalist"):
+            pos = core_v2c.budget_position(facts.get("budget"), facts.get("minimalist"), facts.get("average"), facts.get("luxury"))
+            if pos:      # 12-12 (turn 7820): the budget's place against the tiers, in exact words
+                facts = dict(facts, budget_position=pos)
+                flags["budget_position"] = pos
+        return _ev({"shown": w["type"], "facts": facts,
                     "note": "The couple sees this as a chart under your message - don't re-list it."})
 
     @beta_tool
@@ -2637,6 +2654,13 @@ def run(token, user, paid, messages, profile_override=None, memory_notes=None, o
         flags["core_kind"] = _kind
         if _steps is not None:
             flags["core_steps"] = _steps
+        context += core_v2c.width_note()                 # 12-12: phone shorter, desktop fuller (a small instruction difference + the post-checks)
+        if core_v2c.is_site_help(last_user):             # 12-12: "how do I use this site": help with the site, no steering, offer the team
+            context += core_v2c.site_help_note(config.SUPPORT_CONTACT)
+            flags["site_help"] = True
+            flags["core_steps"] = []
+        if core_v2c.asks_about_document(last_user):
+            context += core_v2c.INTL_NOTE
     t_prefetch_end = time.time()   # prefetch_ms stays the benchmark + saved-card prefetch alone; the pre-search has its own ms
     # LIGHT gets no market-rate tools (market_benchmarks / pe_market_rates are all figures).
     # FREE gets no price-bearing tool at all, and price-free wrappers of the rest (free_mode.tools).
@@ -2929,9 +2953,38 @@ def run(token, user, paid, messages, profile_override=None, memory_notes=None, o
         text = core_v2b.drop_seen_filler(core_v2b.phone_format(core_v2b.drop_day_prices(core_v2b.hedge_absence(core_v2.strip_generic_tail(text)))))
         if not flags.get("core_steps") and not (text or "").rstrip().endswith("?"):   # no real next step and no question asked: no chips (rule 4)
             chips_out = []
+        # 12-12 finish round: accuracy fixes, then shape, then the closing question and the chips that answer it (core_v2c)
+        _est = core_v2c.estimated_lines_in(evidence)
+        if _est:
+            text = core_v2c.fix_estimated_not_included(text, _est)
+        if flags.get("budget_position"):
+            text = core_v2c.fix_budget_tier(text, flags["budget_position"])
+        for c in cards:
+            if isinstance(c.get("reason"), str):
+                c["reason"] = core_v2c.fix_card_ranges(c["reason"], c.get("price_band") or c.get("estimate_band"))
+        _sts = list(states or []) + [str((c or {}).get("state") if not isinstance((c or {}).get("state"), list) else ",".join((c or {}).get("state")))
+                                     for c in list(cards) + list(seen.values())]
+        text = core_v2c.add_intl_line(text, last_user, [s for x in _sts for s in str(x).split(",")])
+        if flags.get("site_help"):
+            text = core_v2c.shape_paragraphs(core_v2c.finish_site_help(text, config.SUPPORT_CONTACT), core_v2c.WIDTH.get())
+            chips_out, usage["chip_ids"] = list(core_v2c.SITE_HELP_CHIPS), ["answer:site"] * len(core_v2c.SITE_HELP_CHIPS)
+            cards, pool = [], []
+        else:
+            text = core_v2c.shape_paragraphs(text, core_v2c.WIDTH.get())
+            text = core_v2c.ensure_question(text, flags.get("core_steps"))
+            _cov = {"compare"} if any(isinstance(w, dict) and w.get("type") == "venue_compare" for w in widgets) else set()
+            if any(isinstance(w, dict) and w.get("type") == "cost_estimate" for w in widgets):
+                _cov.add("cost")
+            chips_out, usage["chip_ids"] = core_v2c.chips_for_question(
+                text, chips_out, steps=flags.get("core_steps"), history=core_v2.chips_in_messages(messages),
+                profile_guests=int(profile.get("Wedding_Guest_Count") or 0) if isinstance(profile, dict) else 0,
+                area_labels=[o["label"] for o in profile_questions_mod.area_options(
+                    [s for s in states if s in profile_questions_mod.CITIES_BY_STATE][:2])] if states else [], covered=_cov)
+        usage["closing_kind"] = core_v2c.question_kind(core_v2c.closing_question(text))
         usage["core_kind"] = flags.get("core_kind")
         usage["core_steps"] = [s.get("id") for s in flags.get("core_steps") or []]
     result = {"text": text, "cards": cards, "chips": chips_out, "sources": final.get("sources") or [],
+              **({"chip_ids": usage.get("chip_ids") or [], "closing_kind": usage.get("closing_kind") or ""} if config.CORE_V2 else {}),
               "more_cards": more_cards(pool, {**extra, **seen}, cards, prior),
               # stored with this answer (hidden) - the chat's active filters from now on
               "search_filters": dict(vprimary["filters"]) if vprimary else dict(active),

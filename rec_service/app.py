@@ -58,6 +58,7 @@ from pydantic import BaseModel, Field
 
 import agent
 import core_v2
+import core_v2c
 import core_v2b
 import anthropic
 from chips import (STARTER_CHIPS, STARTER_CHIPS_COST_TOOLS, CHIP_TOPUPS, dedupe_chips, ensure_chips,
@@ -133,13 +134,15 @@ class _UserAgentToSheetLog:
             surface = str((q.get("surface") or [""])[0])[:80]
             pf = str((q.get("photo_first") or [""])[0]) == "1"    # the page asked for photo-first (REC_PHOTO_FIRST)
             ca = str((q.get("compare_ask") or [""])[0]) == "1"   # the page can draw the compare picker (REC_COMPARE_ASK)
+            vw = core_v2c.width_class((q.get("vw") or [""])[0])  # 12-12: "phone" | "desktop" | "" (REC_CORE_V2 shapes the reply by it)
         except Exception:
-            surface, pf, ca = "", False, False
+            surface, pf, ca, vw = "", False, False, ""
         tok = sheet_log.UA.set(ua)
         stok = xano.SURFACE.set(surface)
         ptok = photo_first.REQ.set(pf)
         wtok = photo_first.WHO.set({})   # filled by _auth: the account for the photo-first 50/50
         ctok = compare.REQ.set(ca)
+        vtok = core_v2c.WIDTH.set(vw)
         try:
             await self.asgi(scope, receive, send)
         finally:
@@ -148,6 +151,7 @@ class _UserAgentToSheetLog:
             photo_first.REQ.reset(ptok)
             photo_first.WHO.reset(wtok)
             compare.REQ.reset(ctok)
+            core_v2c.WIDTH.reset(vtok)
 
 
 app.add_middleware(_UserAgentToSheetLog)
@@ -367,6 +371,9 @@ class RefineBody(BaseModel):
     ww: Optional[dict] = None     # 11-15 whole-wedding flow (whole_wedding.py): sent only by a page that can draw its
                                   # cards. {v, action?, category?, answers?, skip?, active?}. None = flow never runs.
     onboarding: bool = False      # 11-23: the sign-up flow's one question (REC_ONBOARDING): not counted as a free question
+    entry: str = Field("", max_length=12)      # 12-12: how the question was entered: "chip" | "typed" | other source ids (page's `via`); ids only
+    chip_idx: int = -1                         # 12-12: which chip (0-based position among the chips shown) when entry == "chip"
+    chip_id: str = Field("", max_length=24)    # 12-12: that chip's source id from the last answer's chip_ids ("step:breakdown", "answer:guests", "model")
 
 
 QUOTE_KEYS = ("document_type", "summary", "vendor_name", "category", "total_cost", "package_name", "deposit_or_paid",
@@ -848,7 +855,7 @@ def _run_guarded(kind, token, user, messages, chat_id=0, prior_ids=(), active_fi
                                                                        typed, hit, shown), None, req)
     result = dict(result, questions=qs, upsell_prompt=None)
     if price_q:
-        result.update(text=upsell.apply_text(result.get("text")), upsell_prompt=upsell.prompt(has_plan=access))
+        result.update(text=(core_v2c.apply_text_v2 if config.CORE_V2 else upsell.apply_text)(result.get("text")), upsell_prompt=upsell.prompt(has_plan=access))
     elif kind == "opening" and not access and _free_views(user) <= 0:
         # Free couple with no free PDF views left: the upgrade card on the first answer of every chat (owner
         # 2026-10-26, "forcing upgrades"). Card only - the text already says exact figures need a plan.
@@ -871,6 +878,7 @@ def _run_guarded(kind, token, user, messages, chat_id=0, prior_ids=(), active_fi
     used = rows + ([{"status": "ok", "kind": "refine", "counted_as_free": True}] if counted_free else [])
     _POOL.submit(xano.mp_track, user["id"], "rec_server_request", {
         "kind": ev_kind, "status": "ok", "forever": xano.has_forever(user), "beta_member": paid, "has_access": access, "source": "rec_service",
+        **(core_v2c.entry_props() if config.CORE_V2 and kind == "refine" else {}),
         "reuse_miss": reuse_miss if kind == "opening" else "",
         "cost_usd": cost, "latency_s": round(usage["latency_ms"] / 1000, 1), "tool_calls": usage["tool_calls"],
         "cards": len(result.get("cards") or []), "more_cards": len(result.get("more_cards") or []),
@@ -1301,6 +1309,8 @@ def _lookup_fast(token, user, text, last_assistant="", chat_id=0, tracker=None, 
                 labels = [o["name"] for o in others]
                 chips = [o["name"] if labels.count(o["name"]) == 1 and o["name"] != vn
                          else "%s, %s" % (o["name"], _place_label(o)) for o in others]
+        if config.CORE_V2:      # 12-12: the reply ends with the question its chips answer
+            text_out, chips = core_v2c.lookup_close(text_out, chips, ALSO_HAVE in text_out)
         if card.get("state"):
             filters = {"states": [_state1(card["state"])]}
     elif status == "choices":
@@ -1372,6 +1382,7 @@ def _lookup_fast(token, user, text, last_assistant="", chat_id=0, tracker=None, 
     _POOL.submit(xano.mp_track, user["id"], "rec_server_request", {
         "kind": "lookup", "status": "ok", "forever": xano.has_forever(user), "beta_member": paid, "has_access": access,
         "source": "rec_service", "cost_usd": 0, "latency_s": round(ms / 1000, 2), "cards": len(result["cards"]),
+        **(core_v2c.entry_props() if config.CORE_V2 else {}),
         "lookup_status": status, "lookup_queries": len(res.get("queries") or []), "lookup_scores": res.get("scores"),
         "lookup_category": res.get("vendor_kind") or "Venue",
         "price_locked": not access, "free_refines_left": guards.free_refines_left(paid, used, feedback_given),
@@ -1579,14 +1590,17 @@ def _opening_chips(text, model_chips, user, price_locked):
 def _chips_v2(out, history=()):
     """REC_CORE_V2: the model's own chips (the first answers its next-step question), de-duplicated against the chat, at most 3, never a
     generic top-up. A fast-path lookup keeps the chips it built. Free couples still go through the free-mode money guard."""
-    chips = [str(c).strip() for c in (out.get("chips") or []) if str(c or "").strip()]
+    raw = [c for c in (out.get("chips") or [])]
+    ids = list(out.get("chip_ids") or []) + [("lookup" if out.get("lookup") else "model")] * len(raw)     # 12-12: the source id of each chip (telemetry)
+    pairs = [(str(c).strip(), ids[i]) for i, c in enumerate(raw) if str(c or "").strip()]
     seen_ = {str(c).strip().lower() for t in history or [] if t.get("role") == "assistant" for c in t.get("chips") or []}
     if not out.get("lookup"):
-        chips = [c for c in chips if c.lower() not in seen_]
-    chips = chips[:3] if not out.get("lookup") else chips
+        pairs = [p for p in pairs if p[0].lower() not in seen_]
+    pairs = pairs[:3] if not out.get("lookup") else pairs
     if out.get("price_locked"):      # the free-mode money guard WITHOUT its generic top-up
-        chips = [c for c in chips if (config.COST_TOOLS_IN_CHAT and free_mode._chips.free_ok(c)) or not free_mode._PRICE_CHIP.search(c)]
-    return chips
+        pairs = [p for p in pairs if (config.COST_TOOLS_IN_CHAT and free_mode._chips.free_ok(p[0])) or not free_mode._PRICE_CHIP.search(p[0])]
+    out["chip_ids"] = [p[1] for p in pairs]
+    return [p[0] for p in pairs]
 
 
 def _next_step(out, history=()):
@@ -1877,6 +1891,8 @@ def _recent_chat(user_id):
 @app.post("/rec/refine")
 def refine(body: RefineBody, background: BackgroundTasks, authorization: str = Header(None)):
     token, user = _auth(authorization)
+    if config.CORE_V2:      # 12-12: chip vs typed rides on the existing rec_server_request event (core_v2c.entry_props)
+        core_v2c.set_entry(body.entry, body.chip_idx, body.chip_id)
     if body.quote is not None and not _can_attach(user):
         raise HTTPException(403, {"status": "quote_forever_only"})   # only when REC_QUOTE_AUDIENCE=forever (11-08 rule)
     try:

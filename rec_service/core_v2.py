@@ -13,6 +13,8 @@ what something would cost or look like; nothing here says an option is better or
 """
 import re
 
+import core_v2c
+
 CONTRACT = (
     "HOW YOU ANSWER (this leads; every rule below it is about accuracy, data and tools, and none of it changes this order)\n"
     "1. ANSWER FIRST. The first sentences answer what the couple just asked, in their own terms: the venue or number they asked "
@@ -56,8 +58,11 @@ CONTRACT = (
     "10. LEAD WITH THE ANSWER, FORMATTED FOR A PHONE. The first one or two sentences answer the question in plain words with the figures "
     "(\"At 60 guests Hotel 1857 comes to $10,344, $3,696 less; Beekman stays at $50,109 because its food and drink minimum applies at both "
     "counts.\"), before anything else; a card, chart or table never stands in for that sentence. Your own text is read on a narrow phone "
-    "screen: short paragraphs of one to three sentences, no markdown table, no more than three short list lines (only for a cost breakdown), "
-    "one figure and what it covers per sentence, never a row of numbers.\n")
+    "screen unless the SCREEN line in the context says DESKTOP (then it may be fuller, as that line says): short paragraphs of one to three sentences, no markdown table, no more than three short list lines (only for a cost breakdown), "
+    "one figure and what it covers per sentence, never a row of numbers.\n"
+    "11. CHIPS ARE ANSWERS. Every chip is a short, natural answer a couple would tap to YOUR closing question (\"About 100\", \"Yes, show me\", "
+    "the next step's chip text); never a menu of other topics and never a step already taken in this chat. The server drops a chip that does "
+    "not answer your question.\n")
 
 # (old, new) line edits that turn SYSTEM into the core-v2 prompt. system_prompt() applies them AFTER the listings edits and fails
 # loudly when SYSTEM has drifted. These remove the rules that pushed every reply to a PDF, a card row and a fixed shape.
@@ -240,6 +245,8 @@ def not_a_name(text):
     t = " ".join(str(text or "").split())
     if not t:
         return False
+    if core_v2c.is_description(t):     # 12-12: "Water front venue" is a wish, not a venue name
+        return True
     return bool(_CONSTRAINT.search(t) or _VENDOR_IN_PLACE.search(t) or t.endswith("?") or _QUESTION_START.match(t) or _REQUEST_START.match(t))
 
 
