@@ -59,6 +59,7 @@ from pydantic import BaseModel, Field, field_validator
 import agent
 import core_v2
 import core_v2c
+import core_v2f
 import core_v2b
 import anthropic
 from chips import (STARTER_CHIPS, STARTER_CHIPS_COST_TOOLS, CHIP_TOPUPS, dedupe_chips, ensure_chips,
@@ -135,9 +136,12 @@ class _UserAgentToSheetLog:
             surface = str((q.get("surface") or [""])[0])[:80]
             pf = str((q.get("photo_first") or [""])[0]) == "1"    # the page asked for photo-first (REC_PHOTO_FIRST)
             ca = str((q.get("compare_ask") or [""])[0]) == "1"   # the page can draw the compare picker (REC_COMPARE_ASK)
+        except Exception:
+            surface, pf, ca = "", False, False
+        try:
             vw = core_v2c.width_class((q.get("vw") or [""])[0])  # 12-12: "phone" | "desktop" | "" (REC_CORE_V2 shapes the reply by it)
         except Exception:
-            surface, pf, ca, vw = "", False, False, ""
+            vw = ""          # round 3: a junk ?vw= value is ignored on its own; it never resets surface / photo_first / compare_ask
         tok = sheet_log.UA.set(ua)
         stok = xano.SURFACE.set(surface)
         ptok = photo_first.REQ.set(pf)
@@ -238,7 +242,7 @@ def _open_ended(out):
 def _public(out, **extra):
     """What the page gets: the hidden extras become a count (they cost a question to reveal); the search
     filters stay server-side (stored with the answer for "Show 3 more" and the next question)."""
-    resp = {k: v for k, v in out.items() if k not in ("more_cards", "search_filters")}
+    resp = {k: v for k, v in out.items() if k not in ("more_cards", "search_filters", "v2_diag")}
     # Venue name lookup (2026-10-26): lookup = {status, query} on a fast-path answer, venue_request = {name, location}
     # when we don't have the venue (the page can offer "Request this venue"). Both null on every other answer.
     resp.setdefault("lookup", None)
@@ -299,6 +303,8 @@ def _stored_cards(out):
         stored.append({"meta": "upsell", "reason": out["upsell_prompt"].get("reason")})
     if out.get("sources"):     # 2026-11-07: a reopened chat shows the same sources under the answer
         stored.append({"meta": "sources", "sources": out["sources"]})
+    if config.CORE_V2 and isinstance(out.get("v2_diag"), dict) and out["v2_diag"]:
+        stored.append({"meta": "v2diag", "diag": out["v2_diag"]})    # round 3: ids and counts only (core_v2f.diag); parse_message_row drops every meta entry
     if config.PHOTO_FIRST:   # a reopened photo-first chat keeps its structural marks ("Outside X", "We don't have X")
         lk = out.get("lookup") if isinstance(out.get("lookup"), dict) else None
         stored.append({"meta": "pf", "lookup": {k: lk.get(k) for k in ("status", "query")} if lk else None,
@@ -496,18 +502,17 @@ def _auth_progress(request_id, authorization):
     token = (authorization or "").removeprefix("Bearer ").strip()
     rid = progress.clean_id(request_id)
     if not config.FIRST_WORDS:
-        # 12-12 round 2: with the server switch off, the page's firstWords prop alone (a poll every ~350 ms) must never turn into a Xano
-        # login check per poll. More than progress_auth.UNCACHED_LIMIT checks for one token and request id in a minute are refused without
-        # calling Xano. Under the limit this is exactly _auth.
-        if not progress_auth.uncached_allowed(token, rid):
-            raise HTTPException(429, "progress polling is off")
-        return _auth(authorization)
+        return _auth(authorization)          # round 3: with REC_FIRST_WORDS off this route is exactly what it was (no limiter, no cache)
     user = progress_auth.get(token, rid)
     if user is not None:
         progress_auth.stats["hits"] += 1
         photo_first.seen(user)
         return token, user
     progress_auth.stats["misses"] += 1
+    if not progress_auth.uncached_allowed(token, rid):
+        # 12-12 round 3: the limiter applies ONLY when REC_FIRST_WORDS is on: more than progress_auth.UNCACHED_LIMIT cache misses (Xano login
+        # checks) for one token and request id in a minute are refused without calling Xano.
+        raise HTTPException(429, "progress polling limit")
     token, user = _auth(authorization)
     progress_auth.put(token, rid, user, config.FIRST_WORDS_AUTH_TTL_S)
     return token, user
@@ -876,7 +881,7 @@ def _run_guarded(kind, token, user, messages, chat_id=0, prior_ids=(), active_fi
     redactions = None
     if _detail(paid, access) == "free":   # price-free mode: price guard on text, cards and chips (code, not only the prompt)
         # REC_FREE_BUDGET_FIT: the three verdict phrases survive (only in a sentence with no figure at all).
-        result = free_mode.sanitize_result(result, allow_verdicts=bool(usage.get("budget_fit")))
+        result = free_mode.sanitize_result(result, allow_verdicts=bool(usage.get("budget_fit")), v2=config.CORE_V2, planning=config.COST_TOOLS_IN_CHAT)
         redactions = result.pop("price_redactions", 0)
     if config.VENUE_LOG and usage.get("venue_keywords"):
         typed = next((m.get("content") for m in reversed(messages or []) if m.get("role") == "user"
@@ -916,6 +921,7 @@ def _run_guarded(kind, token, user, messages, chat_id=0, prior_ids=(), active_fi
     _POOL.submit(xano.mp_track, user["id"], "rec_server_request", {
         "kind": ev_kind, "status": "ok", "forever": xano.has_forever(user), "beta_member": paid, "has_access": access, "source": "rec_service",
         **(core_v2c.entry_props() if config.CORE_V2 and kind == "refine" else {}),
+        **(core_v2f.diag_props(usage.get("v2_diag")) if config.CORE_V2 else {}),
         "reuse_miss": reuse_miss if kind == "opening" else "",
         "cost_usd": cost, "latency_s": round(usage["latency_ms"] / 1000, 1), "tool_calls": usage["tool_calls"],
         "cards": len(result.get("cards") or []), "more_cards": len(result.get("more_cards") or []),
@@ -1405,7 +1411,7 @@ def _lookup_fast(token, user, text, last_assistant="", chat_id=0, tracker=None, 
     if config.NAMED_VENUE and status == "found" and vkind == "Venue" and cards and compare.arm(user.get("id")) == "compare":
         near = compare._safe(compare.near_venues, xano, railway_search, token, cards[0], guests) or []
     if _detail(paid, access) == "free":   # price-free mode: the same price guard as a model answer (text, cards, chips)
-        result = free_mode.sanitize_result(result)
+        result = free_mode.sanitize_result(result, v2=config.CORE_V2, planning=config.COST_TOOLS_IN_CHAT)
         result.pop("price_redactions", None)
     if near:
         result["compare_with"] = near

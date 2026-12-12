@@ -155,15 +155,26 @@ def test_no_plan_couple_is_not_told_the_plan_includes_every_pdf(monkeypatch, on)
     assert "their plan includes every PDF" in ctx2
 
 
-# ---- cards: a planning question that names no venue carries none, only with the switch on (agent.py cards_allowed gate)
+# ---- cards: round 3 - a venue search that ran keeps its cards even for an advice-shaped question; only a turn with NO search loses them
 @pytest.mark.parametrize("on", [False, True])
-def test_cards_dropped_for_advice_only_with_the_switch_on(world, monkeypatch, on):
+def test_cards_stay_when_a_search_ran_even_for_advice(world, monkeypatch, on):
     monkeypatch.setattr(config, "CORE_V2", on)
     world["venues"] = [venue("V1", "Fonthill Castle"), venue("V2")]
     res, usage = world["run"]([("search_venues", {"states": ["New York"]}), present(["V1"], "Plan the timeline with a day-of coordinator.")],
                               ask="what should I do first when planning a wedding timeline?")
-    assert (res["cards"] == []) is on
+    assert [c["vendor_id"] for c in res["cards"]] == ["V1"]                                  # kept with the switch on AND off
     assert ("chip_ids" in res) is on and ("closing_kind" in res) is on
+    if on:
+        assert res["v2_diag"]["cards_dropped"] is False and res["v2_diag"]["cards_kept_over_advice"] is True
+
+
+def test_cards_decision_table():
+    import core_v2f as f
+    assert f.cards_decision(True, True, False, "advice") == (False, "", True)           # a search ran: keep, and record that advice would have dropped them
+    assert f.cards_decision(True, False, False, "advice") == (True, "no_search_advice", False)
+    assert f.cards_decision(True, False, False, "offtopic") == (True, "no_search_offtopic", False)
+    assert f.cards_decision(True, False, True, "advice") == (False, "", False)          # the couple named one of them
+    assert f.cards_decision(False, False, False, "advice") == (False, "", False)        # no cards, nothing to drop
 
 
 # ---- the state-only location note: a reflex question when off, a next-step OPTION when on

@@ -205,10 +205,8 @@ def soften_fit(text):
     return t, n
 
 
-def sanitize_text(text, allow_verdicts=False):
-    """(clean_text, sentences_removed). Drops each sentence that talks price, then guarantees a pointer to the
-    pricing PDF. If too little is left to stand on its own, the whole reply becomes FALLBACK_TEXT.
-    allow_verdicts (REC_FREE_BUDGET_FIT): a sentence whose only price talk is one of VERDICTS' phrases is kept."""
+def _sanitize_core(text, allow_verdicts=False):
+    """The sentence filter of sanitize_text, without the length check or the PDF pointer: (clean_text, sentences_removed)."""
     kept, removed = [], 0
     for s in _sentences(text):
         # Fit verdicts are softened sentence by sentence; the one exemption is a sentence carrying the code's own budget
@@ -225,11 +223,40 @@ def sanitize_text(text, allow_verdicts=False):
             kept.append(s)
     clean = re.sub(r"[ \t]*\n[ \t]*", "\n", " ".join(kept)).strip()
     clean = re.sub(r"\n{3,}", "\n\n", re.sub(r" +", " ", clean))
+    return clean, removed
+
+
+def sanitize_text(text, allow_verdicts=False):
+    """(clean_text, sentences_removed). Drops each sentence that talks price, then guarantees a pointer to the
+    pricing PDF. If too little is left to stand on its own, the whole reply becomes FALLBACK_TEXT.
+    allow_verdicts (REC_FREE_BUDGET_FIT): a sentence whose only price talk is one of VERDICTS' phrases is kept."""
+    clean, removed = _sanitize_core(text, allow_verdicts)
     if len(clean) < 40:
         return FALLBACK_TEXT, removed + (1 if clean else 0)
     if "pdf" not in clean.lower():
         clean = clean.rstrip() + " " + PDF_STEER
     return clean, removed
+
+
+def sanitize_text_v2(text, allow_verdicts=False):
+    """REC_CORE_V2 (round 3, B3): the same price guard as sanitize_text, but it keeps what V2 built. (clean_text, sentences_removed).
+    - The closing question stays the LAST sentence: the pricing-PDF pointer goes before it, never after it. A closing question that itself
+      talks price is removed by the guard (hard rule), and the reply then ends without a question.
+    - The Forever upsell never opens the reply (core_v2f.upsell_after_answer).
+    - Paragraphs are kept."""
+    import core_v2c
+    import core_v2f
+    clean, removed = _sanitize_core(text, allow_verdicts)
+    if len(clean) < 40:
+        return FALLBACK_TEXT, removed + (1 if clean else 0)
+    if "pdf" not in clean.lower():
+        q = core_v2c.closing_question(clean)
+        i = clean.rfind(q) if q else -1
+        if i > 0:
+            clean = clean[:i].rstrip() + " " + PDF_STEER + "\n\n" + clean[i:]
+        else:
+            clean = clean.rstrip() + " " + PDF_STEER
+    return core_v2f.upsell_after_answer(clean), removed
 
 
 # ---------------------------------------------------------------- cards
@@ -433,14 +460,27 @@ def widgets(ws):
 
 # ---------------------------------------------------------------- whole responses
 
-def sanitize_result(result, allow_verdicts=False):
+def chips_v2(chip_list, history=(), planning=False):
+    """REC_CORE_V2: the money guard on chips WITHOUT the generic top-up. A chip the guard removes leaves fewer chips, never a different menu."""
+    offered = {_key(c) for t in history or () if t.get("role") == "assistant" for c in (t.get("chips") or [])}
+    out, keys = [], set()
+    for c in chip_list or []:
+        k = _key(c)
+        if k and k not in keys and k not in offered and ((planning and _chips.free_ok(c)) or not _PRICE_CHIP.search(c)):
+            out.append(c)
+            keys.add(k)
+    return out[:4]
+
+
+def sanitize_result(result, allow_verdicts=False, v2=False, planning=False):
     """Apply the free rules to an agent.run result. Adds price_locked=True and price_redactions (sentences
     or reasons removed - logged, so leaks the prompt didn't prevent are measurable). allow_verdicts: see sanitize_text."""
-    text, removed = sanitize_text(result.get("text") or "", allow_verdicts=allow_verdicts)
+    text, removed = (sanitize_text_v2 if v2 else sanitize_text)(result.get("text") or "", allow_verdicts=allow_verdicts)
     cards = [card(c) for c in result.get("cards") or []]
     removed += sum(1 for c, o in zip(result.get("cards") or [], cards) if (c.get("reason") or "") and not o["reason"])
     return dict(result, text=text, cards=cards, more_cards=[card(c) for c in result.get("more_cards") or []],
-                chips=chips(result.get("chips")), widgets=widgets(result.get("widgets")), price_locked=True,
+                chips=(chips_v2(result.get("chips"), planning=planning) if v2 else chips(result.get("chips"))),
+                widgets=widgets(result.get("widgets")), price_locked=True,
                 price_redactions=removed)
 
 

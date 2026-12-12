@@ -33,6 +33,7 @@ import core_v2
 import core_v2b
 import core_v2c
 import core_v2e
+import core_v2f
 import cost_tools
 import dead_ends
 import estimate
@@ -2420,9 +2421,11 @@ def run(token, user, paid, messages, profile_override=None, memory_notes=None, o
                 e.g. {"label": "Kohl Mansion pricing PDF on Tulle (2025)"}, {"label": "Google reviews of Kohl
                 Mansion"}, and for a web fact {"label": "<page title>", "url": "<the exact URL web_search returned>"}.
                 Empty only when the message states no venue fact beyond the cards themselves.
-            site_help: true ONLY when the couple's latest message asks how to use or navigate the Tulle site or their account (where a page or
-                button is, logging in, a payment or access problem on the site, how to reach the team) - then search nothing and send
-                vendor_ids []. A question about venues, places, prices, guests, dates, menus, tours or planning is never site help. When unsure, false.
+            site_help: decide this BEFORE any search, the same way every time for the same kind of message. True when the couple's latest message asks
+                how to USE or FIND something on the Tulle site or in their account (where a page, button, PDF or setting is, logging in or out,
+                a password, cancelling or upgrading, a payment or access problem, how to reach the team) - then search nothing and send
+                vendor_ids []. False for anything about venues, places, prices, guests, dates, menus, tours, vendors or wedding planning,
+                even when it starts with "where can I find" or "how do I".
         """
             return _present_body(message, vendor_ids, reasons, chips, sources, site_help)
     else:
@@ -2977,10 +2980,17 @@ def run(token, user, paid, messages, profile_override=None, memory_notes=None, o
     primary = max(reversed(searches), key=lambda s: len(picked & set(s["ids"])), default=None)
     pool = primary["ids"] if primary else []
     cards, pool, usage["picks_trimmed"] = trim_picks(cards, pool)
-    if config.CORE_V2 and cards and not core_v2.cards_allowed(
-            last_user, lambda n: named_in(last_user, n), [c.get("name") for c in cards]):
-        usage["core_cards_dropped"] = len(cards)      # a planning / advice / off-topic answer carries no venue cards
-        cards, pool = [], []
+    _cards_diag = {"dropped": False, "reason": "", "kept_over_advice": False}
+    if config.CORE_V2 and cards:
+        # round 3 (reviewer 2: 13 of 25 ordinary venue questions read as "advice" and lost their cards): the default is to KEEP the cards. A venue
+        # search that ran keeps them even for an advice-shaped question; only a turn with NO search can lose them here (core_v2f.cards_decision).
+        _drop, _why, _kept = core_v2f.cards_decision(
+            True, bool(searches), core_v2.cards_allowed(last_user, lambda n: named_in(last_user, n), [c.get("name") for c in cards]),
+            core_v2.intent(last_user if isinstance(last_user, str) else ""))
+        _cards_diag.update(dropped=_drop, reason=_why, kept_over_advice=_kept)
+        if _drop:
+            usage["core_cards_dropped"] = len(cards)      # a planning / advice / off-topic answer with no search carries no venue cards
+            cards, pool = [], []
     venue_searches = [s for s in searches if not s["filters"].get("category")]
     vprimary = primary if primary in venue_searches else (venue_searches[-1] if venue_searches else None)
     text = final.get("message") or ""
@@ -2989,17 +2999,20 @@ def run(token, user, paid, messages, profile_override=None, memory_notes=None, o
     usage["web_urls_found"] = len(web_found)
     chips_out = final.get("chips") or []
     if config.CORE_V2:
-        text = core_v2b.drop_seen_filler(core_v2b.phone_format(core_v2b.drop_day_prices(core_v2b.hedge_absence(core_v2.strip_generic_tail(text)))))
+        # 12-12 round 3: the model's own text, trailing filler off and a pipe table turned into lines (a format change, no answer is removed).
+        # hedge_absence, drop_day_prices and drop_seen_filler were DELETED (phrase-match removers); the prompt carries those rules.
+        text = core_v2b.phone_format(core_v2.strip_generic_tail(text))
+        _base_text = text
         if not flags.get("core_steps") and not core_v2c.closing_question(text):   # no real next step and no question asked: no chips (rule 4)
             chips_out = []
-        # 12-12 finish round: accuracy checks, then shape, then the closing question and the chips that answer it (core_v2c).
-        # Round 2: every check below only DROPS a whole sentence (core_v2e) and logs what it dropped; nothing is rewritten.
+        # Every check below only DROPS a whole sentence (core_v2e / core_v2f), each on a DATA check, and logs what it dropped. Then
+        # core_v2f.guard makes sure no reply lost its first sentence, more than a third of its sentences, or the venue it was about.
         _drops = {}
 
         def _dropped(name, res):
             _drops[name] = list(res[1])
             return res[0]
-        text = _dropped("feedback_route", core_v2e.drop_feedback_route(text))
+        text = _dropped("feedback_promise", core_v2e.drop_feedback_route(text))
         text = _dropped("internal_terms", core_v2e.drop_internal_terms(text))
         if not xano.has_paid_access(user):
             text = _dropped("plan_claim_no_access", core_v2e.drop_plan_claims(text))
@@ -3010,7 +3023,13 @@ def run(token, user, paid, messages, profile_override=None, memory_notes=None, o
             text, [(c.get("name"), c.get("max_capacity_seated")) for c in list(cards) + list(seen.values()) if isinstance(c, dict)]))
         text = _dropped("unsupported_figure", core_v2e.drop_unsupported_figures(text, guard.get("unsupported")))
         if flags.get("budget_position"):
-            text = core_v2c.fix_budget_tier(text, flags["budget_position"])
+            text = _dropped("false_tier_claim", core_v2f.drop_false_tier_claim(text, flags["budget_position"]))
+        _hard = lambda t: core_v2e.drop_unsupported_figures(core_v2e.drop_internal_terms(t)[0], guard.get("unsupported"))[0]
+        _names = [str(c.get("name")) for c in list(cards) + list(seen.values()) if isinstance(c, dict) and c.get("name")]
+        text, _fb = core_v2f.guard(_base_text, text, _hard, _names)
+        if _fb:
+            _drops = {}                       # the reply is back to what the model wrote (minus the hard rules): nothing else was removed
+            usage["v2_fallback"] = _fb
         _rm = [m for c in cards for m in core_v2e.card_range_mismatches(c.get("reason"), c.get("price_band") or c.get("estimate_band"))]
         if _rm:
             usage["card_range_mismatch"] = _rm                  # logged, never rewritten
@@ -3028,10 +3047,22 @@ def run(token, user, paid, messages, profile_override=None, memory_notes=None, o
             usage["site_help_ignored"] = True                   # the model flagged a turn that searched or named a venue: treated as an ordinary answer
         if _site:
             usage["site_help"] = True
-            text = core_v2c.shape_paragraphs(core_v2c.finish_site_help(text, config.SUPPORT_CONTACT), core_v2c.WIDTH.get())
+            _before = core_v2f.split_closing(text)[0] or text
+            _sh = core_v2c.finish_site_help(text, config.SUPPORT_CONTACT)
+            _sh, _fb2 = core_v2f.guard(_before, _sh, None, ())
+            if _fb2:
+                _sh = core_v2c.finish_site_help(text, config.SUPPORT_CONTACT, strict=False)
+                usage["v2_fallback"] = "site_" + _fb2
+            text = core_v2c.shape_paragraphs(_sh, core_v2c.WIDTH.get())
             chips_out, usage["chip_ids"] = list(core_v2c.SITE_HELP_CHIPS), ["answer:site"] * len(core_v2c.SITE_HELP_CHIPS)
             cards, pool = [], []
         else:
+            text = core_v2f.upsell_after_answer(text)
+            _known_names = [c.get("name") for c in cards if c.get("name")] + [t.get("content") for t in messages if isinstance(t, dict) and isinstance(t.get("content"), str)]
+            text, _cq = core_v2f.drop_bad_closing_question(
+                text, _known_names, stated_g or stated_carry, [v.get("name") for v in seen.values() if isinstance(v, dict) and v.get("name")])
+            if _cq:
+                usage["v2_closing_dropped"] = _cq
             text = core_v2c.shape_paragraphs(text, core_v2c.WIDTH.get())
             _known = [c.get("name") for c in cards if c.get("name")]
             text = core_v2c.ensure_question(text, flags.get("core_steps"), known=_known)
@@ -3046,11 +3077,16 @@ def run(token, user, paid, messages, profile_override=None, memory_notes=None, o
                     [s for s in states if s in profile_questions_mod.CITIES_BY_STATE][:2])] if states else [], covered=_cov, known=_known, places=_places)
         if any(_drops.values()):
             usage["dropped_sentences"] = {k: v for k, v in _drops.items() if v}
+        usage["v2_diag"] = core_v2f.diag(
+            cards_dropped=_cards_diag["dropped"], cards_reason=_cards_diag["reason"], cards_kept_over_advice=_cards_diag["kept_over_advice"],
+            dropped={k: len(v) for k, v in _drops.items()}, site_help=bool(usage.get("site_help")), site_help_ignored=bool(usage.get("site_help_ignored")),
+            fallback_guard=usage.get("v2_fallback") or "", closing_dropped=usage.get("v2_closing_dropped") or "",
+            rule_of_thumb_unlabelled=bool(core_v2f.unlabelled_rule_of_thumb(text)))
         usage["closing_kind"] = core_v2c.question_kind(core_v2c.closing_question(text))
         usage["core_kind"] = flags.get("core_kind")
         usage["core_steps"] = [s.get("id") for s in flags.get("core_steps") or []]
     result = {"text": text, "cards": cards, "chips": chips_out, "sources": final.get("sources") or [],
-              **({"chip_ids": usage.get("chip_ids") or [], "closing_kind": usage.get("closing_kind") or ""} if config.CORE_V2 else {}),
+              **({"chip_ids": usage.get("chip_ids") or [], "closing_kind": usage.get("closing_kind") or "", "v2_diag": usage.get("v2_diag") or {}} if config.CORE_V2 else {}),
               "more_cards": more_cards(pool, {**extra, **seen}, cards, prior),
               # stored with this answer (hidden) - the chat's active filters from now on
               "search_filters": dict(vprimary["filters"]) if vprimary else dict(active),

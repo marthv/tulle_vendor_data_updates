@@ -25,7 +25,8 @@ def test_drop_sentences_keeps_paragraphs_lists_and_never_returns_empty():
 @pytest.mark.parametrize("sent", [
     "You can leave feedback under this answer and the team will get back to you.",
     "Leave feedback below this reply and we will get back to you.",
-    "Use the thumbs-down box under any answer.", "Tap thumbs up or thumbs down.",
+    "Send us feedback with the form and someone will reply within a day.", "Leave a note in the feedback form and our team will follow up with you.",
+    "Give the answer a thumbs down and we'll reply.",
     "Send us feedback beneath this message and someone will get back to you.",
     "The team will get back to you if you give feedback on this answer.",
 ])
@@ -35,7 +36,8 @@ def test_feedback_route_sentences_are_dropped(sent):
 
 
 def test_ordinary_feedback_words_are_kept():
-    for t in ("Couples gave the venue great feedback on the food.", "Reviews and feedback from guests are in its Google rating."):
+    for t in ("Couples give the venue a thumbs up in reviews for its staff.", "Use the thumbs-down box under any answer.", "Tap thumbs up or thumbs down.",
+              "Couples gave the venue great feedback on the food.", "Reviews and feedback from guests are in its Google rating."):
         assert e.drop_feedback_route(t) == (t, [])
 
 
@@ -256,23 +258,35 @@ def test_refine_route_accepts_bad_telemetry_with_the_switch_off(monkeypatch):
 
 
 # ------------------------------------------------------------------ progress route: the page prop alone can never mean a Xano login check per poll
-def test_progress_route_with_the_switch_off_is_capped(monkeypatch):
+def test_progress_route_with_the_switch_off_is_exactly_the_old_auth(monkeypatch):
     import app
     import progress_auth
     progress_auth.reset()
     monkeypatch.setattr(config, "FIRST_WORDS", False)
     calls = []
     monkeypatch.setattr(app, "_auth", lambda a: (calls.append(1), ("tok", {"id": 1}))[1])
+    for i in range(progress_auth.UNCACHED_LIMIT * 3):                  # round 3: no limiter and no cache with REC_FIRST_WORDS off
+        app._auth_progress("rid1", "Bearer tok")
+    assert len(calls) == progress_auth.UNCACHED_LIMIT * 3
+
+
+def test_progress_limiter_applies_only_when_first_words_is_on(monkeypatch):
+    import app
+    import progress_auth
     from fastapi import HTTPException
+    progress_auth.reset()
+    monkeypatch.setattr(config, "FIRST_WORDS", True)
+    monkeypatch.setattr(config, "FIRST_WORDS_AUTH_TTL_S", 0.0)         # every poll is a cache miss
+    calls = []
+    monkeypatch.setattr(app, "_auth", lambda a: (calls.append(1), ("tok", {"id": 1}))[1])
     for i in range(progress_auth.UNCACHED_LIMIT):
         app._auth_progress("rid1", "Bearer tok")
     with pytest.raises(HTTPException) as ei:
         app._auth_progress("rid1", "Bearer tok")
-    assert ei.value.status_code == 429 and len(calls) == progress_auth.UNCACHED_LIMIT        # the 6th poll never reached Xano
-    app._auth_progress("rid2", "Bearer tok")                                                    # another request id: its own allowance
-    app._auth_progress("rid1", "Bearer other-token")                                            # another token: its own allowance
-    assert len(calls) == progress_auth.UNCACHED_LIMIT + 2
-    progress_auth.reset()
+    assert ei.value.status_code == 429 and len(calls) == progress_auth.UNCACHED_LIMIT
+    app._auth_progress("rid2", "Bearer tok")                           # another request id: its own allowance
+    app._auth_progress("rid1", "Bearer other-token")                   # another token: its own allowance
+
 
 
 def test_progress_throttle_window_expires():

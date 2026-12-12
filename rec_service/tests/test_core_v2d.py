@@ -136,9 +136,12 @@ def test_splitter_keeps_every_number_and_caveat_and_leaves_an_uncuttable_paragra
 
 
 def test_apply_text_v2_keeps_a_refusal_sentence_that_carries_a_number_or_a_caveat():
-    out = c.apply_text_v2("I can't give exact prices. I can't confirm the cost of the bar, which is typically extra. Near St. Ive's it is $90 a head.")
-    assert "can't give exact prices" not in out                                      # a flat refusal is still dropped
+    out = c.apply_text_v2("Near St. Ive's it is $90 a head. I can't give exact prices. I can't confirm the cost of the bar, which is typically extra. Ask them.")
+    assert "can't give exact prices" not in out                                      # a flat refusal that is NOT the first sentence is still dropped
     assert "typically extra" in out and "$90 a head" in out and "St. Ive's" in out
+    # round 3: when the refusal is the FIRST sentence the final guard keeps the reply as the model wrote it
+    first = c.apply_text_v2("I can't give exact prices. I can't confirm the cost of the bar, which is typically extra. Near St. Ive's it is $90 a head.")
+    assert first.startswith("I can't give exact prices.") and "$90 a head" in first
 
 
 # ------------------------------------------------------------------ chips match the TYPE of the closing question
@@ -249,14 +252,19 @@ def test_intl_line_says_restated_only_when_THAT_venues_document_row_says_so():
 
 
 # ------------------------------------------------------------------ smaller items
-def test_budget_tier_fix_keeps_the_space_between_sentences_and_catches_wording_without_budget():
+def test_budget_tier_claim_is_dropped_whole_never_rewritten():
+    import core_v2f as f
     pos = c.budget_position(10000, 10208, 34026, 57845)
     t = "Okay for an off-peak date. The budget covers the minimalist tier at this venue. Next up is food."
-    out = c.fix_budget_tier(t, pos)
-    assert "date). The" not in out and ". The budget of $10,000" in out and "Next up is food." in out and ".The" not in out
-    out2 = c.fix_budget_tier("It is an off-peak date. So your $10,000 only covers the leanest tier. Food is extra.", pos)
-    assert "only covers the leanest" not in out2 and "$208 below the minimalist tier" in out2 and ".The" not in out2 and ". Food is extra." in out2
-    assert c.fix_budget_tier("Nothing to fix here.", pos) == "Nothing to fix here."
+    out, d = f.drop_false_tier_claim(t, pos)
+    assert out == "Okay for an off-peak date. Next up is food." and len(d) == 1 and "$10,000" not in out
+    out2, d2 = f.drop_false_tier_claim("It is an off-peak date. So your $10,000 only covers the leanest tier. Food is extra.", pos)
+    assert "only covers the leanest" not in out2 and out2 == "It is an off-peak date. Food is extra." and len(d2) == 1
+    keep = "Your $10,000 does not cover even the leanest tier. Food is extra."                  # the TRUE statement stays
+    assert f.drop_false_tier_claim(keep, pos) == (keep, [])
+    assert f.drop_false_tier_claim("Nothing to fix here.", pos) == ("Nothing to fix here.", [])
+    assert f.drop_false_tier_claim("Your $10,000 covers the leanest tier.", c.budget_position(40000, 10208, 34026, 57845)) == ("Your $10,000 covers the leanest tier.", [])   # budget is above it: nothing is false
+    assert not hasattr(c, "fix_budget_tier")
 
 
 def test_estimated_not_included_sentences_are_dropped_whole_never_rewritten():
@@ -294,11 +302,11 @@ def test_entry_ids_are_not_cut_at_twelve_characters():
 import core_v2e as e2
 
 _HOOKS_C = ["width_note", "site_help_note", "finish_site_help", "asks_about_document", "shape_paragraphs", "ensure_question",
-            "chips_for_question", "fix_budget_tier", "add_intl_line", "scope_venues", "estimated_lines_in", "closing_question", "question_kind"]
+            "chips_for_question", "add_intl_line", "scope_venues", "estimated_lines_in", "closing_question", "question_kind"]
 _HOOKS_E = ["drop_feedback_route", "drop_internal_terms", "drop_plan_claims", "drop_false_not_included", "drop_capacity_contradictions",
             "drop_unsupported_figures", "card_range_mismatches", "site_help_applies"]
 _MODEL_TEXT = ("First sentence here. Second sentence here. Third sentence here. Fourth sentence here. We toured St. Ive's. "
-               "The ceremony fee is not listed so not included. Light-detail bands show rental only. You can leave feedback under this answer.")
+               "The ceremony fee is not listed so not included. Light-detail bands show rental only. You can leave feedback under this answer and someone will reply within a day.")
 _USER_ASK = "How do I use this site? Is the source pdf for the venue real?"
 
 

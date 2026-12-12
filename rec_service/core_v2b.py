@@ -41,39 +41,9 @@ def cost_steps(e, history=(), off_peak_asked=False, season=None):
     return [x for x in out if not _offered(history, x["chip"])]
 
 
-# A claim that Tulle or a sheet LACKS something is only true of what the model read: say so.
-_ABSENCE = [
-    (re.compile(r"\b(?:Tulle|we)\s+(?:doesn't|does not|don't|do not)\s+(?:track|hold|keep|store|list|cover)\s+([^.;!?]*)", re.I),
-     r"I didn't find \1 in the data I pulled for this answer"),
-    (re.compile(r"\b(?:isn't|is not)\s+(?:something|data)\s+(?:Tulle|we)\s+(?:holds?|tracks?|has)\b", re.I),
-     "wasn't in the data I pulled for this answer"),
-    (re.compile(r"\b((?:the |its |their )?(?:pricing )?(?:PDF|sheet|listing))\s+(?:doesn't|does not)\s+"
-                r"(?:list|say|include|cover|mention|show|give)\s+([^.;!?]*)", re.I),
-     r"I didn't see \2 in the data I read from \1"),
-]
-
-
-def hedge_absence(text):
-    """Rewrite "Tulle doesn't track X" / "the PDF doesn't list X" to "I didn't find X in the data I pulled". Positive statements untouched."""
-    t = text or ""
-    for rx, rep in _ABSENCE:
-        t = rx.sub(rep, t)
-    return t
-
-
-_DAY = r"(?:Fridays?|Sundays?|weekdays?|Mondays?|Tuesdays?|Wednesdays?|Thursdays?)"
-_SENT = r"[^.!?\n]*"
-_DAY_PRICE = re.compile(_SENT + r"\b" + _DAY + r"\b" + _SENT + r"\$\s?\d" + _SENT + r"[.!?]?|" +
-                        _SENT + r"\$\s?\d" + _SENT + r"\b" + _DAY + r"\b" + _SENT + r"[.!?]?", re.I)
-_DAY_OK = re.compile(r"\b(?:ask|doesn't list|does not list|only lists|no (?:friday|sunday)|don't have a|we don't have)\b", re.I)
-
-
-def drop_day_prices(text):
-    """No day-of-week price is shown (22% of stored day prices were wrong, ASSISTANT_COMPARE_2_QA.md): a sentence that puts a dollar
-    figure next to Friday / Sunday / a weekday is dropped unless it says the data has no such price."""
-    src = text or ""
-    out = _DAY_PRICE.sub(lambda m: m.group(0) if _DAY_OK.search(m.group(0)) else "", src)
-    return re.sub(r"[ \t]{2,}", " ", out).strip() if out != src else src
+# 12-12 round 3: hedge_absence and drop_day_prices were deleted (they rewrote / removed sentences on a phrase match alone; reviewer 2 found them
+# deleting answers). A claim of absence is handled in the prompt (core_v2c.PLAIN_WORDS_NOTE); a day-of-week figure is caught by the
+# unsupported-figure data check (a figure found in no tool result), not by the word Friday.
 
 
 FORMAT_REQ = re.compile(r"\b(?:plain sentences?|no table|in a table|bullets?|shorter|longer|summari[sz]e|simpler|step by step|in words|tl;?dr)\b", re.I)
@@ -100,14 +70,3 @@ def phone_format(text):
             continue
         out.append(line)
     return "\n".join(out)
-
-
-_SEEN_PAREN = re.compile(r"\s*\([^()]*you(?:'ve| have) already seen[^()]*\)", re.I)
-_SEEN_SENT = re.compile(r"(?:(?<=[.!?])\s+|^)[^.!?\n]*\byou(?:'ve| have) already seen\b[^.!?\n]*[.!?]", re.I)
-
-
-def drop_seen_filler(text):
-    """"(a venue you've already seen)" / "This is the Boathouse you've already seen." carried no information (round-one review): removed."""
-    t = _SEEN_PAREN.sub("", text or "")
-    t = _SEEN_SENT.sub("", t)
-    return re.sub(r"[ \t]{2,}", " ", t).strip()

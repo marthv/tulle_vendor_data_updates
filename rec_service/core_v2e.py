@@ -51,16 +51,11 @@ def drop_sentences(text, pred):
 
 
 # ------------------------------------------------------------------------------------------------ the thumbs-down box is not a contact route
-_FEEDBACK_ROUTE = re.compile(
-    r"\bfeedback\b[^.?!]{0,80}\b(?:under|below|beneath|beside|at the bottom of|on|with|using)\s+(?:this|the|my|that)\s+(?:answer|reply|message|response)\b"
-    r"|\b(?:under|below|beneath|beside)\s+(?:this|the|my|that)\s+(?:answer|reply|message|response)\b[^.?!]{0,80}\bfeedback\b"
-    r"|\bfeedback\b[^.?!]{0,60}\b(?:team|we|someone)\b[^.?!]{0,30}\bget back to you\b"
-    r"|\bthe team will get back to you\b|\bthumbs?[- ]?(?:up|down)\b", re.I)
-
-
 def drop_feedback_route(text):
-    """Drops any sentence that offers the feedback / thumbs-down box as a way to reach the team (it is one-way: nobody answers)."""
-    return drop_sentences(text, lambda s: bool(_FEEDBACK_ROUTE.search(s)))
+    """12-12 round 3: drops only a sentence that BOTH mentions the feedback box / thumbs AND promises a reply ("Send us feedback with the form and
+    someone will reply within a day"). The thumbs-down box is one-way: nobody answers it. A sentence that merely says "couples give the venue a
+    thumbs up in reviews" makes no promise and stays."""
+    return drop_sentences(text, c2.is_feedback_promise)
 
 
 # ------------------------------------------------------------------------------------------------ internal terms never reach a couple

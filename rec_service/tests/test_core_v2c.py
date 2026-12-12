@@ -248,9 +248,10 @@ def test_budget_against_the_tiers_in_exact_words():                             
     assert "$208 below the minimalist tier ($10,208)" in pos and "does not cover even that" in pos
     assert "short of the average" in c.budget_position(20000, 10208, 34026, 57845)
     txt = "A minimalist version is about $10,208, so your $10,000 budget only covers the leanest tier. The chart shows all three tiers."
-    out = c.fix_budget_tier(txt, pos)
-    assert "only covers the leanest" not in out and "$208 below the minimalist tier" in out and out.endswith("The chart shows all three tiers.")
-    assert c.fix_budget_tier(txt, c.budget_position(20000, 10208, 34026, 57845)) == txt
+    import core_v2f as f
+    out, dropped = f.drop_false_tier_claim(txt, pos)               # round 3: dropped whole, never rewritten
+    assert "only covers the leanest" not in out and out == "The chart shows all three tiers." and len(dropped) == 1
+    assert f.drop_false_tier_claim(txt, c.budget_position(20000, 10208, 34026, 57845)) == (txt, [])
 
 
 def test_compare_with_nothing_saved_uses_the_chats_venues(monkeypatch):           # turn 6798

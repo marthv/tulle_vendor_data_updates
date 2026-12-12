@@ -19,7 +19,7 @@ def width_class(v):
         return "phone"
     if s in ("desktop", "wide", "tablet"):
         return "desktop"
-    if s.isdigit():
+    if s.isascii() and s.isdigit() and len(s) <= 6:      # "\u00b2" is a digit to str.isdigit() but int() raises on it
         return "phone" if int(s) < 768 else "desktop"
     return ""
 
@@ -412,6 +412,8 @@ def answers_question(chip, q, kind=None, options=(), loose=False, text="", place
         opts = _guess_options(q)
         cw = _words(c) - _GENERIC
         return bool(cw and any(cw & o for o in opts))
+    if k == "yesno" and (_is_guest_count(c) or _is_budget(c) or _date_chip(c)):
+        return False                                               # round 3 (7522): "About 100 guests" is a value, not a yes / no answer
     cw, qw = _words(c), _words(q)
     if not cw:
         return False
@@ -553,16 +555,24 @@ def contact_sentence(configured=""):
     return "You can also reach the Tulle team through %s." % contact_route(configured)
 
 
-SITE_HELP_DEF = ("site_help: set true ONLY when the couple's latest message asks how to USE or NAVIGATE the Tulle site or their account "
-                 "(where a page or button is, logging in or out, a payment or access problem on the site, how to reach the team). "
-                 "A question about venues, places, prices, guests, dates, menus, tours or planning is NEVER site help, even if it says "
-                 "\"where can I find\" or \"how do I\". When unsure, leave it false.")
+SITE_HELP_DEF = ("site_help: DECIDE THIS FIRST, before you call any search tool, and set it the same way every time for the same kind of message. "
+                 "Set it true when the couple's latest message asks how to USE or FIND something on the Tulle site or in their account: where a page, "
+                 "button, PDF or setting is (\"where can I find the source PDF\", \"where do I see my saved venues\"), how to log in or out, "
+                 "reset a password, change their email, cancel or upgrade, a payment or access problem (\"I paid but it still says locked\"), "
+                 "or how to reach the team. Set it false for anything about venues, places, prices, guests, dates, menus, tours, vendors or "
+                 "wedding planning, even if it starts with \"where can I find\" or \"how do I\" (\"where can I find a barn venue in Maine\", "
+                 "\"how do I plan the timeline\"). If it is true you search nothing.")
 
 
 PLAIN_WORDS_NOTE = ("\nPLAIN WORDS: talk to the couple in their own words. Never name your own detail level, mode, tools or data fields (\"light detail\", "
                    "\"the Forever level\", price_band, vendor_ids), and never say what their plan includes unless the context says they have a plan. "
                    "A total from estimate_cost is BEFORE tax and gratuity: call it that (or an estimated total), never \"all-in\" - the one exception is a "
-                   "price_band label, which you may quote exactly as written.")
+                   "price_band label, which you may quote exactly as written. "
+                   "Never tell the couple that anyone will reply, follow up or get back to them through the feedback box, a thumbs up or down, or a form: "
+                   "nobody reads those as messages. A rule of thumb you state yourself (for example that venue plus food and drink is usually 40-50% of "
+                   "a wedding budget) must be called a common rule of thumb, not a Tulle figure or a quote. Your closing question may only name a "
+                   "venue you have already named or shown in this chat, and may only offer the guest count the couple gave (or say plainly that it is a "
+                   "what-if: \"What if we invite 130?\").")
 
 
 def site_help_note(configured=""):
@@ -574,16 +584,24 @@ def site_help_note(configured=""):
             % (SITE_FACTS, contact_route(configured), SITE_QUESTION))
 
 
-FEEDBACK_ROUTE = re.compile(
-    r"\bfeedback\b[^.?!]{0,80}\b(?:under|below|beneath|beside|at the bottom of|on|with|using)\s+(?:this|the|my|that)\s+(?:answer|reply|message|response)\b"
-    r"|\b(?:under|below|beneath|beside)\s+(?:this|the|my|that)\s+(?:answer|reply|message|response)\b[^.?!]{0,80}\bfeedback\b"
-    r"|\bfeedback\b[^.?!]{0,60}\b(?:team|we|someone)\b[^.?!]{0,30}\bget back to you\b"
-    r"|\bthe team will get back to you\b|\bthumbs?[- ]?(?:up|down)\b", re.I)
+FB_MENTION = re.compile(r"\b(?:feedback|thumbs?[- ]?(?:up|down)|rate (?:this|the|my) (?:answer|reply|response)|leave (?:us )?a (?:note|comment|message))\b", re.I)
+REPLY_PROMISE = re.compile(
+    r"\b(?:repl(?:y|ies|ied)|respond(?:s|ed)?|get(?:s)? back to you|follow(?:s|ed)? up|someone (?:will|from)|(?:our|the|a) (?:team|support|staff)\b[^.?!]{0,30}\b(?:will|would|can)\b"
+    r"|we(?:'ll| will) (?:read|see|review|answer|write|reach|be in touch)|within (?:a|one|1|24|48) (?:day|hour)s?|be in touch)\b", re.I)
+
+
+def is_feedback_promise(sentence):
+    """12-12 round 3: ONE sentence that both mentions the feedback box / thumbs AND promises someone will reply. Narrow on purpose: a sentence
+    that only mentions "a thumbs up in reviews" makes no promise and is kept."""
+    return bool(FB_MENTION.search(sentence or "") and REPLY_PROMISE.search(sentence or ""))
+
+
+FEEDBACK_ROUTE = FB_MENTION     # kept name: finish_site_help below tests a sentence with is_feedback_promise
 _CONTACT_STRAY = re.compile(r"thumb|[\w.+-]+@[\w-]+\.[\w.]+", re.I)
 
 
 
-def finish_site_help(text, configured=""):
+def finish_site_help(text, configured="", strict=True):
     """Deterministic: the reply ALWAYS names the contact route (exactly `contact_route`), never the thumbs-down box or an invented email, and
     ends with SITE_QUESTION."""
     t = (text or "").rstrip()
@@ -595,7 +613,7 @@ def finish_site_help(text, configured=""):
     keep = []
     for par in re.split(r"\n\s*\n", t):
         sents = [x for x in re.split(r"(?<=[.!?])\s+", par.strip()) if x]
-        sents = [x for x in sents if not (_CONTACT_STRAY.search(x) or FEEDBACK_ROUTE.search(x)) or (configured and configured.lower() in x.lower())]
+        sents = [x for x in sents if strict is False or not (_CONTACT_STRAY.search(x) or is_feedback_promise(x)) or (configured and configured.lower() in x.lower())]
         if sents:
             keep.append(" ".join(sents))
     t = "\n\n".join(keep)
@@ -717,34 +735,7 @@ def budget_position(budget, minimalist, average, luxury):
     return "The budget of %s covers the luxury tier (%s)." % (m(b), m(lu))
 
 
-_TIER_WORDS = r"(?:leanest|minimalist|minimum|lowest|cheapest|bare[- ]bones|basic)"
-_COVERS = r"(?:covers?|fits?|works? for|is enough for|affords?|gets? you|buys?|pays? for|only covers?)"
-
-
-def fix_budget_tier(text, position):
-    """When the facts say the budget is BELOW the minimalist tier, any sentence claiming the budget covers the leanest/minimalist tier - with or
-    without the word "budget" ("so your $10,000 only covers the leanest tier") - is replaced by the exact position sentence. Whitespace around
-    the sentence is kept (the first version glued "date).The budget ...")."""
-    if not position or "does not cover even that" not in position:
-        return text
-    m = re.search(r"\$\s?[\d,]+", position)
-    amount = re.escape(m.group(0).replace(" ", "")) if m else r"\$[\d,]+"
-    kk = ""
-    if m:
-        n = int(re.sub(r"[^\d]", "", m.group(0)) or 0)
-        if n and n % 1000 == 0:
-            kk = r"|\$%dk" % (n // 1000)
-    subj = r"(?:\bbudget\b|%s%s)" % (amount, kk)
-    pat = re.compile(r"([^.!?\n]*?%s[^.!?\n]*?\b%s\b[^.!?\n]*?\b%s\b[^.!?\n]*?(?:[.!?]|(?=\n|$)))" % (subj, _COVERS, _TIER_WORDS), re.I)
-    out, last = [], 0
-    for mm in pat.finditer(text or ""):
-        st = mm.start()
-        lead = (text or "")[st:st + len(mm.group(1)) - len(mm.group(1).lstrip())]
-        out.append((text or "")[last:st] + lead + position)
-        last = mm.end()
-    out.append((text or "")[last:])
-    res = "".join(out)
-    return re.sub(r"([.!?)])(?=[A-Z])", r"\1 ", res) if res != text else res
+# 12-12 round 3: fix_budget_tier (a sentence REWRITER) was deleted; core_v2f.drop_false_tier_claim only drops a false sentence.
 
 
 # ------------------------------------------------------------------------------------------------ chip vs typed (telemetry)
@@ -836,16 +827,21 @@ def apply_text_v2(text):
     """upsell.apply_text for REC_CORE_V2 (found 12-12 on the held3 re-run): the original joined everything into ONE line (undoing the
     paragraph rule) and appended the Forever nudge AFTER the closing question (so the reply no longer ended with the question its chips
     answer). Same refusal drop and same nudge, kept in paragraphs, the nudge placed before the closing question."""
+    import core_v2f
     import upsell
-    pars = []
+    pars, pars_all = [], []
     for par in re.split(r"\n\s*\n", (text or "").strip()):
         parts = _sentences(par)                           # never cuts at "St." / "Mt." / "a.m."
         kept = [p for p in parts if p and not (upsell._REFUSAL.search(p) and not _carries_fact(p))]
         if kept:
             pars.append(" ".join(kept))
+        if parts:
+            pars_all.append(" ".join(parts))
     out = "\n\n".join(pars) or (text or "").strip()
+    if core_v2f.guard(text, out)[1]:                      # round 3: the refusal drop is a phrase match; the final guard says when it hurt the reply
+        pars, out = pars_all, "\n\n".join(pars_all) or (text or "").strip()
     if upsell._HAS_NUDGE.search(out):
-        return out
+        return core_v2f.upsell_after_answer(out)
     if pars and pars[-1].rstrip().endswith("?"):
         q = pars[-1]
         m = re.search(r"^(.*?[.!?])\s+([^.!?]*\?)$", q, re.S)
@@ -853,5 +849,5 @@ def apply_text_v2(text):
             pars[-1:] = [m.group(1) + " " + upsell.NUDGE, m.group(2)]
         else:
             pars[-1:] = [upsell.NUDGE, q]
-        return "\n\n".join(pars)
-    return (out + "\n\n" + upsell.NUDGE).strip()
+        return core_v2f.upsell_after_answer("\n\n".join(pars))
+    return core_v2f.upsell_after_answer((out + "\n\n" + upsell.NUDGE).strip())
