@@ -84,6 +84,7 @@ import pricing_warm
 import service_prices
 import profile_questions
 import progress
+import progress_auth
 import railway_search
 import sheet_log
 import upsell
@@ -473,6 +474,25 @@ def _auth(authorization):
     if not user or not user.get("id"):
         raise HTTPException(401, "sign in required")
     photo_first.seen(user)   # REC_PHOTO_FIRST_AB_PCT: photo_first.on() reads this request's account
+    return token, user
+
+
+def _auth_progress(request_id, authorization):
+    """_auth for GET /rec/progress. REC_FIRST_WORDS off: exactly _auth. On: a login Xano already confirmed for this exact
+    token and request id within the last REC_FIRST_WORDS_AUTH_TTL_S seconds is reused (see progress_auth.py for why this
+    cannot cross accounts). The owner check stays in progress.get."""
+    if not config.FIRST_WORDS:
+        return _auth(authorization)
+    token = (authorization or "").removeprefix("Bearer ").strip()
+    rid = progress.clean_id(request_id)
+    user = progress_auth.get(token, rid)
+    if user is not None:
+        progress_auth.stats["hits"] += 1
+        photo_first.seen(user)
+        return token, user
+    progress_auth.stats["misses"] += 1
+    token, user = _auth(authorization)
+    progress_auth.put(token, rid, user, config.FIRST_WORDS_AUTH_TTL_S)
     return token, user
 
 
@@ -2066,7 +2086,7 @@ def _refine(token, user, body, background, tracker):
 def get_progress(request_id: str, authorization: str = Header(None)):
     """Poll while an answer is being worked on (2026-10-25). Owner only: another user's id is a 404, so ids can't
     be probed. Unknown or expired (10 min after finishing) -> {"state": "unknown", "label": "", "step": 0}."""
-    _, user = _auth(authorization)
+    _, user = _auth_progress(request_id, authorization)
     p = progress.get(request_id, user["id"])
     if p is None:
         raise HTTPException(404, "not found")

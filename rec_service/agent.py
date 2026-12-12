@@ -1132,6 +1132,10 @@ def strip_repeat_caveat(text):
     return " ".join(kept).strip() if kept else (text or "")
 
 
+MESSAGE_FIRST_RULE = ("ANSWER ORDER (streaming): when you call present_recommendations, write the `message` argument FIRST, "
+                      "before vendor_ids, reasons, chips and sources, so the couple starts reading it while the rest is written.")
+
+
 def partial_message(buf):
     """The `message` string inside a partially streamed JSON tool input (present_recommendations), decoded as far
     as it has been written: "" until the key's opening quote has arrived; JSON escapes decoded; an escape cut
@@ -1373,7 +1377,7 @@ def run(token, user, paid, messages, profile_override=None, memory_notes=None, o
     deferred = _OrderedAppend()   # one per search_venues call with candidates still being priced
     # REC_EAGER_STREAM: the answer's arguments stream token by token (only on a turn that streams to the page).
     _present_deco = (beta_tool(eager_input_streaming=True)
-                     if (config.EAGER_STREAM and config.STREAM_TEXT and progress is not None and detail != "free")
+                     if ((config.EAGER_STREAM or config.FIRST_WORDS) and config.STREAM_TEXT and progress is not None and detail != "free")
                      else beta_tool)
     par_on = bool(config.PARALLEL_TOOLS and detail != "free")
     tool_pool = ThreadPoolExecutor(max_workers=6) if par_on else None
@@ -2772,7 +2776,8 @@ def run(token, user, paid, messages, profile_override=None, memory_notes=None, o
         **({"stream": True} if stream_on else {}),
         model=config.MODEL,
         max_tokens=8000,
-        system=[{"type": "text", "text": system_prompt(listings_on) + ("\n\n" + COST_TOOLS_RULES if cost_on else ""),
+        system=[{"type": "text", "text": system_prompt(listings_on) + ("\n\n" + COST_TOOLS_RULES if cost_on else "")
+                 + ("\n\n" + MESSAGE_FIRST_RULE if (config.FIRST_WORDS and stream_on) else ""),
                  "cache_control": system_cache_control()}]
                + ([{"type": "text", "text": free_mode.RULES + ("\n" + free_mode.COST_TOOLS_RULE if cost_on else "")}]
                   if free else []),

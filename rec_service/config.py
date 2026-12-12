@@ -443,6 +443,17 @@ EAGER_STREAM = os.environ.get("REC_EAGER_STREAM", "0").strip() == "1"
 # REC_HTTP_SESSION=1: Xano calls and the Claude client reuse open connections (keep-alive) instead of a new TCP+TLS
 # handshake per call.
 HTTP_SESSION = os.environ.get("REC_HTTP_SESSION", "0").strip() == "1"
+# REC_FIRST_WORDS=1 (2026-12-12, study: tulletogether/.claude/decisions_2026-12-12/ASSISTANT_FIRST_WORDS.md): show the first words
+# of an answer sooner. One switch, three effects, all on the polled-progress path only: (1) present_recommendations streams
+# eagerly (same as REC_EAGER_STREAM) on streaming turns; (2) the system prompt asks the model to write `message` FIRST in that
+# tool call, so text reaches /rec/progress before the cards' fields; (3) GET /rec/progress caches the login check for
+# REC_FIRST_WORDS_AUTH_TTL_S seconds per (token, request id), so faster polling does not multiply Xano auth calls.
+# Off (default) = every line of behaviour is unchanged. The component prop that polls faster is separate (default off too).
+FIRST_WORDS = os.environ.get("REC_FIRST_WORDS", "0").strip() == "1"
+try:
+    FIRST_WORDS_AUTH_TTL_S = max(1.0, min(59.0, float(os.environ.get("REC_FIRST_WORDS_AUTH_TTL_S", "30"))))   # hard cap under 60 s
+except ValueError:
+    FIRST_WORDS_AUTH_TTL_S = 30.0
 WEB_SEARCH = os.environ.get("REC_WEB_SEARCH", "0") == "1"   # OFF (owner 2026-11-07: 19 s with a search is too long); full members only when on
 WEB_SEARCH_MAX_USES = int(os.environ.get("REC_WEB_SEARCH_MAX_USES", "3"))
 # Per web search, added to the request cost so the spend caps see it. Our reference holds no price for the web search
