@@ -355,3 +355,26 @@ def test_the_same_run_with_the_flag_on_does_call_them_so_the_test_above_can_fail
         assert must in called, must
     assert "Contact Us" in res["text"] and res["text"].endswith(c.SITE_QUESTION) and res["chips"] == c.SITE_HELP_CHIPS and res["cards"] == []
     assert "chip_ids" in res
+
+
+# ------------------------------------------------------------------ found on the final re-run (12-12): three more defects, now pinned
+def test_an_estimate_sentence_that_is_already_true_is_left_alone():               # re-run 7522: "...ceremony, which isn't in its PDF" was mangled
+    for t in ("That includes a market estimate for the ceremony, which isn't in its PDF.",
+              "The total includes a market estimate for the ceremony, which isn't in its PDF. With tax it is about $38,411.",
+              "Its rental is estimated because the PDF lists none."):
+        assert c.fix_estimated_not_included(t, ["Ceremony on site", "Rental fee"]) == t
+    assert c.fix_estimated_not_included("The ceremony fee is excluded from the total.", ["ceremony"]) == "The total includes a market estimate for the ceremony."
+
+
+def test_the_closing_question_is_not_cut_at_st_dot():                              # re-run 6414: "Ive's and Flat Creek side by side?"
+    t = "Forever also puts exact prices here. Want to compare St. Ive's and Flat Creek side by side?"
+    assert c.closing_question(t) == "Want to compare St. Ive's and Flat Creek side by side?"
+    assert c.closing_question("Mt. Hood Lodge is $5K. Which state are you leaning toward? I'll search only there.") == "Which state are you leaning toward?"
+    assert c.closing_question("No question here.") == ""
+
+
+def test_the_old_figure_in_instead_of_is_not_the_questions_number():              # re-run 7820: chip "venues for 150 guests" for "100 guests instead of 150"
+    text = "A minimalist version is about $10,208.\n\nWant to see what venues cost at 100 guests instead of 150?"
+    chips, _ = c.chips_for_question(text, ["Show me venues for 150 guests", "Yes, show venues for 100 guests"],
+                                    steps=[{"id": "find_venues", "chip": "Show me venues for 150 guests"}])
+    assert chips == ["Yes, show venues for 100 guests"]

@@ -108,20 +108,18 @@ def longest_paragraph(text):
 
 
 # ------------------------------------------------------------------------------------------------ the closing question
-_QRE = re.compile(r"([^.!?\n]{3,260}\?)\s*$")
-_QTAIL = re.compile(r"([^.!?\n]{3,260}\?)\s+([^?\n]{1,160}[.!])\s*$")
-
-
 def closing_question(text):
     """The last question of a reply: either the final sentence, or the sentence just before ONE short plain closing sentence
-    ("Which state are you leaning toward? I'll search only there." - held3 4962). Else ''."""
-    t = (text or "").rstrip()
-    m = _QRE.search(t)
-    if m:
-        return m.group(1).strip()
-    m = _QTAIL.search(t)
-    if m and len(m.group(2).split()) <= 14 and not re.search(r"\d", m.group(2)):
-        return m.group(1).strip()
+    ("Which state are you leaning toward? I'll search only there." - held3 4962). Sentences are cut abbreviation-safe (12-12 re-run: "Want to
+    compare St. Ive's and Flat Creek side by side?" was read as "Ive's and Flat Creek side by side?"). Else ''."""
+    ss = _sentences((text or "").replace("\n", " "))
+    if not ss:
+        return ""
+    last = ss[-1].strip()
+    if last.endswith("?"):
+        return last if 3 <= len(last) <= 300 else ""
+    if len(ss) >= 2 and ss[-2].strip().endswith("?") and len(last.split()) <= 14 and not re.search(r"\d", last) and 3 <= len(ss[-2].strip()) <= 300:
+        return ss[-2].strip()
     return ""
 
 
@@ -348,7 +346,7 @@ def chips_for_question(text, chips, *, steps=(), history=(), profile_guests=0, a
     for sc, sid in step_chips.items():                       # the server's own step first
         if sc and (sc, sid) not in pool:
             pool.insert(0, (sc, sid))
-    qnums = set(re.findall(r"\d[\d,]*", q))
+    qnums = set(re.findall(r"\d[\d,]*", re.sub(r"(?:instead of|rather than|versus|vs\.?|not|than|from)\s+\$?\d[\d,]*", " ", q, flags=re.I)))   # "100 instead of 150": 150 is the old figure
     for c, i in pool:
         cnums = set(re.findall(r"\d[\d,]*", c))
         if qnums and cnums and not (qnums & cnums):          # "...fit 100 guests?" must not get "Show me venues for 150 guests"
@@ -609,18 +607,21 @@ _ESTIMATE_KEY = {"ceremony on site": "ceremony", "ceremony": "ceremony", "rental
                  "service charge": "service charge", "gratuity": "gratuity"}
 
 
-_NEG = (r"(?:not|isn'?t|aren'?t|wasn'?t|weren'?t|never)\s+(?:been\s+)?(?:included|counted|part of|in)(?:\s+in)?(?:\s+(?:the|this|that|your)\s+(?:total|figure|estimate|number|price))?"
-        r"|(?:is|are|was)?\s*(?:excluded|left out|not in the total)|(?:left|leaves?)\s+(?:it|that|them|this)\s+out|(?:excludes?|doesn'?t include|does not include|leaves? out)\s+(?:it|that|them|this)")
+_TAIL = r"(?:\s+(?:in|from|of|on)\s+(?:the|this|that|your)\s+(?:total|figure|estimate|number|price))?"
+_NEG = (r"(?:not|isn'?t|aren'?t|wasn'?t|weren'?t|never)\s+(?:been\s+)?(?:(?:included|counted)%s|part of the (?:total|figure|estimate|number|price)|"
+        r"in (?:the|this|that|your) (?:total|figure|estimate|number|price))"
+        r"|(?:is|are|was)?\s*(?:excluded|left out)%s|(?:left|leaves?)\s+(?:it|that|them|this)\s+out%s|"
+        r"(?:excludes?|doesn'?t include|does not include|leaves? out)\s+(?:it|that|them|this)%s" % (_TAIL, _TAIL, _TAIL, _TAIL))
 
 
 def _fix_sentence(sent, key):
     k = re.escape(key)
-    if not re.search(r"\b%s\b" % k, sent, re.I):
-        return sent
+    if not re.search(r"\b%s\b" % k, sent, re.I) or re.search(r"market estimate|estimated|an estimate", sent, re.I):
+        return sent                                              # not about this line, or it already says it is an estimate
     end = re.search(r"[.!?]+\s*$", sent)
     body, tail = (sent[:end.start()], sent[end.start():]) if end else (sent, "")
     # A whole sentence that is only "<the key> isn't included in this total" -> a statement that is true.
-    m = re.fullmatch(r"\s*(?:the |a |any |your |its |their )?(%s)(?: (?:fee|line|cost|charge|amount|price))?\s*(?:(?:is|are|was)\s*)?(?:%s)\s*(?:in (?:the|this|that|your) (?:total|figure|estimate|number|price))?\s*" % (k, _NEG), body, re.I)
+    m = re.fullmatch(r"\s*(?:the |a |any |your |its |their )?(%s)(?: (?:fee|line|cost|charge|amount|price))?\s*(?:(?:is|are|was)\s*)?(?:%s)\s*" % (k, _NEG), body, re.I)
     if m:
         return "The total includes a market estimate for the %s%s" % (key, tail or ".")
     pats = [
