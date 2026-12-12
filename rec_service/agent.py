@@ -32,6 +32,7 @@ import config
 import core_v2
 import core_v2b
 import core_v2c
+import core_v2e
 import cost_tools
 import dead_ends
 import estimate
@@ -2200,7 +2201,7 @@ def run(token, user, paid, messages, profile_override=None, memory_notes=None, o
             e["prices"] = "cheapest Saturday%s (this venue's PDF)" % (
                 " - " + override["months"] if override.get("months") else "")
             e["peak_total_before_tax_and_gratuity"] = estimate.compute(inp, g)["total_before_tax_and_gratuity"]
-        if config.CORE_V2 and not light:      # core_v2b: next steps from THIS venue's own estimate (no day-of-week figures)
+        if config.CORE_V2:      # (estimate_cost is not offered at LIGHT or FREE, so no `not light` test is needed here) core_v2b: next steps from THIS venue's own estimate (no day-of-week figures)
             season = None
             if not off_peak:
                 try:
@@ -2213,8 +2214,8 @@ def run(token, user, paid, messages, profile_override=None, memory_notes=None, o
                 except Exception:
                     season = None
             if e.get("estimated_lines"):
-                e["estimated_lines_note"] = ("%s: not in this PDF, so the total includes a market estimate for them. Say the total includes "
-                                             "an estimate; never say they are left out or not included." % ", ".join(e["estimated_lines"]))
+                e["estimated_lines_note"] = ("INCLUDED in this total: %s. The PDF does not list them, so the total includes a market estimate for them. Say the total includes "
+                                             "an estimate; never say they are left out, excluded or not included." % ", ".join(e["estimated_lines"]))
             cs = core_v2b.cost_steps(e, core_v2.chips_in_messages(messages), off_peak_asked=bool(off_peak), season=season)
             if cs:
                 e["next_steps"] = cs
@@ -2353,29 +2354,7 @@ def run(token, user, paid, messages, profile_override=None, memory_notes=None, o
                 pass
         return "saved"
 
-    @_present_deco
-    @timed
-    def present_recommendations(message: str, vendor_ids: list[str] = [], reasons: list[str] = [],
-                                chips: list[str] = [], sources: list[dict] = []) -> str:
-        """Show your answer to the couple. Call exactly once, last.
-
-        Args:
-            message: 2-3 short sentences to the couple (about 60 words). Only a COST BREAKDOWN the couple
-                explicitly asked for is longer and uses the itemized "• " list; a budget question may take 4.
-            vendor_ids: 3 vendor_ids from search_venues, search_photographers_entertainment, search_vendors or
-                saved_venues, best first - never more than 3 (a 4th or 5th is cut and goes to the Show 3 more
-                button); fewer only if fewer fit; 1 for a single-venue breakdown, 0 for a question only about an
-                unsupported vendor type.
-            reasons: one short reason per vendor_id (at most about 15 words), same order, each saying how it
-                differs from the others.
-            chips: 2-4 short follow-ups that follow the CHIPS rule (each maps to a search filter, a pricing
-                line, a state comparison or the Saved list), e.g. "Cheaper options", "Barn / Ranch venues",
-                "DJs with a photo booth".
-            sources: where the facts in your message came from (SOURCES rule): one {"label": ...} per source,
-                e.g. {"label": "Kohl Mansion pricing PDF on Tulle (2025)"}, {"label": "Google reviews of Kohl
-                Mansion"}, and for a web fact {"label": "<page title>", "url": "<the exact URL web_search returned>"}.
-                Empty only when the message states no venue fact beyond the cards themselves.
-        """
+    def _present_body(message, vendor_ids, reasons, chips, sources, site_help=False):
         shown = " ".join([message or ""] + [r or "" for r in (reasons or [])])
         allowed = set()
         for blob in evidence + [context] + [m.get("content") if isinstance(m.get("content"), str) else ""
@@ -2415,8 +2394,62 @@ def run(token, user, paid, messages, profile_override=None, memory_notes=None, o
                        "it" if len(again) == 1 else "them", "it" if len(again) == 1 else "them"))
         guard["repeats_shown"] = [names.get(v) or v for v in again]
         final.update(message=message, vendor_ids=vendor_ids, reasons=reasons, chips=chips,
-                     sources=_verified_sources(sources, web_found, usage))
+                     sources=_verified_sources(sources, web_found, usage), site_help=(site_help is True))
         return "shown"
+
+    if config.CORE_V2:      # 12-12 round 2: the MODEL marks a site-help turn (a boolean on its own answer), not a keyword match on the couple's words
+        @_present_deco
+        @timed
+        def present_recommendations(message: str, vendor_ids: list[str] = [], reasons: list[str] = [],
+                                    chips: list[str] = [], sources: list[dict] = [], site_help: bool = False) -> str:
+            """Show your answer to the couple. Call exactly once, last.
+
+        Args:
+            message: 2-3 short sentences to the couple (about 60 words). Only a COST BREAKDOWN the couple
+                explicitly asked for is longer and uses the itemized "• " list; a budget question may take 4.
+            vendor_ids: 3 vendor_ids from search_venues, search_photographers_entertainment, search_vendors or
+                saved_venues, best first - never more than 3 (a 4th or 5th is cut and goes to the Show 3 more
+                button); fewer only if fewer fit; 1 for a single-venue breakdown, 0 for a question only about an
+                unsupported vendor type.
+            reasons: one short reason per vendor_id (at most about 15 words), same order, each saying how it
+                differs from the others.
+            chips: 2-4 short follow-ups that follow the CHIPS rule (each maps to a search filter, a pricing
+                line, a state comparison or the Saved list), e.g. "Cheaper options", "Barn / Ranch venues",
+                "DJs with a photo booth".
+            sources: where the facts in your message came from (SOURCES rule): one {"label": ...} per source,
+                e.g. {"label": "Kohl Mansion pricing PDF on Tulle (2025)"}, {"label": "Google reviews of Kohl
+                Mansion"}, and for a web fact {"label": "<page title>", "url": "<the exact URL web_search returned>"}.
+                Empty only when the message states no venue fact beyond the cards themselves.
+            site_help: true ONLY when the couple's latest message asks how to use or navigate the Tulle site or their account (where a page or
+                button is, logging in, a payment or access problem on the site, how to reach the team) - then search nothing and send
+                vendor_ids []. A question about venues, places, prices, guests, dates, menus, tours or planning is never site help. When unsure, false.
+        """
+            return _present_body(message, vendor_ids, reasons, chips, sources, site_help)
+    else:
+        @_present_deco
+        @timed
+        def present_recommendations(message: str, vendor_ids: list[str] = [], reasons: list[str] = [],
+                                    chips: list[str] = [], sources: list[dict] = []) -> str:
+            """Show your answer to the couple. Call exactly once, last.
+
+        Args:
+            message: 2-3 short sentences to the couple (about 60 words). Only a COST BREAKDOWN the couple
+                explicitly asked for is longer and uses the itemized "• " list; a budget question may take 4.
+            vendor_ids: 3 vendor_ids from search_venues, search_photographers_entertainment, search_vendors or
+                saved_venues, best first - never more than 3 (a 4th or 5th is cut and goes to the Show 3 more
+                button); fewer only if fewer fit; 1 for a single-venue breakdown, 0 for a question only about an
+                unsupported vendor type.
+            reasons: one short reason per vendor_id (at most about 15 words), same order, each saying how it
+                differs from the others.
+            chips: 2-4 short follow-ups that follow the CHIPS rule (each maps to a search filter, a pricing
+                line, a state comparison or the Saved list), e.g. "Cheaper options", "Barn / Ranch venues",
+                "DJs with a photo booth".
+            sources: where the facts in your message came from (SOURCES rule): one {"label": ...} per source,
+                e.g. {"label": "Kohl Mansion pricing PDF on Tulle (2025)"}, {"label": "Google reviews of Kohl
+                Mansion"}, and for a web fact {"label": "<page title>", "url": "<the exact URL web_search returned>"}.
+                Empty only when the message states no venue fact beyond the cards themselves.
+        """
+            return _present_body(message, vendor_ids, reasons, chips, sources)
 
     def _finish_deferred():
         """The "Show 3 more" candidates each search left pricing in the background: wait for them (at most
@@ -2625,7 +2658,10 @@ def run(token, user, paid, messages, profile_override=None, memory_notes=None, o
             _views = int(user.get("FreeViewsRemaining"))
         except (TypeError, ValueError):
             _views = 0
-        context += upsell.context(views=_views if free else 0, has_plan=not free)
+        # 12-12 round 2 (REC_CORE_V2): "your plan includes every PDF" was said to couples with NO plan (light detail is also what a no-plan couple gets
+        # when REC_FREE_PRICING=light). Under the flag the entitlement is the real one.
+        _has_plan = bool(xano.has_paid_access(user)) if config.CORE_V2 else (not free)
+        context += upsell.context(views=_views if not _has_plan else 0, has_plan=_has_plan)
     if memory_notes:
         context += ("\nWhat we learned in earlier conversations (use it, don't repeat it back): "
                     + json.dumps(memory_notes))
@@ -2659,10 +2695,8 @@ def run(token, user, paid, messages, profile_override=None, memory_notes=None, o
         if _steps is not None:
             flags["core_steps"] = _steps
         context += core_v2c.width_note()                 # 12-12: phone shorter, desktop fuller (a small instruction difference + the post-checks)
-        if core_v2c.is_site_help(last_user):             # 12-12: "how do I use this site": help with the site, no steering, offer the team
-            context += core_v2c.site_help_note(config.SUPPORT_CONTACT)
-            flags["site_help"] = True
-            flags["core_steps"] = []
+        context += core_v2c.site_help_note(config.SUPPORT_CONTACT)    # 12-12 round 2: the MODEL decides (site_help on its answer); no keyword match
+        context += core_v2c.PLAIN_WORDS_NOTE
         if core_v2c.asks_about_document(last_user):
             context += core_v2c.INTL_NOTE
     t_prefetch_end = time.time()   # prefetch_ms stays the benchmark + saved-card prefetch alone; the pre-search has its own ms
@@ -2958,21 +2992,42 @@ def run(token, user, paid, messages, profile_override=None, memory_notes=None, o
         text = core_v2b.drop_seen_filler(core_v2b.phone_format(core_v2b.drop_day_prices(core_v2b.hedge_absence(core_v2.strip_generic_tail(text)))))
         if not flags.get("core_steps") and not core_v2c.closing_question(text):   # no real next step and no question asked: no chips (rule 4)
             chips_out = []
-        # 12-12 finish round: accuracy fixes, then shape, then the closing question and the chips that answer it (core_v2c)
+        # 12-12 finish round: accuracy checks, then shape, then the closing question and the chips that answer it (core_v2c).
+        # Round 2: every check below only DROPS a whole sentence (core_v2e) and logs what it dropped; nothing is rewritten.
+        _drops = {}
+
+        def _dropped(name, res):
+            _drops[name] = list(res[1])
+            return res[0]
+        text = _dropped("feedback_route", core_v2e.drop_feedback_route(text))
+        text = _dropped("internal_terms", core_v2e.drop_internal_terms(text))
+        if not xano.has_paid_access(user):
+            text = _dropped("plan_claim_no_access", core_v2e.drop_plan_claims(text))
         _est = core_v2c.estimated_lines_in(evidence)
         if _est:
-            text = core_v2c.fix_estimated_not_included(text, _est)
+            text = _dropped("not_included_but_included", core_v2e.drop_false_not_included(text, _est))
+        text = _dropped("capacity_contradiction", core_v2e.drop_capacity_contradictions(
+            text, [(c.get("name"), c.get("max_capacity_seated")) for c in list(cards) + list(seen.values()) if isinstance(c, dict)]))
+        text = _dropped("unsupported_figure", core_v2e.drop_unsupported_figures(text, guard.get("unsupported")))
         if flags.get("budget_position"):
             text = core_v2c.fix_budget_tier(text, flags["budget_position"])
-        for c in cards:
-            if isinstance(c.get("reason"), str):
-                c["reason"] = core_v2c.fix_card_ranges(c["reason"], c.get("price_band") or c.get("estimate_band"))
-        _vn = [(str((c or {}).get("name") or ""), str((c or {}).get("state") if not isinstance((c or {}).get("state"), list) else ",".join((c or {}).get("state"))))
-               for c in list(cards) + list(seen.values())]
+        _rm = [m for c in cards for m in core_v2e.card_range_mismatches(c.get("reason"), c.get("price_band") or c.get("estimate_band"))]
+        if _rm:
+            usage["card_range_mismatch"] = _rm                  # logged, never rewritten
+        _allin = [c.get("name") for c in cards if isinstance(c.get("reason"), str) and re.search(r"\ball[- ]in\b", c["reason"], re.I) and detail == "full"]
+        if _allin:
+            usage["allin_label_on_before_tax_total"] = _allin   # a full-detail total is before tax and gratuity: logged, not changed
+        _vn = [(str((c or {}).get("name") or ""), str((c or {}).get("state") if not isinstance((c or {}).get("state"), list) else ",".join((c or {}).get("state"))),
+                str((c or {}).get("vendor_id") or "")) for c in list(cards) + list(seen.values())]
         # the venues THIS turn is about (named in the message, else in the reply), not every venue the chat ever showed
-        _scope = [s for st in core_v2c.scope_states(last_user, text, _vn) for s in str(st).split(",")]
-        text = core_v2c.add_intl_line(text, last_user, _scope, core_v2c.restated_in(evidence))
-        if flags.get("site_help"):
+        _sv = core_v2c.scope_venues(last_user, text, _vn)
+        _scope = [s for v in _sv for s in str(v[1]).split(",")]
+        text = core_v2c.add_intl_line(text, last_user, _scope, core_v2c.restated_for(evidence, [v[2] for v in _sv]))
+        _site = core_v2e.site_help_applies(final.get("site_help"), final.get("vendor_ids"), timing["calls"])
+        if final.get("site_help") is True and not _site:
+            usage["site_help_ignored"] = True                   # the model flagged a turn that searched or named a venue: treated as an ordinary answer
+        if _site:
+            usage["site_help"] = True
             text = core_v2c.shape_paragraphs(core_v2c.finish_site_help(text, config.SUPPORT_CONTACT), core_v2c.WIDTH.get())
             chips_out, usage["chip_ids"] = list(core_v2c.SITE_HELP_CHIPS), ["answer:site"] * len(core_v2c.SITE_HELP_CHIPS)
             cards, pool = [], []
@@ -2983,11 +3038,14 @@ def run(token, user, paid, messages, profile_override=None, memory_notes=None, o
             _cov = {"compare"} if any(isinstance(w, dict) and w.get("type") == "venue_compare" for w in widgets) else set()
             if any(isinstance(w, dict) and w.get("type") == "cost_estimate" for w in widgets):
                 _cov.add("cost")
+            _places = [str(x) for c in list(cards) + list(seen.values()) if isinstance(c, dict) for x in (c.get("city"), c.get("state")) if x and not isinstance(x, list)]
             chips_out, usage["chip_ids"] = core_v2c.chips_for_question(
                 text, chips_out, steps=flags.get("core_steps"), history=core_v2.chips_in_messages(messages),
                 profile_guests=int(profile.get("Wedding_Guest_Count") or 0) if isinstance(profile, dict) else 0,
                 area_labels=[o["label"] for o in profile_questions_mod.area_options(
-                    [s for s in states if s in profile_questions_mod.CITIES_BY_STATE][:2])] if states else [], covered=_cov, known=_known)
+                    [s for s in states if s in profile_questions_mod.CITIES_BY_STATE][:2])] if states else [], covered=_cov, known=_known, places=_places)
+        if any(_drops.values()):
+            usage["dropped_sentences"] = {k: v for k, v in _drops.items() if v}
         usage["closing_kind"] = core_v2c.question_kind(core_v2c.closing_question(text))
         usage["core_kind"] = flags.get("core_kind")
         usage["core_steps"] = [s.get("id") for s in flags.get("core_steps") or []]

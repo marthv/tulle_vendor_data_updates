@@ -54,7 +54,7 @@ from concurrent.futures import ThreadPoolExecutor
 
 from fastapi import BackgroundTasks, FastAPI, Header, HTTPException
 from fastapi.middleware.cors import CORSMiddleware
-from pydantic import BaseModel, Field
+from pydantic import BaseModel, Field, field_validator
 
 import agent
 import core_v2
@@ -372,9 +372,21 @@ class RefineBody(BaseModel):
     ww: Optional[dict] = None     # 11-15 whole-wedding flow (whole_wedding.py): sent only by a page that can draw its
                                   # cards. {v, action?, category?, answers?, skip?, active?}. None = flow never runs.
     onboarding: bool = False      # 11-23: the sign-up flow's one question (REC_ONBOARDING): not counted as a free question
-    entry: str = Field("", max_length=24)      # 12-12: how the question was entered: "chip" | "typed" | other source ids (page's `via`); ids only
-    chip_idx: int = -1                         # 12-12: which chip (0-based position among the chips shown) when entry == "chip"
-    chip_id: str = Field("", max_length=24)    # 12-12: that chip's source id from the last answer's chip_ids ("step:breakdown", "answer:guests", "model")
+    entry: str = ""       # 12-12: how the question was entered: "chip" | "typed" | other source ids (page's `via`); ids only
+    chip_idx: int = -1    # 12-12: which chip (0-based position among the chips shown) when entry == "chip"
+    chip_id: str = ""     # 12-12: that chip's source id from the last answer's chip_ids ("step:breakdown", "answer:guests", "model")
+
+    # 12-12 round 2: these three are telemetry only. A value that does not fit is IGNORED (becomes the default), never a 422 that would fail the
+    # couple's question - with REC_CORE_V2 off the old server never looked at them at all.
+    @field_validator("entry", "chip_id", mode="before")
+    @classmethod
+    def _id_or_blank(cls, v):
+        return v if isinstance(v, str) and len(v) <= 24 else ""
+
+    @field_validator("chip_idx", mode="before")
+    @classmethod
+    def _idx_or_default(cls, v):
+        return v if isinstance(v, int) and not isinstance(v, bool) else -1
 
 
 QUOTE_KEYS = ("document_type", "summary", "vendor_name", "category", "total_cost", "package_name", "deposit_or_paid",
@@ -481,10 +493,15 @@ def _auth_progress(request_id, authorization):
     """_auth for GET /rec/progress. REC_FIRST_WORDS off: exactly _auth. On: a login Xano already confirmed for this exact
     token and request id within the last REC_FIRST_WORDS_AUTH_TTL_S seconds is reused (see progress_auth.py for why this
     cannot cross accounts). The owner check stays in progress.get."""
-    if not config.FIRST_WORDS:
-        return _auth(authorization)
     token = (authorization or "").removeprefix("Bearer ").strip()
     rid = progress.clean_id(request_id)
+    if not config.FIRST_WORDS:
+        # 12-12 round 2: with the server switch off, the page's firstWords prop alone (a poll every ~350 ms) must never turn into a Xano
+        # login check per poll. More than progress_auth.UNCACHED_LIMIT checks for one token and request id in a minute are refused without
+        # calling Xano. Under the limit this is exactly _auth.
+        if not progress_auth.uncached_allowed(token, rid):
+            raise HTTPException(429, "progress polling is off")
+        return _auth(authorization)
     user = progress_auth.get(token, rid)
     if user is not None:
         progress_auth.stats["hits"] += 1

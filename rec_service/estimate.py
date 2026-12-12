@@ -258,8 +258,8 @@ def summary(e, budget=0):
     out = {"total_before_tax_and_gratuity": e["total_before_tax_and_gratuity"], "per_guest": e["per_guest"],
            "guests": e["guests"], "estimated_lines": e["estimated_lines"]}
     if config.CORE_V2 and out["estimated_lines"]:     # 12-12 (turn 7522): the total INCLUDES a market estimate for these lines
-        out["estimated_lines_note"] = ("%s: not in this PDF, so the total includes a market estimate for them. Say the total includes "
-                                       "an estimate; never say they are left out or not included." % ", ".join(out["estimated_lines"]))
+        out["estimated_lines_note"] = ("INCLUDED in this total: %s. The PDF does not list them, so the total includes a market estimate for them. Say the total includes "
+                                       "an estimate; never say they are left out, excluded or not included." % ", ".join(out["estimated_lines"]))
     if any(l.get("minimum_only") for l in e.get("lines") or []):
         out["food_is_only_the_minimum"] = "The PDF gives a food minimum and no per-guest price: say food may cost more."
     if budget:

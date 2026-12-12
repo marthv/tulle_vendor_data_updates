@@ -183,26 +183,80 @@ def _words(s):
     return out
 
 
-# ---- what each kind of closing question accepts as an answer (12-12 fix round: QA planted 13 wrong chips, 5 were caught)
+# ---- what each kind of closing question accepts as an answer. 12-12 round 2: checked by TYPE of answer (a guest count is a number in a
+# plausible range; a budget is a money amount; a date is a month / season / year; an area is a PLACE found in a place list), because pattern
+# lists kept passing "2027" as a guest count and "In June" as an area.
 _UNSURE = re.compile(r"^(?:i'?m |we'?re |i am |we are )?(?:not sure(?: yet)?|no idea|(?:i |we )?don'?t know(?: yet)?|unsure|undecided|flexible|"
                      r"not decided(?: yet)?|no preference|either(?: is fine| works)?|not yet|still deciding)\W*$", re.I)
 _YES = re.compile(r"^(?:yes|yeah|yep|sure|ok(?:ay)?|please|go ahead|do it|absolutely|definitely)\b", re.I)
 _NO = re.compile(r"^(?:no|nope|not now|not yet|maybe later|skip|no thanks|not really|later)\b", re.I)
 _NUM_LEAD = r"(?:about|around|roughly|approximately|approx\.?|~|under|over|up to|less than|more than|at least|at most|between|maybe|just|only)\s+"
-_GUEST_CHIP = re.compile(r"^(?:%s)?\d{2,4}(?:\s*(?:-|\u2013|to|or)\s*\d{2,4})?\s*(?:guests?|people|or so|ish|\+|or fewer|or more|or less)?\W*$" % _NUM_LEAD, re.I)
-_AMOUNT = r"(?:\$\s?\d[\d,]*(?:\.\d+)?\s?[kKmM]?|\d{2,3}\s?[kK])"
-_BUDGET_CHIP = re.compile(r"^(?:%s)?%s(?:\s*(?:-|\u2013|to|or)\s*%s?\d[\d,]*(?:\.\d+)?\s?[kKmM]?)?\s*(?:total|budget|max|maximum|or less|or so|or more|ish)?\W*$"
-                          % (_NUM_LEAD, _AMOUNT, r"\$?\s?"), re.I)
+_N = r"\d{1,3}(?:,\d{3})+|\d+"
+_GUEST_CHIP = re.compile(r"^(?:%s)?(%s)(?:\s*(?:-|\u2013|to|or|and)\s*(%s))?\s*(?:guests?|people|or so|ish|\+|or fewer|or more|or less)?\W*$" % (_NUM_LEAD, _N, _N), re.I)
+GUESTS_MIN, GUESTS_MAX = 10, 1500
+_MONEY = r"(?:\$\s?\d[\d,]*(?:\.\d+)?\s?[kKmM]?|\d{2,3}\s?[kK]|\d{1,3}(?:,\d{3})+|\d(?:\.\d+)?\s?[mM])"
+_BUDGET_CHIP = re.compile(r"^(?:%s)?(%s)(?:\s*(?:-|\u2013|to|or|and)\s*(\$?\s?\d[\d,]*(?:\.\d+)?\s?[kKmM]?))?\s*(?:total|budget|max|maximum|or less|or so|or more|ish)?\W*$"
+                          % (_NUM_LEAD, _MONEY), re.I)
+BUDGET_MIN, BUDGET_MAX = 3000, 2000000
 _MONTH_WORDS = {"jan", "january", "feb", "february", "mar", "march", "apr", "april", "may", "jun", "june", "jul", "july", "aug", "august",
                 "sep", "sept", "september", "oct", "october", "nov", "november", "dec", "december"}
 _SEASON_WORDS = {"spring", "summer", "fall", "autumn", "winter"}
-_DATE_FILLER = {"early", "late", "mid", "or", "and", "in", "of", "the", "next", "this", "year", "weekday", "weekend", "weekends", "saturday",
-                "sunday", "friday", "off-peak", "peak", "off", "season", "shoulder", "any", "anytime", "time", "around", "about", "to", "through"}
+_DAY_WORDS = {"monday", "tuesday", "wednesday", "thursday", "friday", "saturday", "sunday"}
+_DATE_FILLER = {"early", "late", "mid", "or", "and", "in", "of", "the", "next", "this", "year", "weekday", "weekdays", "weekend", "weekends", "off-peak",
+                "peak", "off", "season", "shoulder", "any", "anytime", "around", "about", "to", "through", "spring", "summer", "fall", "autumn", "winter"}
 _AREA_LEAD = re.compile(r"^(?:near|around|in|close to|closer to|outside|by|anywhere in|within [\w\- ]{1,20}? of)\s+(.+)$", re.I)
 _AREA_BAD = re.compile(r"\b(?:cost|costs|price|prices|pricing|breakdown|budget|compare|venues?|total|estimate|pdf|guests?|decor|rates?|market)\b|[$\d]", re.I)
 _CHIP_LEAD = set("""compare show cost breakdown yes no open try similar venues venue see what which how is does the a an near around in for with and or
 me my these them tell find start get give more about can let please sure ok okay any all other another different guest guests count cheaper
 lowest month budget price pricing prices estimate total pdf side by vs versus nearby fit good our us we do then also want would like""".split())
+_NOT_PLACE = _MONTH_WORDS | _SEASON_WORDS | _DAY_WORDS | {"weekend", "weekends", "anywhere", "anytime", "budget", "guests", "guest", "summer", "venue", "venues",
+                                                          "outdoor", "indoor", "barn", "garden", "beach", "ballroom", "rustic", "modern", "classic", "this", "next",
+                                                          "early", "late", "mid", "peak", "off"}
+
+
+def _to_num(x):
+    return int(re.sub(r"[^\d]", "", x))
+
+
+def _money_val(x, inherit_k=False):
+    """Dollar value of "$50,000", "50K", "$1.5M", "50,000"; None when it is not a money amount."""
+    t = str(x or "").strip().replace(" ", "")
+    m = re.fullmatch(r"\$?(\d[\d,]*(?:\.\d+)?)([kKmM]?)", t)
+    if not m:
+        return None
+    v = float(m.group(1).replace(",", ""))
+    suf = m.group(2).lower() or ("k" if inherit_k and v < 1000 else "")
+    if suf == "k":
+        v *= 1000
+    elif suf == "m":
+        v *= 1000000
+    return v
+
+
+def _is_guest_count(c):
+    m = _GUEST_CHIP.match(c)
+    if not m:
+        return False
+    nums = [_to_num(x) for x in m.groups() if x]
+    return all(GUESTS_MIN <= n <= GUESTS_MAX for n in nums)
+
+
+def _is_budget(c):
+    m = _BUDGET_CHIP.match(c)
+    if not m:
+        return False
+    a = _money_val(m.group(1))
+    if a is None:
+        return False
+    vals = [a]
+    if m.group(2):
+        b = _money_val(m.group(2), inherit_k=bool(re.search(r"[kK]", m.group(1))))
+        if b is None:
+            return False
+        vals.append(b)
+    if not re.search(r"[$kKmM,]", m.group(1)):
+        return False                                       # a bare "2027" or "150" is not an amount of money
+    return all(BUDGET_MIN <= v <= BUDGET_MAX for v in vals)
 
 
 def venue_names_in(chip):
@@ -246,16 +300,73 @@ def names_in_reply(chip, text):
 
 
 def _date_chip(c):
-    ws = re.findall(r"[a-z]+(?:-[a-z]+)?|\d{4}", c.lower())
+    """A month / season / year (2026-2032) / "June 14" / "June 14, 2027" and only date filler words around them."""
+    ws = re.findall(r"[a-z]+(?:-[a-z]+)?|\d+(?:st|nd|rd|th)?", c.lower())
     if not ws:
         return False
-    known = False
+    known, prev_month = False, False
     for w in ws:
-        if w in _MONTH_WORDS or w in _SEASON_WORDS or re.fullmatch(r"20\d\d", w) or w == "weekend" or w == "weekends":
+        if re.fullmatch(r"\d+(?:st|nd|rd|th)?", w):
+            n = int(re.sub(r"\D", "", w))
+            if 2026 <= n <= 2032 and len(re.sub(r"\D", "", w)) == 4 and not re.search(r"[a-z]", w):
+                known, prev_month = True, False
+            elif prev_month and 1 <= n <= 31:
+                prev_month = False                           # "June 14"
+            else:
+                return False                                 # "June 150", "2027 guests", "5000"
+            continue
+        prev_month = w in _MONTH_WORDS
+        if w in _MONTH_WORDS or w in _SEASON_WORDS or w in ("weekend", "weekends"):
             known = True
-        elif w not in _DATE_FILLER:
+        elif w not in _DATE_FILLER and w not in _DAY_WORDS:
             return False
     return known
+
+
+_STATE_ABBR = set("al ak az ar ca co ct de dc fl ga hi id il in ia ks ky la me md ma mi mn ms mo mt ne nv nh nj nm ny nc nd oh ok or pa ri sc sd tn tx ut vt va wa wv wi wy".split())
+
+
+def _gazetteer(extra=()):
+    """Lower-case place names a chip may answer a "which area?" question with: the states and the cities the Planner already offers, plus the
+    places this reply names (`extra`)."""
+    g = set()
+    try:
+        import profile_questions as pq
+        for st, cs in pq.CITIES_BY_STATE.items():
+            g.add(st.lower())
+            g.update(x.lower() for x in cs)
+    except Exception:
+        pass
+    g.update({"international", "new york city", "nyc", "long island", "the hamptons", "hudson valley", "the catskills", "cape cod", "napa valley",
+              "the berkshires", "the poconos", "bucks county"})
+    for e in extra or []:
+        e = str(e or "").strip().lower()
+        if e:
+            g.add(e)
+    return g
+
+
+def _is_place(chip, extra=()):
+    """"Near Dallas", "In New Jersey", "Austin, TX", "Texas": the rest of the chip after an optional lead is a known place (never a month,
+    a season, a price word or a number)."""
+    c = chip.strip().rstrip(".!")
+    m = _AREA_LEAD.match(c)
+    rest = (m.group(1) if m else c).strip()
+    if not rest or _AREA_BAD.search(rest):
+        return False
+    if any(w in _NOT_PLACE for w in re.findall(r"[a-z]+", rest.lower())):
+        return False
+    gz = _gazetteer(extra)
+    low = rest.lower()
+    if low in gz:
+        return True
+    parts = [x.strip() for x in low.split(",")]
+    if len(parts) == 2 and parts[0] in gz and (parts[1] in gz or parts[1] in _STATE_ABBR):
+        return True
+    return False
+
+
+_ACTION_WORDS = {"compare", "similar", "breakdown"}      # words that name one distinct action (a topic word like "cost" or "budget" is not enough)
 
 
 def _guess_options(q):
@@ -264,30 +375,29 @@ def _guess_options(q):
     return [x for x in (_words(p) - _GENERIC for p in re.split(r"\s+or\s+|,\s*", core)) if x]
 
 
-def answers_question(chip, q, kind=None, options=(), loose=False, text=""):
-    """Deterministic check that a chip is a natural short answer to the closing question `q`. Used to DROP chips, never to write a reply.
-    guests: a head count (or "Not sure yet") - nothing else. budget: an amount. date: a month / season / year, only date words.
-    area: one of `options`, "Near <Place>" / "In <Place>" / "Anywhere in <State>" with a capitalised place and no price words, or not sure.
+def answers_question(chip, q, kind=None, options=(), loose=False, text="", places=()):
+    """Deterministic check that a chip is a natural short answer to the closing question `q`, by the TYPE of answer the question wants. Used to
+    DROP chips, never to write a reply.
+    guests: a head count between %d and %d (or "Not sure yet"). budget: a money amount (not a bare number). date: a month / season / year.
+    area: a known place (states, the Planner's cities, `places`, `options`), optionally after Near / In / Around, never a month or a price word.
     yesno: a yes-style answer, or a chip that repeats what was offered; a bare "No" is dropped (it would dead-end).
     choice: a chip that picks one of the alternatives. open: shares content words with the question. In yesno / choice / open a venue
-    named in the chip must be named in the reply (`text`)."""
+    named in the chip must be named in the reply (`text`).""" % (GUESTS_MIN, GUESTS_MAX)
     c = " ".join(str(chip or "").split())
     if not c or len(c) > 70:
         return False
     k = kind or question_kind(q)
     if k == "guests":
-        return bool(_GUEST_CHIP.match(c) or _UNSURE.match(c))
+        return bool(_is_guest_count(c) or _UNSURE.match(c))
     if k == "budget":
-        return bool(_BUDGET_CHIP.match(c) or _UNSURE.match(c))
+        return bool(_is_budget(c) or _UNSURE.match(c))
     if k == "date":
         return bool(_date_chip(c) or _UNSURE.match(c))
     if k == "area":
         if c.lower() in {str(o).lower() for o in options} or _UNSURE.match(c) or re.match(r"^anywhere(?: is fine| works)?$", c, re.I):
             return True
-        if re.fullmatch(r"[A-Z][a-z]+(?: [A-Z][a-z]+){0,2}", c) and not _AREA_BAD.search(c) and c.split()[0].lower() not in _CHIP_LEAD:
-            return True                                             # a bare place: "Texas", "New Jersey"
-        m = _AREA_LEAD.match(c)
-        return bool(m and not _AREA_BAD.search(m.group(1)) and re.search(r"\b[A-Z][a-z]", m.group(1)))
+        qplaces = re.findall(r"(?<![.!?]\s)(?<!^)\b([A-Z][a-z]+(?: [A-Z][a-z]+){0,2})", q or "")
+        return _is_place(c, list(places or []) + qplaces)
     names = venue_names_in(c)
     if text and names and (k == "choice" or any(" " in n for n in names)) and not names_in_reply(c, text):
         return False                                               # a venue the reply never named
@@ -306,14 +416,9 @@ def answers_question(chip, q, kind=None, options=(), loose=False, text=""):
     if not cw:
         return False
     shared = cw & qw
+    if k == "yesno" and shared & _ACTION_WORDS:
+        return True                                                # "Compare The Fenwick and Rosewood Barn" repeats "compare these two"
     return len(shared) >= 2 or (len(shared) >= 1 and (loose or len(shared) == len(cw) or not (cw - shared - _GENERIC)))
-
-
-GENERATED = {
-    "guests": ["About 100", "Around 150", "Not sure yet"],
-    "budget": ["Around $30,000", "Around $50,000", "Not sure yet"],
-    "date": ["Spring or summer", "Fall or winter", "Not sure yet"],
-}
 
 
 def _step_covered(chip, covered):
@@ -322,13 +427,13 @@ def _step_covered(chip, covered):
     return bool(cw & set(covered or ())) and ("compare" in cw and "compare" in covered or "cost" in cw and "cost" in covered and "wedding" in cw)
 
 
-def chips_for_question(text, chips, *, steps=(), history=(), profile_guests=0, area_labels=(), covered=(), cap=3, known=()):
+def chips_for_question(text, chips, *, steps=(), history=(), profile_guests=0, area_labels=(), covered=(), cap=3, known=(), places=()):
     """The chips under a reply, derived from its closing question.
     - No closing question: the chips are returned as they came (V2 already dropped them when no step exists).
     - Otherwise every chip must answer that question (answers_question); chips the chat already offered or that repeat a step already taken
-      (covered) are dropped; the server step's own chip comes first when it answers the question; a question of a known kind (guests,
-      budget, date, area) that has no valid chip gets the generated answers; a yes/no question with no valid chip gets one "Yes, please".
-    Returns (chips, ids) where ids[i] says where chips[i] came from: "step:<id>", "answer:<kind>", "model", "yes"."""
+      (covered) are dropped; the server step's own chip comes first when it answers the question. When no chip survives, NONE is shown
+      (12-12 round 2: no generated "About 100" / "Yes, please" fill-ins).
+    Returns (chips, ids) where ids[i] says where chips[i] came from: "step:<id>" or "model"."""
     q = closing_question(text)
     if not q:
         return list(chips or []), ["model"] * len(chips or [])
@@ -351,19 +456,10 @@ def chips_for_question(text, chips, *, steps=(), history=(), profile_guests=0, a
         cnums = set(re.findall(r"\d[\d,]*", c))
         if qnums and cnums and not (qnums & cnums):          # "...fit 100 guests?" must not get "Show me venues for 150 guests"
             continue
-        if answers_question(c, q, kind, area_labels, text=text + " " + " ".join(str(k) for k in known or [])):
+        if answers_question(c, q, kind, area_labels, text=text + " " + " ".join(str(k) for k in known or []), places=places):
             add(c, i)
     if kind == "guests" and profile_guests:
         out, ids = [], []                                      # the guest count is already known: nothing to ask
-    if not out and kind in GENERATED and not (kind == "guests" and profile_guests):
-        for c in GENERATED[kind]:
-            add(c, "answer:" + kind)
-    if not out and kind == "area" and area_labels:
-        for c in list(area_labels)[:3]:
-            add(c, "answer:area")
-        add("Anywhere is fine", "answer:area")
-    if not out and kind == "yesno":
-        add("Yes, please", "yes")
     return out[:cap], ids[:cap]
 
 
@@ -431,53 +527,10 @@ def is_description(text):
 
 
 # ------------------------------------------------------------------------------------------------ site help
-# 12-12 fix round: the first detector fired on ordinary venue questions ("Where can I find a barn venue near Austin?", "I'm confused about the
-# service charge"). Now: every pattern names the SITE (or an account / access problem on it), and the loose ones ("I'm lost", "how does this
-# work") only count when the message is short and has no venue / price words.
-_VENUE_WORDS = re.compile(r"\b(?:venues?|caterers?|catering|photograph\w*|florists?|djs?|bands?|vendors?|guests?|budget|service charge|food minimum|"
-                         r"per head|a head|price|prices|pricing|cost|costs|deposit|quote|tier|package|rental|ceremony|reception|barn|garden|ballroom)\b|\$\s?\d", re.I)
-_SITE_OBJECTS = (r"(?:my |the |our )?(?:saved(?: venues| list)?|favou?rites?|my wedding|budget tracker|cost (?:research|tools?)|compare (?:tool|page)|"
-                 r"plans? page|plans|pricing pdfs?|pdfs?|profile|account|settings|membership|receipt|invoice|share (?:page|button)|filters?|search bar|"
-                 r"menu|tour|assistant|contact|support|login|log ?in|sign ?in|password)")
-_SITE_HELP = re.compile("|".join([
-    r"\bhow (?:do|can|should|would) (?:i|we) (?:use|navigate|get started (?:with|on)) (?:this|the|your)\s*(?:site|website|app|tool|platform|assistant|page|tulle|thing)?\s*[?.!]*$",
-    r"\bhow (?:do|can|should|would) (?:i|we) (?:use|navigate|get started (?:with|on)) (?:this|the|your) (?:site|website|app|platform|assistant|tulle)\b",
-    r"\bhow (?:do|can|should) (?:i|we) use tulle\b",
-    r"\bhow does (?:tulle|this (?:site|website|app|platform|tool|assistant)|the (?:site|website|app|platform|assistant)) work\b",
-    r"^\W*how (?:does|do) (?:this|it) work\W*$",
-    r"\bwhat (?:is|does) tulle(?: do| together)?\b|\bwhat (?:can|does) (?:this|the) (?:site|website|app|platform|assistant) do\b",
-    r"\b(?:don'?t|do not|dont) (?:know|understand) how to use (?:this|the|your)?\s*(?:site|website|app|tool|platform|assistant|tulle)\b",
-    r"\b(?:lost|confused|stuck) (?:on|with|in|using) (?:the|this|your) (?:site|website|app|platform|page|tulle)\b",
-    r"\bwhere (?:do|can|would|should) (?:i|we) (?:find|see|get to|access|click|open|go to|go for)\b[^?.!]{0,40}?\b" + _SITE_OBJECTS + r"\b",
-    r"\bwhere(?:'s| is| are) (?:the|my|our)\s+" + _SITE_OBJECTS + r"\b",
-    r"\b(?:i|we) (?:just |recently )?(?:paid|upgraded|purchased|bought|subscribed)\b[^.?!]{0,60}\b(?:still|but|yet)\b[^.?!]{0,40}\b(?:locked|unlock|no access|can'?t (?:see|open|view|access)|not (?:see|working)|asks? (?:me )?to (?:pay|upgrade)|free (?:plan|account))",
-    r"\bstill (?:locked|shows? [^.?!]{0,20}unlock|asks? (?:me )?to (?:pay|upgrade)|says? (?:i|we) (?:have no|need))\b",
-    r"\b(?:can'?t|cannot|unable to|won'?t let me|not able to) (?:log ?in|sign ?in|log ?out|open (?:the |a |my |any )?(?:pdf|document)|access (?:my )?(?:account|pdf|plan|membership)|see my (?:saved|plan|membership|account|receipt))",
-    r"\b(?:site|website|page|app|assistant|chat) (?:is |isn'?t |not |keeps |won'?t )?(?:broken|not working|won'?t load|frozen|crash\w*|glitch\w*|down)\b",
-    r"\b(?:cancel|refund|reset|change|update|delete)\b[^.?!]{0,20}\b(?:my|our) (?:tulle |tulle together )?(?:plan|account|subscription|membership|password|payment)\b",
-    r"\b(?:billing|receipt|invoice)\b[^.?!]{0,30}\b(?:tulle|my (?:plan|membership|subscription|purchase))\b",
-    r"\bhow (?:do|can) (?:i|we) (?:contact|reach|talk to|email|get in touch with) (?:the |a )?(?:tulle|team|support|someone|human|person)\b",
-    r"\b(?:talk|speak) to (?:a |the |someone|your )(?:human|person|team|support|tulle)\b",
-]), re.I)
-_SITE_LOOSE = re.compile(r"^\W*(?:(?:i'?m|im|i am|we'?re|were|we are)\s+(?:so |really |totally |a bit |a little )?(?:lost|confused|stuck)|"
-                         r"(?:i|we) (?:don'?t|do not|dont) (?:get|understand) (?:this|it|how this works)|help(?: me)?|i need help)\b[^?]{0,40}$", re.I)
-
-
-def is_site_help(text):
-    """True only for a question about USING the site or a problem with the site, an account or a payment on it. A venue or price question never
-    counts, and the loose forms ("I'm lost", "help") count only when short and free of venue / price words."""
-    t = " ".join(str(text or "").split())
-    if not t:
-        return False
-    if _SITE_HELP.search(t):
-        if re.search(r"\bwhere (?:do|can|would|should) (?:i|we) (?:find|see|get to|access|click|open|go to|go for)\b", t, re.I) and \
-                re.search(r"\b(?:near|around|within|under|over|\d{2,4} guests?)\b", t, re.I):
-            return False                                                  # a search ("... near Austin for 100 guests"), not a menu question
-        return True
-    if _SITE_LOOSE.search(t) and len(t.split()) <= 9 and not _VENUE_WORDS.search(t):
-        return True
-    return False
-
+# 12-12 round 2: NO keyword matching on the couple's words. Two rounds of regex detectors kept flagging venue questions ("a tasting menu in
+# Boston", "help me plan our wedding in October") and missing real site questions. Now the MODEL marks the turn (a boolean on its own answer,
+# defined tightly in SITE_HELP_DEF) and the server acts only on that, and only on a turn that searched nothing and named no venue
+# (core_v2e.site_help_applies). A false positive costs the couple their venue cards; a miss only costs the contact line.
 
 # What the site holds, from CLAUDE.md section 5.12 and the component's own menu (UNVERIFIED against the live app today).
 SITE_FACTS = ("Discover Vendors (browse and filter venues, photographers and entertainers; each has a pricing PDF button), the venue page, "
@@ -500,16 +553,34 @@ def contact_sentence(configured=""):
     return "You can also reach the Tulle team through %s." % contact_route(configured)
 
 
+SITE_HELP_DEF = ("site_help: set true ONLY when the couple's latest message asks how to USE or NAVIGATE the Tulle site or their account "
+                 "(where a page or button is, logging in or out, a payment or access problem on the site, how to reach the team). "
+                 "A question about venues, places, prices, guests, dates, menus, tours or planning is NEVER site help, even if it says "
+                 "\"where can I find\" or \"how do I\". When unsure, leave it false.")
+
+
+PLAIN_WORDS_NOTE = ("\nPLAIN WORDS: talk to the couple in their own words. Never name your own detail level, mode, tools or data fields (\"light detail\", "
+                   "\"the Forever level\", price_band, vendor_ids), and never say what their plan includes unless the context says they have a plan. "
+                   "A total from estimate_cost is BEFORE tax and gratuity: call it that (or an estimated total), never \"all-in\" - the one exception is a "
+                   "price_band label, which you may quote exactly as written.")
+
+
 def site_help_note(configured=""):
-    return ("\nSITE HELP: the couple is asking how to use the site or has a problem with it. This is not a venue search. Do NOT steer them to "
-            "the AI Assistant or to a search; vendor_ids [] and no cards. Be as helpful as you can about the site in plain steps: %s "
-            "If it is about paying or access, say what to try first (refresh the page, sign out and back in) and that you cannot see their "
-            "account. Say that they can reach the Tulle team through %s (that exact route; do not mention any other contact route, email "
-            "address or the thumbs-down box). End with exactly this question and no other: \"%s\""
+    return ("\nSITE HELP FLAG: present_recommendations has a site_help argument. " + SITE_HELP_DEF + " If you set it true: search nothing, "
+            "vendor_ids [], and answer in plain steps from what the site holds: %s If it is about paying or access, say what to try first "
+            "(refresh the page, sign out and back in) and that you cannot see their account. Say that they can reach the Tulle team through %s "
+            "(that exact route; do not mention any other contact route, email address, feedback box or the thumbs-down). End with exactly this "
+            "question and no other: \"%s\""
             % (SITE_FACTS, contact_route(configured), SITE_QUESTION))
 
 
-_CONTACT_STRAY = re.compile(r"thumbs?[- ]?(?:up|down)|thumb|[\w.+-]+@[\w-]+\.[\w.]+", re.I)
+FEEDBACK_ROUTE = re.compile(
+    r"\bfeedback\b[^.?!]{0,80}\b(?:under|below|beneath|beside|at the bottom of|on|with|using)\s+(?:this|the|my|that)\s+(?:answer|reply|message|response)\b"
+    r"|\b(?:under|below|beneath|beside)\s+(?:this|the|my|that)\s+(?:answer|reply|message|response)\b[^.?!]{0,80}\bfeedback\b"
+    r"|\bfeedback\b[^.?!]{0,60}\b(?:team|we|someone)\b[^.?!]{0,30}\bget back to you\b"
+    r"|\bthe team will get back to you\b|\bthumbs?[- ]?(?:up|down)\b", re.I)
+_CONTACT_STRAY = re.compile(r"thumb|[\w.+-]+@[\w-]+\.[\w.]+", re.I)
+
 
 
 def finish_site_help(text, configured=""):
@@ -524,7 +595,7 @@ def finish_site_help(text, configured=""):
     keep = []
     for par in re.split(r"\n\s*\n", t):
         sents = [x for x in re.split(r"(?<=[.!?])\s+", par.strip()) if x]
-        sents = [x for x in sents if not _CONTACT_STRAY.search(x) or (configured and configured.lower() in x.lower())]
+        sents = [x for x in sents if not (_CONTACT_STRAY.search(x) or FEEDBACK_ROUTE.search(x)) or (configured and configured.lower() in x.lower())]
         if sents:
             keep.append(" ".join(sents))
     t = "\n\n".join(keep)
@@ -534,12 +605,16 @@ def finish_site_help(text, configured=""):
 
 
 # ------------------------------------------------------------------------------------------------ international PDFs
-_PDF_DOUBT = re.compile(r"\b(?:source|original|actual|real|fake|genuine|authentic|trust|verify|proof|prove|translated?|translation|"
-                        r"ai summary|summar|made up|where (?:did|does) (?:this|the|that) (?:come|data|price|number))\b.{0,80}|\b(?:pdf|document)\b", re.I)
+_DOC_WORD = re.compile(r"\b(?:pdfs?|documents?|files?|price sheets?|pricing (?:guide|sheet|document)s?)\b", re.I)
+_DOUBT_WORD = re.compile(r"\b(?:source|sourced|original|originals|actual|real|fake|genuine|authentic|authenticity|legit|legitimate|trust|trusted|verify|verified|"
+                         r"proof|prove|translated?|translation|ai summary|ai[- ]generated|made[- ]up|invented|fabricated|reliable|accurate|"
+                         r"where (?:did|does|do) (?:this|the|that|these|those|you)\b[^?.!]{0,30}\b(?:come|get|got)|come from)\b", re.I)
 INTL_LINE = ("Pricing documents for venues outside the US are typically restated copies of a PDF a couple really submitted: we re-make them "
              "to meet privacy law (GDPR). I can't tell from my data whether this particular one has been restated yet.")
 INTL_LINE_RESTATED = ("This document is a restated version of a PDF a couple really submitted: we re-make documents for venues outside the US "
                       "to meet privacy law (GDPR).")
+INTL_LINE_NOT_RESTATED = ("Pricing documents for venues outside the US are sometimes restated copies of a PDF a couple really submitted, re-made to "
+                          "meet privacy law (GDPR). My data says this particular one has not been restated.")
 INTL_NOTE = ("\nINTERNATIONAL PDFs: no field in the data says which international document has been restated (measured 12-12: 831 of the "
              "1,075 pricing documents on international venues, 77%, were re-made to meet privacy law (GDPR); the other 23% were not). ONLY when "
              "the couple asks about, or doubts, the source of the document of a venue whose state is \"International\", say plainly: the source "
@@ -553,144 +628,74 @@ def intl_in_scope(states):
 
 
 def asks_about_document(text):
-    return bool(_PDF_DOUBT.search(text or ""))
+    """The couple QUESTIONS THE SOURCE of a document: a document word AND a doubt / source word in the same message ("is the pdf real",
+    "where does this document come from"). A plain mention of a pdf or document ("what does the document say about catering") does not count."""
+    t = text or ""
+    return bool(_DOC_WORD.search(t) and _DOUBT_WORD.search(t))
+
+
+def scope_venues(last_user, text, venues):
+    """The venues this turn is ABOUT: those named in the couple's message or, failing that, in the reply (never every venue the chat ever
+    showed). `venues` = [(name, state, vendor_id)] (the id may be missing); returns the matching tuples."""
+    def hits(hay):
+        h = " " + " ".join(_norm(hay)) + " "
+        return [v for v in venues if v and v[0] and len(_norm(v[0])) and " " + " ".join(_norm(v[0])) + " " in h]
+    return hits(last_user) or hits(text)
 
 
 def scope_states(last_user, text, venues):
-    """States of the venues this turn is ABOUT: those named in the couple's message or, failing that, in the reply (never every venue the chat
-    ever showed). `venues` = [(name, state)]."""
-    def hits(hay):
-        h = " " + " ".join(_norm(hay)) + " "
-        return [st for nm, st in venues if nm and len(_norm(nm)) and " " + " ".join(_norm(nm)) + " " in h]
-    got = hits(last_user)
-    return got or hits(text)
+    """States of scope_venues."""
+    return [v[1] for v in scope_venues(last_user, text, venues)]
 
 
-def restated_in(evidence):
-    """True / False / None: a pricing-document row in this turn's tool results carries `restated` (a PDF-table field being added separately).
-    True when any carries restated=true, False when rows carry it and none is true, None when no row has the field (nothing breaks)."""
+def restated_for(evidence, vendor_ids):
+    """True / False / None for THESE venues' documents only. A pricing-document row in this turn's tool results carries `restated` (a PDF-table
+    field being added separately). A row counts only when the vendor it belongs to (the nearest enclosing object with a vendor_id) is one of
+    `vendor_ids`. True when one of those rows says restated=true; False when those rows say so and none is true; None when no row for those
+    venues carries the field (then nothing is claimed either way)."""
     import json as _json
+    want = {str(v) for v in vendor_ids or [] if v}
     seen = []
 
-    def walk(o):
+    def walk(o, vid):
         if isinstance(o, dict):
-            if "restated" in o and isinstance(o.get("restated"), (bool, int)):
-                seen.append(bool(o["restated"]))
+            v2 = o.get("vendor_id") or o.get("Vendor_ID") or vid
+            if "restated" in o and isinstance(o.get("restated"), (bool, int)) and v2:
+                seen.append((str(v2), bool(o["restated"])))
             for v in o.values():
-                walk(v)
+                walk(v, v2)
         elif isinstance(o, list):
             for x in o:
-                walk(x)
+                walk(x, vid)
     for e in evidence or []:
         try:
-            walk(_json.loads(e) if isinstance(e, str) else e)
+            walk(_json.loads(e) if isinstance(e, str) else e, None)
         except Exception:
             continue
-    return None if not seen else any(seen)
+    mine = [r for v, r in seen if v in want]
+    return None if not mine else any(mine)
 
 
 def add_intl_line(text, last_user, states, restated=None):
-    """Deterministic: the couple asked about a document or its source AND the venue this turn is about (`states` = scope_states, not the whole
-    chat) is International, and the reply does not already explain the restating -> add the line. `restated` True (a document row says so)
-    -> says plainly this document is a restated version required by privacy law; otherwise the hedge. Never added for a US venue."""
+    """Deterministic: the couple questioned the source of a document AND the venue this turn is about (`states` = scope_states, not the whole
+    chat) is International, and the reply does not already explain the restating -> add the line. `restated` is for THAT venue's document:
+    True -> plainly a restated version; False -> plainly "not restated"; None (no field) -> the hedge. Never added for a US venue."""
     if not (intl_in_scope(states) and asks_about_document(last_user)):
         return text
     if re.search(r"privacy law|gdpr|restat", text or "", re.I):
         return text
-    line = INTL_LINE_RESTATED if restated else INTL_LINE
+    line = INTL_LINE_RESTATED if restated is True else (INTL_LINE_NOT_RESTATED if restated is False else INTL_LINE)
     t = re.sub(r"\bThat opens the venue'?s own uploaded PDF[^.]*\.\s*", "", text or "")
     return (t.rstrip() + "\n\n" + line) if t.strip() else line
 
 
 # ------------------------------------------------------------------------------------------------ accuracy fixes
-_ESTIMATE_KEY = {"ceremony on site": "ceremony", "ceremony": "ceremony", "rental fee": "rental", "food and drink": "food and drink",
-                 "service charge": "service charge", "gratuity": "gratuity"}
-
-
-_TAIL = r"(?:\s+(?:in|from|of|on)\s+(?:the|this|that|your)\s+(?:total|figure|estimate|number|price))?"
-_NEG = (r"(?:not|isn'?t|aren'?t|wasn'?t|weren'?t|never)\s+(?:been\s+)?(?:(?:included|counted)%s|part of the (?:total|figure|estimate|number|price)|"
-        r"in (?:the|this|that|your) (?:total|figure|estimate|number|price))"
-        r"|(?:is|are|was)?\s*(?:excluded|left out)%s|(?:left|leaves?)\s+(?:it|that|them|this)\s+out%s|"
-        r"(?:excludes?|doesn'?t include|does not include|leaves? out)\s+(?:it|that|them|this)%s" % (_TAIL, _TAIL, _TAIL, _TAIL))
-
-
-def _fix_sentence(sent, key):
-    k = re.escape(key)
-    if not re.search(r"\b%s\b" % k, sent, re.I) or re.search(r"market estimate|estimated|an estimate", sent, re.I):
-        return sent                                              # not about this line, or it already says it is an estimate
-    end = re.search(r"[.!?]+\s*$", sent)
-    body, tail = (sent[:end.start()], sent[end.start():]) if end else (sent, "")
-    # A whole sentence that is only "<the key> isn't included in this total" -> a statement that is true.
-    m = re.fullmatch(r"\s*(?:the |a |any |your |its |their )?(%s)(?: (?:fee|line|cost|charge|amount|price))?\s*(?:(?:is|are|was)\s*)?(?:%s)\s*" % (k, _NEG), body, re.I)
-    if m:
-        return "The total includes a market estimate for the %s%s" % (key, tail or ".")
-    pats = [
-        r"(\b%s\b[^.;!?()\n]{0,50}?)(?:,\s*|\s+)so\s+(?:it\s+is\s+|it'?s\s+|that\s+is\s+)?(?:%s)" % (k, _NEG),
-        r"(\b%s\b[^.;!?()\n]{0,50}?)(?:,\s*|\s+)(?:is\s+|are\s+)?(?:%s)" % (k, _NEG),
-    ]
-    out = sent
-    for pat in pats:
-        out = re.sub(pat, r"\1, so the total uses a market estimate for it", out, flags=re.I)
-    return out
-
-
-def fix_estimated_not_included(text, estimated_lines):
-    """12-10 turn 7522: "ceremony fee not listed so not included" while the total DID include a market estimate for the ceremony. A clause that
-    says an estimated line is "not included" / "left out" / "excluded" becomes "...so the total uses a market estimate for it"; a sentence
-    that is only "<line> isn't included in this total" becomes "The total includes a market estimate for the <line>."."""
-    t = text or ""
-    keys = []
-    for line in estimated_lines or []:
-        key = _ESTIMATE_KEY.get(str(line).strip().lower(), str(line).strip().lower())
-        if key and key not in keys:
-            keys.append(key)
-    if not keys:
-        return t
-    parts = re.split(r"(?<=[.!?])(\s+)", t)                   # sentences, keeping the exact whitespace between them
-    for i in range(0, len(parts), 2):
-        for key in keys:
-            parts[i] = _fix_sentence(parts[i], key)
-    return "".join(parts)
-
-
-_RANGE = re.compile(r"\$\s?(\d[\d,]*)\s?([kK]?)\s?(?:-|\u2013|to)\s?\$?\s?(\d[\d,]*)([kK]?)")
-
-
+# 12-12 round 2: fix_estimated_not_included (a sentence rewriter) and fix_card_ranges (a range rewriter) were REMOVED. Both kept passing the builder's
+# cases and failing a reviewer's fresh ones. Their replacements live in core_v2e: drop_false_not_included (drops a sentence, never rewrites) and
+# card_range_mismatches (logs, changes nothing).
 def _k(n, suf):
     v = float(n.replace(",", ""))
     return v * 1000 if (suf or "").lower() == "k" else v
-
-
-_OWN_LABEL = re.compile(r"\b(?:rental|rent|band|venue (?:fee|rental)|site fee|room fee|venue)\b", re.I)
-_OTHER_LABEL = re.compile(r"\b(?:food|f&b|catering|menu|ceremony|per[- ]?(?:head|person|guest)|a head|each|service|gratuity|tax|bar|drinks?|alcohol|"
-                          r"minimum|deposit|tip|fee for|cake|flowers?|photo|dj|band leader|parking|cleaning|security|insurance|overtime|setup|set-up)\b", re.I)
-
-
-def fix_card_ranges(reason, est):
-    """12-10 turn 6349: a card reason said "$5K-$7K" while the card's own band was $6K-$7K. A dollar range is replaced by the band's numbers only
-    when ITS OWN label is the rental / band (the words just before it, in the same clause, or "rental" straight after it) and nothing about
-    food, a ceremony fee, a per-head price, a service charge, tax, a minimum or a deposit sits next to it. Anything else is left exactly
-    as written (12-12 QA: the first version rewrote a food minimum to the rental band). Spacing is never touched."""
-    if not isinstance(est, dict) or not est.get("low") or not est.get("high") or not reason:
-        return reason
-    lo, hi = int(est["low"]), int(est["high"])
-    fmt = lambda v: "$%dK" % (v // 1000) if v % 1000 == 0 and v >= 1000 else "${:,}".format(v)
-
-    def sub(m):
-        a, b = _k(m.group(1), m.group(2)), _k(m.group(3), m.group(4) or m.group(2))
-        if (round(a / 1000), round(b / 1000)) == (round(lo / 1000), round(hi / 1000)):
-            return m.group(0)                                    # already the card's band (to the nearest $1K)
-        before = reason[:m.start()]
-        clause = re.split(r"[;:.\n]|,\s|\s[-\u2013\u2014]\s|\b(?:and|but|plus)\b", before)[-1][-45:]
-        after = reason[m.end():m.end() + 28]
-        after_clause = re.split(r"[;:.\n,]", after)[0]
-        if re.match(r"\s*(?:a (?:head|person|guest|plate|pp)|per[- ]?(?:head|person|guest|plate)|/|each|pp\b|%)", after_clause, re.I) or "%" in reason[m.end():m.end() + 2]:
-            return m.group(0)                                    # a per-head price or a percentage
-        own = bool(_OWN_LABEL.search(clause)) or bool(re.match(r"\s*(?:for |on )?(?:the |a )?(?:venue )?(?:rental|band)\b", after_clause, re.I))
-        if not own or _OTHER_LABEL.search(clause) or _OTHER_LABEL.search(after_clause):
-            return m.group(0)
-        return "%s-%s" % (fmt(lo), fmt(hi))
-    return _RANGE.sub(sub, reason)
 
 
 def budget_position(budget, minimalist, average, luxury):

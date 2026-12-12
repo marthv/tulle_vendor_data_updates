@@ -29,7 +29,7 @@ def test_question_kind(q, kind):
 def test_the_example_from_the_brief_guest_count():
     text = "The Boathouse comes to about $35,280 before tax and gratuity.\n\nDo you have a guest count in mind?"
     chips, ids = c.chips_for_question(text, ["What will our wedding cost?", "Compare these venues", "Open Cost tools"])
-    assert chips == ["About 100", "Around 150", "Not sure yet"] and ids == ["answer:guests"] * 3
+    assert chips == [] and ids == []                          # none of the model's chips is a head count, and nothing is made up (round 2)
 
 
 def test_model_chips_that_do_not_answer_are_dropped():
@@ -45,9 +45,9 @@ def test_yesno_keeps_the_step_chip_first_and_drops_unrelated_ones():
     assert chips == ["Show the lowest-season total"] and ids == ["step:season"]
 
 
-def test_yesno_with_no_valid_chip_gets_one_yes():
+def test_yesno_with_no_valid_chip_gets_none():
     chips, ids = c.chips_for_question("Want me to look at photographers next?", ["Closest to a particular area"])
-    assert chips == ["Yes, please"] and ids == ["yes"]
+    assert chips == [] and ids == []
 
 
 def test_unrelated_chip_that_only_shares_one_word_is_dropped():
@@ -62,7 +62,7 @@ def test_no_chip_repeats_a_step_already_taken():
     chips, _ = c.chips_for_question("Want to compare these two side by side?", ["Compare these venues", "Compare the two side by side"], history=hist)
     assert "Compare these venues" not in chips
     chips, _ = c.chips_for_question("Want to compare these two side by side?", ["Compare these venues"], covered={"compare"})
-    assert chips == ["Yes, please"]                         # the comparison is already on screen
+    assert chips == []                                      # the comparison is already on screen: no chip, none made up
 
 
 def test_known_guest_count_means_no_guest_chips():
@@ -70,10 +70,11 @@ def test_known_guest_count_means_no_guest_chips():
     assert chips == []
 
 
-def test_area_question_uses_the_area_options():
+def test_area_question_keeps_only_places():
     opts = ["Near Dallas", "Near Austin"]
-    chips, ids = c.chips_for_question("Which city or area do you want to be closest to?", ["Compare these venues"], area_labels=opts)
-    assert chips[:2] == opts and set(ids) == {"answer:area"}
+    chips, ids = c.chips_for_question("Which city or area do you want to be closest to?", ["Compare these venues", "Near Dallas", "In June"], area_labels=opts)
+    assert chips == ["Near Dallas"] and ids == ["model"]
+    assert c.chips_for_question("Which city or area do you want to be closest to?", ["Compare these venues"], area_labels=opts) == ([], [])
 
 
 def test_reply_without_a_question_keeps_its_chips_untouched():
@@ -168,29 +169,17 @@ def test_agent_context_difference_is_one_small_note(monkeypatch):
     assert c.WIDTH_NOTES["phone"] != c.WIDTH_NOTES["desktop"] and len(c.WIDTH_NOTES["phone"]) < 400 and len(c.WIDTH_NOTES["desktop"]) < 500
 
 
-# ------------------------------------------------------------------ 4. site help
-@pytest.mark.parametrize("q", [
-    "How do I use this site? Also, I just paid for forever access but I still see an \"unlock access\" option.",
-    "I don't know how to use this site",
-    "how does this site work",
-    "i can't log in",
-])
-def test_site_help_questions(q):
-    assert c.is_site_help(q)
-
-
-@pytest.mark.parametrize("q", ["show me venues in texas", "How much is the Prospect Park Boathouse for 100 guests?", "castles near philadelphia pa"])
-def test_venue_questions_are_not_site_help(q):
-    assert not c.is_site_help(q)
+# ------------------------------------------------------------------ 4. site help (the MODEL flags it; no keyword detector exists any more)
+def test_there_is_no_keyword_detector_for_site_help():
+    assert not hasattr(c, "is_site_help") and not hasattr(c, "_SITE_HELP")
 
 
 def test_site_help_reply_names_the_team_route_and_ends_with_the_site_question():
     t = c.finish_site_help("Tulle works in three parts. Want to see venues in Massachusetts?")
     assert "Want to see venues" not in t and "Contact Us" in t and t.endswith(c.SITE_QUESTION)
     assert c.finish_site_help("x", "hello@example.test").count("hello@example.test") == 1
-    assert "Assistant" not in c.site_help_note().split("Do NOT")[0]
     n = c.site_help_note()
-    assert "Do NOT steer them to the AI Assistant" in n and "Tulle team" in n
+    assert "site_help" in n and "Tulle team" in n and "Contact Us" in n and "thumbs-down" in n       # the note names the flag and forbids the thumbs-down route
 
 
 def test_site_help_chips_answer_the_site_question():
@@ -210,6 +199,7 @@ def test_intl_line_only_for_international_and_a_document_question():
     assert "privacy law" in t and "GDPR" in t and "own uploaded PDF" not in t and "can't tell from my data" in t
     assert c.add_intl_line(base, q, ["New York"]) == base                       # a US-only chat: untouched
     assert c.add_intl_line(base, "show me venues in italy", ["International"]) == base   # not about a document
+    assert c.add_intl_line(base, "what does the document say about catering", ["International"]) == base   # a document, but no doubt about its source
     already = "It is restated to meet privacy law."
     assert c.add_intl_line(already, q, ["International"]) == already
 
@@ -219,13 +209,14 @@ def test_intl_note_states_the_measured_limit():
 
 
 # ------------------------------------------------------------------ 6. the five defects
-def test_a_ceremony_not_included_when_the_total_includes_an_estimate():          # msg 7522
-    txt = ("about $35,280 for 100 guests before tax and gratuity, roughly 32% of your $110,000 budget (this venue's PDF, "
-           "ceremony fee not listed so not included). With tax it is about $38,411.")
-    out = c.fix_estimated_not_included(txt, ["Ceremony on site"])
-    assert "not included" not in out and "the total uses a market estimate for it" in out
-    assert c.fix_estimated_not_included("The ceremony is included.", ["Ceremony on site"]) == "The ceremony is included."
-    assert c.fix_estimated_not_included(txt, []) == txt
+def test_a_ceremony_not_included_when_the_total_includes_an_estimate():          # msg 7522 (round 2: the sentence is dropped, never rewritten)
+    import core_v2e as e
+    txt = ("The total is about $35,280 for 100 guests before tax and gratuity.\n\nThe ceremony fee is not listed so it is not included in this total. "
+           "With tax it is about $38,411.")
+    out, dropped = e.drop_false_not_included(txt, ["Ceremony on site"])
+    assert "not included" not in out and "$35,280" in out and "$38,411" in out and len(dropped) == 1
+    assert e.drop_false_not_included("The ceremony is included.", ["Ceremony on site"]) == ("The ceremony is included.", [])
+    assert e.drop_false_not_included(txt, []) == (txt, [])
 
 
 def test_estimated_lines_are_read_from_tool_results():
@@ -242,13 +233,14 @@ def test_estimate_tool_result_carries_the_note_only_with_the_flag(monkeypatch):
     assert "market estimate" in estimate.summary(e)["estimated_lines_note"]
 
 
-def test_card_range_follows_the_cards_own_band():                                  # msg 6349
+def test_card_range_is_logged_never_rewritten():                                  # msg 6349 (round 2: the rewriter was removed)
+    import core_v2e as e
     est = {"low": 6000, "high": 7000, "label": "rental about $6K-$7K"}
-    assert c.fix_card_ranges("Semi-inclusive, seats 230; rental about $5K-$7K band, food below NJ average", est) == \
-        "Semi-inclusive, seats 230; rental about $6K-$7K band, food below NJ average"
-    assert c.fix_card_ranges("rental about $6K-$7K", est) == "rental about $6K-$7K"
-    assert c.fix_card_ranges("food $50-$80 a head", est) == "food $50-$80 a head"       # not a rental range: untouched
-    assert c.fix_card_ranges("rental about $5K-$7K", None) == "rental about $5K-$7K"
+    assert not hasattr(c, "fix_card_ranges")
+    assert e.card_range_mismatches("Semi-inclusive, seats 230; rental about $5K-$7K band", est) == [{"range": "$5K-$7K", "band": [6000, 7000]}]
+    assert e.card_range_mismatches("rental about $6K-$7K", est) == []
+    assert e.card_range_mismatches("food $50-$80 a head", est) == []
+    assert e.card_range_mismatches("rental about $5K-$7K", None) == []
 
 
 def test_budget_against_the_tiers_in_exact_words():                                # msg 7820
@@ -314,4 +306,4 @@ def test_an_offer_about_guests_is_a_yes_no_question():                          
     q = "Want to see what a different guest count would cost here?"
     assert c.question_kind(q) == "yesno"
     chips, ids = c.chips_for_question("It is $35,280.\n\n" + q, [], profile_guests=100)
-    assert chips == ["Yes, please"] and ids == ["yes"]
+    assert chips == [] and ids == []

@@ -61,8 +61,37 @@ def put(token, request_id, user, ttl_s, now=None):
         _entries[_key(token, request_id)] = (now + ttl, user)
 
 
+UNCACHED_LIMIT = 5          # Xano login checks allowed per (token, request id) per UNCACHED_WINDOW_S when REC_FIRST_WORDS is OFF
+UNCACHED_WINDOW_S = 60.0
+_uncached = {}              # (token sha256, request id) -> [monotonic times of the checks in the window]
+
+
+def uncached_allowed(token, request_id, now=None):
+    """REC_FIRST_WORDS off: may this poll still cost a Xano login check? True for the first UNCACHED_LIMIT per token and request id per
+    window, False after (the route then answers 429 without calling Xano). A request with no token or no id is always let through: it fails
+    in _auth as it always did."""
+    if not token or not request_id:
+        return True
+    now = time.monotonic() if now is None else now
+    k = _key(token, request_id)
+    with _lock:
+        if len(_uncached) >= MAX_ENTRIES:
+            for kk in [kk for kk, v in _uncached.items() if not v or v[-1] <= now - UNCACHED_WINDOW_S]:
+                del _uncached[kk]
+            while len(_uncached) >= MAX_ENTRIES:
+                del _uncached[next(iter(_uncached))]
+        hits = [t for t in _uncached.get(k, []) if t > now - UNCACHED_WINDOW_S]
+        if len(hits) >= UNCACHED_LIMIT:
+            _uncached[k] = hits
+            return False
+        hits.append(now)
+        _uncached[k] = hits
+        return True
+
+
 def reset():
     """Tests only."""
     with _lock:
         _entries.clear()
+        _uncached.clear()
         stats.update(hits=0, misses=0)

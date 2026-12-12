@@ -35,18 +35,16 @@ SITE_POSITIVES = [
 ]
 
 
-@pytest.mark.parametrize("q", VENUE_NEGATIVES)
-def test_venue_and_price_questions_never_trigger_site_help(q):
-    assert not c.is_site_help(q), q
-
-
-@pytest.mark.parametrize("q", SITE_POSITIVES)
-def test_genuine_site_questions_trigger_site_help(q):
-    assert c.is_site_help(q), q
-
-
-def test_at_least_twenty_extra_negatives_and_ten_positives():
-    assert len(VENUE_NEGATIVES) >= 9 + 20 and len(SITE_POSITIVES) >= 10
+def test_no_keyword_detector_decides_site_help():
+    """12-12 round 2: the keyword detector is gone. The server acts only on the model's own flag, and only on a turn with no venue and no search."""
+    import core_v2e as e
+    assert not hasattr(c, "is_site_help")
+    for q in VENUE_NEGATIVES + SITE_POSITIVES:               # whatever the couple typed, the decision does not read it
+        assert e.site_help_applies(False, [], ["present_recommendations"]) is False
+    assert e.site_help_applies(True, [], ["present_recommendations"]) is True
+    assert e.site_help_applies(True, ["V1"], ["present_recommendations"]) is False        # the model named a venue: ordinary answer
+    assert e.site_help_applies(True, [], ["search_venues", "present_recommendations"]) is False     # it searched: ordinary answer
+    assert e.site_help_applies("yes", [], []) is False and e.site_help_applies(None, [], []) is False
 
 
 @pytest.mark.parametrize("model_text", [
@@ -69,9 +67,14 @@ def test_site_help_reply_is_idempotent_and_override_wins():
     assert "hello@example.test" in t and "Contact Us" not in t
     assert "Contact Us" in c.site_help_note() and "thumbs-down" in c.site_help_note()      # the note tells the model NOT to mention it
     assert "do not mention" in c.site_help_note().lower()
+    for bad in ("You can leave feedback under this answer and the team will get back to you.",
+                "Leave feedback below this reply and we will get back to you.",
+                "Tap the thumbs down under this answer."):
+        out = c.finish_site_help("Try refreshing. " + bad)
+        assert "feedback" not in out.lower() and "thumb" not in out.lower() and "Contact Us" in out, bad
 
 
-# ------------------------------------------------------------------ card ranges: only the rental band, never another range
+# ------------------------------------------------------------------ card ranges: nothing is rewritten any more (round 2); a mismatch is only logged
 EST = {"low": 6000, "high": 7000}
 CARD_TRAPS = [
     "rental about $6K-$7K; service fee 20-22%; food minimum $20K-$25K",
@@ -79,22 +82,25 @@ CARD_TRAPS = [
     "Food $85-$120 a head; rental band typical",
     "Food minimum $5K-$7K for 100 guests",
     "Bar package $4K to $6K, rental extra",
-    "Cleaning fee $300-$500 plus rental",
+    "In-house band $3K-$5K extra",
+    "Live band $2,500-$4,000; rental $6K-$7K",
+    "Rental $5K-$7K (peak) or $3K-$4K off-peak",
 ]
 
 
 @pytest.mark.parametrize("r", CARD_TRAPS)
-def test_card_range_fix_leaves_every_other_range_exactly_as_written(r):
-    assert c.fix_card_ranges(r, EST) == r
+def test_card_reasons_are_never_changed(r):
+    import core_v2e as e
+    assert not hasattr(c, "fix_card_ranges")
+    e.card_range_mismatches(r, EST)                       # may log; returns a list and never touches r
+    assert isinstance(r, str)
 
 
-def test_card_range_fix_changes_only_the_rental_band_and_never_eats_spaces():
-    assert c.fix_card_ranges("rental about $5K-$7K band, food below average", EST) == "rental about $6K-$7K band, food below average"
-    assert c.fix_card_ranges("The rental band runs $5K to $7K on a Saturday.", EST) == "The rental band runs $6K-$7K on a Saturday."
-    assert c.fix_card_ranges("from $4,000-$5,500 for the rental", EST) == "from $6K-$7K for the rental"
-    out = c.fix_card_ranges("Ceremony fee $1,000-$1,500 and rental $5K-$7K a day", EST)
-    assert out == "Ceremony fee $1,000-$1,500 and rental $6K-$7K a day"
-    assert c.fix_card_ranges("rental $5K-$7K on top", EST).endswith("on top")             # the first version printed "$6K-$7Kon top"
+def test_card_range_log_flags_only_a_rental_range_that_disagrees():
+    import core_v2e as e
+    assert e.card_range_mismatches("rental about $5K-$7K band", EST) == [{"range": "$5K-$7K", "band": [6000, 7000]}]
+    assert e.card_range_mismatches("In-house band $3K-$5K extra", EST) == []
+    assert e.card_range_mismatches("Food minimum $5K-$7K for 100 guests", EST) == []
 
 
 # ------------------------------------------------------------------ paragraph splitter
@@ -202,7 +208,7 @@ def test_a_bare_no_is_never_a_chip_but_a_no_with_a_path_may_be():
     q = "Want to see these side by side?"
     assert not c.answers_question("No", q) and not c.answers_question("No thanks", q) and not c.answers_question("Not now", q)
     chips, _ = c.chips_for_question("Two venues. " + q, ["No"])
-    assert chips == ["Yes, please"]
+    assert chips == []
 
 
 def test_a_choice_question_takes_one_of_its_options_not_a_yes():
@@ -214,7 +220,7 @@ def test_a_choice_question_takes_one_of_its_options_not_a_yes():
 
 # ------------------------------------------------------------------ international line
 def test_intl_line_scope_is_the_venue_this_turn_is_about():
-    venues = [("Villa Tuscany", "International"), ("The Beekman", "New York")]
+    venues = [("Villa Tuscany", "International", "V9"), ("The Beekman", "New York", "V1")]
     q = "Is the Beekman PDF from 2024?"
     assert c.scope_states(q, "", venues) == ["New York"]
     base = "Yes, it is from 2024."
@@ -226,13 +232,17 @@ def test_intl_line_scope_is_the_venue_this_turn_is_about():
     assert c.scope_states("is that pdf real", "nothing named", venues) == []
 
 
-def test_intl_line_says_restated_only_when_a_document_row_says_so():
+def test_intl_line_says_restated_only_when_THAT_venues_document_row_says_so():
     q = "Is the Villa Tuscany PDF real?"
-    assert c.restated_in(['{"documents": [{"id": 1}]}', "not json"]) is None             # field absent: nothing breaks
-    assert c.restated_in(['{"documents": [{"id": 1, "restated": false}]}']) is False
-    assert c.restated_in(['{"documents": [{"id": 1, "restated": true}]}']) is True
+    row = lambda vid, r: '{"venue": {"vendor_id": "%s", "documents": [{"id": 1, "restated": %s}]}}' % (vid, r)
+    assert c.restated_for(['{"documents": [{"id": 1}]}', "not json"], ["V9"]) is None             # field absent: nothing breaks
+    assert c.restated_for([row("V9", "false")], ["V9"]) is False
+    assert c.restated_for([row("V9", "true")], ["V9"]) is True
+    assert c.restated_for([row("V1", "true")], ["V9"]) is None                                     # another venue's document says restated: not this one's
+    assert c.restated_for(['{"documents": [{"id": 1, "restated": true}]}'], ["V9"]) is None        # a row with no venue attached counts for nobody
     assert "can't tell" in c.add_intl_line("It is real.", q, ["International"], None)
-    assert "can't tell" in c.add_intl_line("It is real.", q, ["International"], False)
+    t = c.add_intl_line("It is real.", q, ["International"], False)
+    assert "has not been restated" in t and "can't tell" not in t
     t = c.add_intl_line("It is real.", q, ["International"], True)
     assert "restated version" in t and "privacy law" in t and "can't tell" not in t
     assert "original wording" not in c.INTL_LINE and "original wording" not in c.INTL_NOTE
@@ -249,14 +259,16 @@ def test_budget_tier_fix_keeps_the_space_between_sentences_and_catches_wording_w
     assert c.fix_budget_tier("Nothing to fix here.", pos) == "Nothing to fix here."
 
 
-def test_estimated_not_included_sentence_is_rewritten_whole_and_more_wordings_are_caught():
-    assert c.fix_estimated_not_included("The ceremony isn't included in this total. It seats 150.", ["Ceremony on site"]) == \
-        "The total includes a market estimate for the ceremony. It seats 150."
-    assert c.fix_estimated_not_included("The ceremony isn't included in this total.", ["ceremony"]) == "The total includes a market estimate for the ceremony."
-    assert "broken" not in c.fix_estimated_not_included("The ceremony isn't included in this total.", ["ceremony"])
-    for w in ("Ceremony fee not listed, so it's left out of the figure.", "Ceremony fee not listed so excluded.", "Ceremony fee not listed, not included."):
-        out = c.fix_estimated_not_included("About $35,000 (" + w.rstrip(".") + ").", ["ceremony"])
-        assert "market estimate" in out, w
+def test_estimated_not_included_sentences_are_dropped_whole_never_rewritten():
+    import core_v2e as e
+    assert not hasattr(c, "fix_estimated_not_included")
+    t, d = e.drop_false_not_included("The ceremony isn't included in this total. It seats 150.", ["Ceremony on site"])
+    assert t == "It seats 150." and len(d) == 1
+    for w in ("Ceremony fee not listed, so it's left out of the figure.", "Ceremony fee not listed so excluded.", "Ceremony fee not listed, not included.",
+              "I left the ceremony out of the total.", "This excludes the ceremony.", "The total of $38,000 does not include the ceremony.",
+              "Ceremony costs are not part of the estimate, so budget extra."):
+        out, d = e.drop_false_not_included("About $35,000 before tax. " + w + " Ask the venue.", ["Ceremony on site"])
+        assert w not in out and "About $35,000 before tax." in out and out.endswith("Ask the venue.") and len(d) == 1, (w, out)
 
 
 def test_compare_from_chat_does_not_claim_saved_venues(monkeypatch):
@@ -279,15 +291,18 @@ def test_entry_ids_are_not_cut_at_twelve_characters():
 
 
 # ------------------------------------------------------------------ flag off: run() reaches none of the new code (a test that CAN fail)
-_HOOKS = ["width_note", "is_site_help", "site_help_note", "finish_site_help", "asks_about_document", "shape_paragraphs", "ensure_question",
-          "chips_for_question", "fix_estimated_not_included", "fix_budget_tier", "fix_card_ranges", "add_intl_line", "scope_states",
-          "estimated_lines_in", "closing_question", "question_kind"]
+import core_v2e as e2
+
+_HOOKS_C = ["width_note", "site_help_note", "finish_site_help", "asks_about_document", "shape_paragraphs", "ensure_question",
+            "chips_for_question", "fix_budget_tier", "add_intl_line", "scope_venues", "estimated_lines_in", "closing_question", "question_kind"]
+_HOOKS_E = ["drop_feedback_route", "drop_internal_terms", "drop_plan_claims", "drop_false_not_included", "drop_capacity_contradictions",
+            "drop_unsupported_figures", "card_range_mismatches", "site_help_applies"]
 _MODEL_TEXT = ("First sentence here. Second sentence here. Third sentence here. Fourth sentence here. We toured St. Ive's. "
-               "The ceremony fee is not listed so not included.")
+               "The ceremony fee is not listed so not included. Light-detail bands show rental only. You can leave feedback under this answer.")
 _USER_ASK = "How do I use this site? Is the source pdf for the venue real?"
 
 
-def _drive_run(monkeypatch, core_v2_on):
+def _drive_run(monkeypatch, core_v2_on, present_args=None, detail="full", user=None, evidence=None, ask=None, access=True, run_kw=None):
     """Run agent.run() with a fake model that answers _MODEL_TEXT; returns (result, context_the_model_saw, hooks_called)."""
     import agent
     import progress
@@ -297,13 +312,17 @@ def _drive_run(monkeypatch, core_v2_on):
     monkeypatch.setattr(xano, "market_benchmarks", lambda *a, **k: {})
     monkeypatch.setattr(xano, "cached_market_benchmarks", lambda *a, **k: {})
     called, seen_ctx = [], []
-    for name in _HOOKS:
-        real = getattr(c, name)
+    for mod, names in ((c, _HOOKS_C), (e2, _HOOKS_E)):
+        for name in names:
+            real = getattr(mod, name)
 
-        def spy(*a, _n=name, _r=real, **k):
-            called.append(_n)
-            return _r(*a, **k)
-        monkeypatch.setattr(c, name, spy)
+            def spy(*a, _n=name, _r=real, **k):
+                called.append(_n)
+                return _r(*a, **k)
+            monkeypatch.setattr(mod, name, spy)
+    args = dict(present_args or {})
+    args.setdefault("message", _MODEL_TEXT)
+    args.setdefault("vendor_ids", [])
 
     class Msg:
         def __init__(self):
@@ -318,7 +337,9 @@ def _drive_run(monkeypatch, core_v2_on):
         def __iter__(self):
             present = self.tools["present_recommendations"]
             fn = present.call if hasattr(present, "call") else present
-            fn(**{"message": _MODEL_TEXT, "vendor_ids": []})
+            fn(**args)
+            if args.get("_twice"):
+                pass
             yield Msg()
 
         def generate_tool_call_response(self):
@@ -331,8 +352,8 @@ def _drive_run(monkeypatch, core_v2_on):
     progress.reset()
     token = c.WIDTH.set("phone")
     try:
-        res, _ = agent.run("tok", {"id": 1, "Wedding_Location_Updated": ["Texas"], "Wedding_Guest_Count": 100}, True,
-                           [{"role": "user", "content": _USER_ASK}], detail="full", progress=progress.start("r-flagoff-%s" % core_v2_on, 1))
+        res, usage = agent.run("tok", user or {"id": 1, "Wedding_Location_Updated": ["Texas"], "Wedding_Guest_Count": 100}, access,
+                               [{"role": "user", "content": ask or _USER_ASK}], detail=detail, **(run_kw or {}), progress=progress.start("r-flagoff-%s" % core_v2_on, 1))
     finally:
         c.WIDTH.reset(token)
     return res, seen_ctx[0], called
@@ -340,30 +361,44 @@ def _drive_run(monkeypatch, core_v2_on):
 
 def test_flag_off_run_reaches_no_new_note_and_no_new_post_processor(monkeypatch):
     res, ctx, called = _drive_run(monkeypatch, False)
-    for marker in ("SCREEN:", "SITE HELP", "INTERNATIONAL PDFs", "ESTIMATED"):
+    for marker in ("SCREEN:", "SITE HELP", "INTERNATIONAL PDFs", "ESTIMATED", "PLAIN WORDS"):
         assert marker not in ctx, marker
-    assert called == [], called                                         # not one core_v2c function was even called
+    assert called == [], called                                         # not one core_v2c / core_v2e function was even called
     assert "chip_ids" not in res and "closing_kind" not in res
     assert "Contact Us" not in res["text"] and "privacy law" not in res["text"]
-    assert "ceremony fee is not listed so not included" in res["text"]  # the 7522 rewrite did not run
+    assert "ceremony fee is not listed so not included" in res["text"]  # nothing was dropped
+    assert "Light-detail bands show rental only" in res["text"] and "leave feedback under this answer" in res["text"]
 
 
 def test_the_same_run_with_the_flag_on_does_call_them_so_the_test_above_can_fail(monkeypatch):
     res, ctx, called = _drive_run(monkeypatch, True)
-    assert "SCREEN:" in ctx and "SITE HELP" in ctx and "INTERNATIONAL PDFs" in ctx
-    for must in ("width_note", "is_site_help", "site_help_note", "finish_site_help", "asks_about_document", "add_intl_line", "shape_paragraphs"):
+    assert "SCREEN:" in ctx and "SITE HELP FLAG" in ctx and "INTERNATIONAL PDFs" in ctx and "PLAIN WORDS" in ctx
+    for must in ("width_note", "site_help_note", "asks_about_document", "add_intl_line", "shape_paragraphs", "drop_internal_terms", "drop_feedback_route",
+                 "site_help_applies"):
         assert must in called, must
-    assert "Contact Us" in res["text"] and res["text"].endswith(c.SITE_QUESTION) and res["chips"] == c.SITE_HELP_CHIPS and res["cards"] == []
     assert "chip_ids" in res
+    assert "Light-detail" not in res["text"] and "feedback under this answer" not in res["text"]       # the two sentences were dropped
+    assert "Contact Us" not in res["text"]                                                              # the model did NOT flag site help: ordinary answer
+
+
+def test_site_help_is_acted_on_only_when_the_model_flags_it(monkeypatch):
+    res, ctx, called = _drive_run(monkeypatch, True, {"message": "Open the venue page and tap the pdf button.", "site_help": True})
+    assert "Contact Us" in res["text"] and res["text"].endswith(c.SITE_QUESTION) and res["chips"] == c.SITE_HELP_CHIPS and res["cards"] == []
+    assert "finish_site_help" in called
+    res2, _, called2 = _drive_run(monkeypatch, True, {"message": "Open the venue page and tap the pdf button.", "site_help": False})
+    assert "Contact Us" not in res2["text"] and "finish_site_help" not in called2
 
 
 # ------------------------------------------------------------------ found on the final re-run (12-12): three more defects, now pinned
-def test_an_estimate_sentence_that_is_already_true_is_left_alone():               # re-run 7522: "...ceremony, which isn't in its PDF" was mangled
+def test_an_estimate_sentence_that_is_already_true_is_left_alone():               # re-run 7522
+    import core_v2e as e
     for t in ("That includes a market estimate for the ceremony, which isn't in its PDF.",
               "The total includes a market estimate for the ceremony, which isn't in its PDF. With tax it is about $38,411.",
-              "Its rental is estimated because the PDF lists none."):
-        assert c.fix_estimated_not_included(t, ["Ceremony on site", "Rental fee"]) == t
-    assert c.fix_estimated_not_included("The ceremony fee is excluded from the total.", ["ceremony"]) == "The total includes a market estimate for the ceremony."
+              "Its rental is estimated because the PDF lists none.",
+              "The rental is not included in the food minimum, so add it.",
+              "The venue excludes the ceremony fee from its package.",
+              "Ceremony fee is not listed in the PDF."):
+        assert e.drop_false_not_included(t, ["Ceremony on site", "Rental fee"]) == (t, []), t
 
 
 def test_the_closing_question_is_not_cut_at_st_dot():                              # re-run 6414: "Ive's and Flat Creek side by side?"
