@@ -397,7 +397,7 @@ def run_tool(name, args, token, user, *, access, xano, extra_ids=()):
             pays = pool.map(lambda c: _safe(xano.venue_pricing, token, c["vendor_id"], True), venues)
             priced = [(c, (p or {}).get("cost_inputs")) for c, p in zip(venues, pays)]
     res = compare_venues(user, guests, priced=priced, quotes=quotes, locked=not access, budget=d["budget"],
-                         saved_venue_count=len(venues))
+                         saved_venue_count=0 if from_chat else len(venues))   # nothing saved: the venues are the chat's, not the Saved list
     if from_chat:
         res["from_chat"] = True
         res["chat_names"] = [str(c.get("name")) for c in venues if c.get("name")]

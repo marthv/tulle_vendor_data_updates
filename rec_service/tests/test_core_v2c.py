@@ -88,8 +88,10 @@ def test_budget_chips_need_a_figure_or_not_sure():
 
 def test_ensure_question_appends_the_servers_step_only_when_missing():
     steps = [{"id": "breakdown", "chip": "Cost breakdown for The Prospect Park Boathouse"}]
-    t = c.ensure_question("It comes to about $35,280.", steps)
+    t = c.ensure_question("The Prospect Park Boathouse comes to about $35,280.", steps)
     assert t.endswith("Want the line-by-line cost for The Prospect Park Boathouse?")
+    assert c.ensure_question("It comes to about $35,280.", steps) == "It comes to about $35,280."     # a venue the reply never names (5540)
+    assert c.ensure_question("It comes to about $35,280.", steps, known=["The Prospect Park Boathouse"]).endswith("Boathouse?")
     assert c.ensure_question("Anything you want?", steps) == "Anything you want?"
     assert c.ensure_question("No step.", []) == "No step."
 
@@ -158,7 +160,7 @@ def test_lists_and_short_paragraphs_are_left_alone():
 
 
 def test_longest_paragraph_measure():
-    assert c.longest_paragraph("One. Two.\n\nA b c. D e. F g.") == (7, 3)
+    assert c.longest_paragraph("One. Two.\n\nAlpha beta gamma. Delta epsilon. Zeta eta.") == (7, 3)
 
 
 def test_agent_context_difference_is_one_small_note(monkeypatch):
@@ -269,7 +271,7 @@ def test_compare_with_nothing_saved_uses_the_chats_venues(monkeypatch):         
     plain = cost_tools.run_tool("compare_venues", {}, "tok", user, access=False, xano=fx)
     assert plain["widget"]["saved_venue_count"] == 0 and "from_chat" not in plain
     out = cost_tools.run_tool("compare_venues", {}, "tok", user, access=False, xano=fx, extra_ids=["V1", "V2"])
-    assert out["from_chat"] and out["chat_names"] == ["Venue V1", "Venue V2"] and out["widget"]["saved_venue_count"] == 2
+    assert out["from_chat"] and out["chat_names"] == ["Venue V1", "Venue V2"] and out["widget"]["saved_venue_count"] == 0
 
 
 def test_a_description_is_not_a_venue_name():                                      # "Water front venue"

@@ -2956,7 +2956,7 @@ def run(token, user, paid, messages, profile_override=None, memory_notes=None, o
     chips_out = final.get("chips") or []
     if config.CORE_V2:
         text = core_v2b.drop_seen_filler(core_v2b.phone_format(core_v2b.drop_day_prices(core_v2b.hedge_absence(core_v2.strip_generic_tail(text)))))
-        if not flags.get("core_steps") and not (text or "").rstrip().endswith("?"):   # no real next step and no question asked: no chips (rule 4)
+        if not flags.get("core_steps") and not core_v2c.closing_question(text):   # no real next step and no question asked: no chips (rule 4)
             chips_out = []
         # 12-12 finish round: accuracy fixes, then shape, then the closing question and the chips that answer it (core_v2c)
         _est = core_v2c.estimated_lines_in(evidence)
@@ -2967,16 +2967,19 @@ def run(token, user, paid, messages, profile_override=None, memory_notes=None, o
         for c in cards:
             if isinstance(c.get("reason"), str):
                 c["reason"] = core_v2c.fix_card_ranges(c["reason"], c.get("price_band") or c.get("estimate_band"))
-        _sts = list(states or []) + [str((c or {}).get("state") if not isinstance((c or {}).get("state"), list) else ",".join((c or {}).get("state")))
-                                     for c in list(cards) + list(seen.values())]
-        text = core_v2c.add_intl_line(text, last_user, [s for x in _sts for s in str(x).split(",")])
+        _vn = [(str((c or {}).get("name") or ""), str((c or {}).get("state") if not isinstance((c or {}).get("state"), list) else ",".join((c or {}).get("state"))))
+               for c in list(cards) + list(seen.values())]
+        # the venues THIS turn is about (named in the message, else in the reply), not every venue the chat ever showed
+        _scope = [s for st in core_v2c.scope_states(last_user, text, _vn) for s in str(st).split(",")]
+        text = core_v2c.add_intl_line(text, last_user, _scope, core_v2c.restated_in(evidence))
         if flags.get("site_help"):
             text = core_v2c.shape_paragraphs(core_v2c.finish_site_help(text, config.SUPPORT_CONTACT), core_v2c.WIDTH.get())
             chips_out, usage["chip_ids"] = list(core_v2c.SITE_HELP_CHIPS), ["answer:site"] * len(core_v2c.SITE_HELP_CHIPS)
             cards, pool = [], []
         else:
             text = core_v2c.shape_paragraphs(text, core_v2c.WIDTH.get())
-            text = core_v2c.ensure_question(text, flags.get("core_steps"))
+            _known = [c.get("name") for c in cards if c.get("name")]
+            text = core_v2c.ensure_question(text, flags.get("core_steps"), known=_known)
             _cov = {"compare"} if any(isinstance(w, dict) and w.get("type") == "venue_compare" for w in widgets) else set()
             if any(isinstance(w, dict) and w.get("type") == "cost_estimate" for w in widgets):
                 _cov.add("cost")
@@ -2984,7 +2987,7 @@ def run(token, user, paid, messages, profile_override=None, memory_notes=None, o
                 text, chips_out, steps=flags.get("core_steps"), history=core_v2.chips_in_messages(messages),
                 profile_guests=int(profile.get("Wedding_Guest_Count") or 0) if isinstance(profile, dict) else 0,
                 area_labels=[o["label"] for o in profile_questions_mod.area_options(
-                    [s for s in states if s in profile_questions_mod.CITIES_BY_STATE][:2])] if states else [], covered=_cov)
+                    [s for s in states if s in profile_questions_mod.CITIES_BY_STATE][:2])] if states else [], covered=_cov, known=_known)
         usage["closing_kind"] = core_v2c.question_kind(core_v2c.closing_question(text))
         usage["core_kind"] = flags.get("core_kind")
         usage["core_steps"] = [s.get("id") for s in flags.get("core_steps") or []]

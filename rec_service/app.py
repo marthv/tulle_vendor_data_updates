@@ -372,7 +372,7 @@ class RefineBody(BaseModel):
     ww: Optional[dict] = None     # 11-15 whole-wedding flow (whole_wedding.py): sent only by a page that can draw its
                                   # cards. {v, action?, category?, answers?, skip?, active?}. None = flow never runs.
     onboarding: bool = False      # 11-23: the sign-up flow's one question (REC_ONBOARDING): not counted as a free question
-    entry: str = Field("", max_length=12)      # 12-12: how the question was entered: "chip" | "typed" | other source ids (page's `via`); ids only
+    entry: str = Field("", max_length=24)      # 12-12: how the question was entered: "chip" | "typed" | other source ids (page's `via`); ids only
     chip_idx: int = -1                         # 12-12: which chip (0-based position among the chips shown) when entry == "chip"
     chip_id: str = Field("", max_length=24)    # 12-12: that chip's source id from the last answer's chip_ids ("step:breakdown", "answer:guests", "model")
 
