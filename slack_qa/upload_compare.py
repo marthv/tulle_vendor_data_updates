@@ -479,6 +479,46 @@ def compare(up: Upload, index: ListingIndex, pdfs, drive, all_pending: list[Uplo
     return Comparison(up, cat, cands, held, ex, index_read_at=at, repeat_of=repeat_of(up, all_pending or []))
 
 
+# --- saving the result on the upload's own row (Xano table 6, bot_* columns) -----------------------------------------
+EXACT_WORDS = {"exact": "exact", "not_exact": "not exact", "could_not": "could not check"}
+
+
+def check_fields(c: Comparison, now: float | None = None) -> dict:
+    """The six values saved on the upload row. Same facts as the Slack message, nothing personal.
+    More than one strong match is saved as "possible": the bot never picks one listing silently."""
+    if c.category_index is None or c.error:
+        label, vid, held = "could not check", "", None
+    elif not c.candidates:
+        label, vid, held = "none", "", None
+    else:
+        top = c.candidates[0]
+        strong = [x for x in c.candidates if x.label == "strong match"]
+        label = "possible" if len(strong) > 1 else top.label
+        vid = top.listing.vid
+        held = len((c.held or {}).get(vid, []))
+    return {"upload_id": c.up.id, "match_label": label, "match_vendor_id": vid, "held_pdf_count": held,
+            "exact_copy": EXACT_WORDS.get(c.exact.status, "could not check"), "repeat_of": c.repeat_of,
+            "checked_at": int((now if now is not None else time.time()) * 1000)}
+
+
+def write_check(c: Comparison, now: float | None = None) -> bool:
+    """POST the six values to Xano ep599 upload/bot_check (writes only the bot_* columns of that one row).
+    False on any refusal or failure; never raises."""
+    import appliers
+    sec = config.vendor_edit_secret()
+    if not sec:
+        log.warning("upload %s result not saved: no bot key configured", c.up.id)
+        return False
+    try:
+        res = appliers._post(config.vendor_edit_base() + "/upload/bot_check", {**check_fields(c, now), "secret": sec})
+    except Exception as e:  # noqa: BLE001
+        log.warning("upload %s result not saved (%s)", c.up.id, type(e).__name__)
+        return False
+    if not res.get("ok"):
+        log.warning("upload %s result not saved: %s", c.up.id, res.get("error"))
+    return bool(res.get("ok"))
+
+
 def render(c: Comparison) -> tuple[str, list[dict]]:
     """(fallback text, blocks). No buttons. Escaped for Slack; contains only fields of Upload (no personal data)."""
     up = c.up
@@ -592,10 +632,13 @@ class PostedStore:
         with self._lock:
             return self._load()
 
-    def put(self, uid, channel: str, ts: str, drive: bool = True) -> None:
+    def put(self, uid, channel: str, ts: str, drive: bool = True, written: bool | None = None) -> None:
+        """written: None = saving to Xano was not asked for; False = asked and failed (tried again later); True = saved."""
         with self._lock:
             d = self._load()
             d[str(uid)] = {"channel": channel, "ts": ts, "drive": bool(drive), "replied": False}
+            if written is not None:
+                d[str(uid)]["written"] = bool(written)
             self._save(d)
 
     def mark(self, uid, **flags) -> None:
@@ -608,7 +651,7 @@ class PostedStore:
 
 class UploadCompare:
     def __init__(self, slack, xano, pdfs=None, index: ListingIndex | None = None, drive="auto", store: PostedStore | None = None,
-                 clock=time.time):
+                 clock=time.time, writer=None):
         self.slack, self.xano = slack, xano
         self.pdfs = pdfs or XanoPdfSource(xano)
         self.index = index or ListingIndex()
@@ -618,6 +661,8 @@ class UploadCompare:
         self._mem: set[int] = set()
         self._replied_mem: set[int] = set()
         self._last_try: dict[int, float] = {}
+        self._last_write_try: dict[int, float] = {}
+        self.writer = writer or write_check                # (Comparison, now) -> bool; saves the result on the upload row
 
     def pending(self) -> list[Upload]:
         rows, _trunc = self.xano.rows(TABLE_PENDING)
@@ -644,10 +689,9 @@ class UploadCompare:
         return out
 
     def poll(self) -> list[str]:
-        if not config.upload_compare_slack():
-            return []
-        channel = config.upload_compare_channel()
-        if not channel:                                    # never posts anywhere unless a channel is configured
+        channel = config.upload_compare_channel() if config.upload_compare_slack() else ""
+        write = config.upload_compare_write()
+        if not channel and not write:                      # never posts anywhere unless a channel is configured
             return []
         try:
             ups = self.pending()
@@ -659,29 +703,70 @@ class UploadCompare:
             if len(posted) >= config.upload_compare_max_per_poll():
                 break
             try:
-                text, blocks = render(compare(u, self.index, self.pdfs, self.drive, ups))
+                c = compare(u, self.index, self.pdfs, self.drive, ups)
+                text, blocks = render(c)
             except Exception as e:  # noqa: BLE001
                 log.error("upload %s message could not be built (%s)", u.id, type(e).__name__)
                 continue
-            if cards.validate(blocks):
-                log.error("upload %s message invalid: %s", u.id, cards.validate(blocks))
-                continue
-            res = self.slack.post_blocks(channel, text, blocks)
+            res = {"ok": True, "channel": "", "ts": ""}    # no Slack channel: the result is only saved on the upload row
+            if channel:
+                if cards.validate(blocks):
+                    log.error("upload %s message invalid: %s", u.id, cards.validate(blocks))
+                    continue
+                res = self.slack.post_blocks(channel, text, blocks)
             if res.get("ok"):
                 self._mem.add(u.id)                        # remembered in memory first, so a failed save cannot re-post
                 posted.append(str(u.id))
+                written = self._write(c) if write else None
                 try:
-                    self.store.put(u.id, res.get("channel") or channel, res.get("ts"), drive=bool(u.drive_link))
+                    self.store.put(u.id, (res.get("channel") or channel) if channel else "", res.get("ts") or "",
+                                   drive=bool(u.drive_link), written=written)
                 except Exception as e:  # noqa: BLE001
                     log.error("upload %s posted but not saved (%s); stopping this poll", u.id, type(e).__name__)
                     break
             else:
                 log.warning("upload %s not posted: %s", u.id, res.get("error"))
+        if write:
+            try:
+                self.retry_writes(ups)
+            except Exception as e:  # noqa: BLE001
+                log.error("upload compare write retry failed (%s)", type(e).__name__)
         try:
             self.poll_drive(ups)
         except Exception as e:  # noqa: BLE001
             log.error("upload compare drive follow-up failed (%s)", type(e).__name__)
         return posted
+
+    def _write(self, c: Comparison) -> bool:
+        try:
+            return bool(self.writer(c, self.clock()))
+        except Exception as e:  # noqa: BLE001 - saving the result must never stop the poll
+            log.warning("upload %s result not saved (%s)", c.up.id, type(e).__name__)
+            return False
+
+    def retry_writes(self, ups: list[Upload]) -> list[str]:
+        """Uploads whose result could not be saved the first time (written is False): try again, at most once per
+        retry interval, until the row is gone or older than MAX_AGE_H. Entries from before this feature have no
+        "written" key and are left alone (no backfill)."""
+        by_id = {u.id: u for u in ups}
+        now = self.clock()
+        done = []
+        for key, st in self.store.all().items():
+            if st.get("written") is not False:
+                continue
+            uid = int(key)
+            u = by_id.get(uid)
+            age_h = (now - (u.submitted_ms or 0) / 1000) / 3600 if u is not None and u.submitted_ms else 0.0
+            if u is None or age_h > config.upload_compare_max_age_h():
+                self.store.mark(uid, written=None)
+                continue
+            if now - self._last_write_try.get(uid, 0) < config.upload_compare_drive_retry_s():
+                continue
+            self._last_write_try[uid] = now
+            if self._write(compare(u, self.index, self.pdfs, self.drive, ups)):
+                self.store.mark(uid, written=True)
+                done.append(str(uid))
+        return done
 
     def poll_drive(self, ups: list[Upload]) -> list[str]:
         """For messages posted before the file reached Drive: once the pending row has a Google_Drive_Link and the md5
@@ -709,6 +794,12 @@ class UploadCompare:
             self._last_try[uid] = now
             c = compare(u, self.index, self.pdfs, self.drive, ups)
             if not c.exact.md5_used:                        # file in Drive but md5 not readable (yet): try again later
+                continue
+            if config.upload_compare_write():               # the saved result now carries the md5 answer too
+                self.store.mark(uid, written=self._write(c))
+            if not st.get("channel") or not st.get("ts"):   # nothing was posted to Slack for this upload
+                self._replied_mem.add(uid)
+                self.store.mark(uid, replied=True)
                 continue
             text = f"Upload #{u.id}: exact-copy result now that the file is in Drive"
             blocks = [{"type": "section", "text": {"type": "mrkdwn", "text": cards.clip(

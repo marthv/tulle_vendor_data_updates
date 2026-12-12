@@ -67,7 +67,7 @@ async def lifespan(_app):
             except Exception:  # noqa: BLE001
                 log.exception("vendor review poll failed")
             try:
-                if config.upload_compare_slack():       # UPLOAD_COMPARE_SLACK=1 (+ UPLOAD_COMPARE_CHANNEL): one info-only message per new PDF upload
+                if config.upload_compare_slack() or config.upload_compare_write():   # UPLOAD_COMPARE_SLACK=1 (+ UPLOAD_COMPARE_CHANNEL): one info-only message per new PDF upload
                     import upload_compare
                     if getattr(sweeper, "_uc", None) is None:
                         sweeper._uc = upload_compare.UploadCompare(get_bot().slack, get_bot().xano)

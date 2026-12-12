@@ -402,6 +402,10 @@ def upload_compare_channel() -> str:   # UPLOAD_COMPARE_CHANNEL: where it posts.
     return _s("UPLOAD_COMPARE_CHANNEL")
 
 
+def upload_compare_write() -> bool:    # UPLOAD_COMPARE_WRITE=1 -> the result is also saved on the upload's own row (table 6
+    return _flag("UPLOAD_COMPARE_WRITE", False)   # bot_* columns, Xano ep599 upload/bot_check). OFF by default. Works without Slack.
+
+
 def upload_compare_max_per_poll() -> int:   # a flood guard
     return int(_f("UPLOAD_COMPARE_MAX_PER_POLL", 5))
 

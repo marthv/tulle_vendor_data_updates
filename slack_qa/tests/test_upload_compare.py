@@ -502,3 +502,110 @@ def test_dst_switch_days():
     assert "EDT" in uc.fmt_received(_wall_ms(2026, 3, 8, 3, 0))
     assert "EDT" in uc.fmt_received(_wall_ms(2026, 11, 1, 1, 59))
     assert "EST" in uc.fmt_received(_wall_ms(2026, 11, 1, 2, 0))
+
+
+# --- saving the result on the upload row (UPLOAD_COMPARE_WRITE) -----------------------------------------------------
+class RecWriter:
+    def __init__(self, ok=True):
+        self.ok, self.calls = ok, []
+
+    def __call__(self, c, now=None):
+        self.calls.append(uc.check_fields(c, now))
+        return self.ok
+
+
+def test_check_fields_cover_the_four_outcomes_and_hold_nothing_personal():
+    c, *_ = run(row(), FakePdfs({"V1": [pdf("V1", FID_A), pdf("V1", FID_B)]}), None)
+    f = uc.check_fields(c, NOW)
+    assert f == {"upload_id": 1, "match_label": "strong match", "match_vendor_id": "V1", "held_pdf_count": 2,
+                 "exact_copy": f["exact_copy"], "repeat_of": None, "checked_at": int(NOW * 1000)}
+    assert f["exact_copy"] in ("exact", "not exact", "could not check")
+    c, *_ = run(row(name="Nowhere Manor", address="5 Test St, Boise, ID"))
+    assert uc.check_fields(c, NOW)["match_label"] == "none" and uc.check_fields(c, NOW)["held_pdf_count"] is None
+    c, *_ = run(row(category="Stationery"))
+    assert uc.check_fields(c, NOW)["match_label"] == "could not check"
+    c, *_ = run(row(name="Oak Barn", address="9 Test Ln, Houston, TX"))        # two listings fit: never pick one silently
+    if len([x for x in c.candidates if x.label == "strong match"]) > 1:
+        assert uc.check_fields(c, NOW)["match_label"] == "possible"
+    blob = json.dumps(uc.check_fields(run(row())[0], NOW))
+    assert PERSON not in blob and EMAIL not in blob
+
+
+def test_write_is_off_by_default(monkeypatch):
+    on()
+    p, slack, _ = make([row()])
+    p.writer = RecWriter()
+    assert p.poll() == ["1"] and p.writer.calls == []
+    assert "written" not in p.store.get(1)
+
+
+def test_write_on_saves_once_alongside_the_slack_message(monkeypatch):
+    on()
+    monkeypatch.setenv("UPLOAD_COMPARE_WRITE", "1")
+    p, slack, _ = make([row()])
+    p.writer = RecWriter()
+    assert p.poll() == ["1"] and len(slack.posts) == 1 and len(p.writer.calls) == 1
+    assert p.writer.calls[0]["upload_id"] == 1 and p.store.get(1)["written"] is True
+    assert p.poll() == [] and len(p.writer.calls) == 1                # not written again
+
+
+def test_write_works_with_slack_off(monkeypatch):
+    monkeypatch.setenv("UPLOAD_COMPARE_WRITE", "1")                    # no Slack flag, no channel
+    p, slack, _ = make([row()])
+    p.writer = RecWriter()
+    assert p.poll() == ["1"] and slack.posts == [] and len(p.writer.calls) == 1
+    assert p.store.get(1)["channel"] == "" and p.store.get(1)["written"] is True
+
+
+def test_failed_write_is_retried_later_and_never_blocks_the_message(monkeypatch):
+    on()
+    monkeypatch.setenv("UPLOAD_COMPARE_WRITE", "1")
+    p, slack, _ = make([row(submitted=int((NOW - 60) * 1000))])
+    p.writer = RecWriter(ok=False)
+    assert p.poll() == ["1"] and len(slack.posts) == 1 and p.store.get(1)["written"] is False
+    n = len(p.writer.calls)
+    p.poll()
+    assert len(p.writer.calls) <= n + 1                               # at most one try per retry interval
+    p.writer.ok = True
+    p.clock = lambda: NOW + 700
+    p.poll()
+    assert p.store.get(1)["written"] is True and len(slack.posts) == 1
+
+
+def test_writer_that_raises_does_not_stop_the_poll(monkeypatch):
+    on()
+    monkeypatch.setenv("UPLOAD_COMPARE_WRITE", "1")
+    p, slack, _ = make([row(id=1), row(id=2, name="Oak Barn", address="9 Test Ln, Houston, TX")])
+
+    def boom(c, now=None):
+        raise RuntimeError("x")
+    p.writer = boom
+    assert p.poll() == ["1", "2"] and len(slack.posts) == 2
+
+
+def test_drive_arrival_rewrites_the_saved_result(monkeypatch):
+    monkeypatch.setenv("UPLOAD_COMPARE_WRITE", "1")
+    p, slack, xano, drive = _drive_arrives_setup()
+    p.writer = RecWriter()
+    p.poll()
+    xano._rows = [row(id=1, submitted=int((NOW - 60) * 1000), size=1000, link=drive_link(FID_NEW))]
+    drive.metas[FID_NEW] = ("m-held", 1000)
+    p.clock = lambda: NOW + 700
+    p.poll()
+    assert [c["exact_copy"] for c in p.writer.calls][-1] == "exact" and len(p.writer.calls) == 2
+
+
+def test_write_check_posts_only_the_six_values_and_the_key(monkeypatch):
+    import appliers
+    sent = {}
+    monkeypatch.setenv("VENDOR_EDIT_SECRET", "test-key")
+    monkeypatch.setattr(appliers, "_post", lambda url, body, **k: sent.update(url=url, body=body) or {"ok": True})
+    c, *_ = run(row(), FakePdfs({"V1": [pdf("V1", FID_A)]}), None)
+    assert uc.write_check(c, NOW) is True
+    assert sent["url"].endswith("/upload/bot_check")
+    assert set(sent["body"]) == {"upload_id", "match_label", "match_vendor_id", "held_pdf_count", "exact_copy",
+                                 "repeat_of", "checked_at", "secret"}
+    monkeypatch.setattr(appliers, "_post", lambda url, body, **k: {"ok": False, "error": "nope"})
+    assert uc.write_check(c, NOW) is False
+    monkeypatch.delenv("VENDOR_EDIT_SECRET")
+    assert uc.write_check(c, NOW) is False
