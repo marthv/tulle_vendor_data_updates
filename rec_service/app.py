@@ -1331,6 +1331,7 @@ def _lookup_fast(token, user, text, last_assistant="", chat_id=0, tracker=None, 
                          else "%s, %s" % (o["name"], _place_label(o)) for o in others]
         if config.CORE_V2:      # 12-12: the reply ends with the question its chips answer
             text_out, chips = core_v2c.lookup_close(text_out, chips, ALSO_HAVE in text_out)
+            text_out = core_v2c.shape_paragraphs(text_out, core_v2c.WIDTH.get())      # same paragraph rule as a model answer
         if card.get("state"):
             filters = {"states": [_state1(card["state"])]}
     elif status == "choices":
