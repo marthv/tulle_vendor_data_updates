@@ -90,12 +90,12 @@ async def lifespan(_app):
             stop_sweep.wait(60)
     if os.environ.get("QA_SWEEP_ON_START", "1").strip().lower() not in ("0", "false", "no", "off"):
         get_bot()                                  # one store per process: built here, not in a race
+        try:                                       # whatever DEDUPE_SWEEP says: a cut-off, errored or expired sweep's unposted cards are put away; switch off = all of them
+            import dedupe_sweep
+            dedupe_sweep.startup(get_bot().store)
+        except Exception:  # noqa: BLE001
+            log.exception("sweep start-up clean-up failed")
         if config.dedupe_sweep():                  # DEDUPE_SWEEP=1: "@Tulle Bot sweep duplicates" starts the sweep in its own thread (it takes minutes)
-            try:
-                import dedupe_sweep
-                dedupe_sweep.startup(get_bot().store)      # a sweep a restart cut off: its unposted cards are put away so the pairs can be suggested again
-            except Exception:  # noqa: BLE001
-                log.exception("sweep start-up clean-up failed")
             def _sweep_start(chan, thread, user):
                 import dedupe_sweep
                 b = get_bot()

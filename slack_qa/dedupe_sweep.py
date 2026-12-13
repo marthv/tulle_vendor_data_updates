@@ -37,6 +37,7 @@ EXPIRE_S = 7 * 86400           # a review list older than this is gone; its unpo
 _now = time.time               # patched in tests
 _sleep = time.sleep
 _PEOPLE = 0                    # clicks being handled right now; the sweep's checks wait for them (F6)
+_PLOCK = threading.Lock()      # its own small lock: counting a click never waits for the sweep's (L3)
 _LOCK = threading.RLock()
 _ALL_RUNNING: set = set()
 # group key -> (label, may a pair in it ever be approved all at once). Which pairs actually may is decided from what each pair PASSED (pair_info), never from
@@ -111,12 +112,12 @@ class person_click:
     """Wrap a person's button click: while any is being handled, the sweep's checks wait (a person's price check or Approve goes first)."""
     def __enter__(self):
         global _PEOPLE
-        with _LOCK:
+        with _PLOCK:
             _PEOPLE += 1
 
     def __exit__(self, *a):
         global _PEOPLE
-        with _LOCK:
+        with _PLOCK:
             _PEOPLE = max(0, _PEOPLE - 1)
 
 
@@ -131,9 +132,13 @@ def wait_for_people(max_s: float = 300.0) -> float:
 
 # ---- review lists: keep, expire, put away (F5) ------------------------------------------------------------------------------------
 def put_away(store, pids, note: str) -> int:
-    """Unposted open cards of a sweep are put away (post_failed) so the pairs can be suggested again. Posted cards (they have a message) are left alone."""
+    """Unposted open cards of a sweep are put away (post_failed) so the pairs can be suggested again. Posted cards (they have a message) are left alone.
+    One store write for the whole batch; never called while holding the sweep lock (L3)."""
+    pids = [x for x in (pids or []) if x]
+    if hasattr(store, "void_unposted"):
+        return store.void_unposted(pids, note)
     n = 0
-    for pid in pids or []:
+    for pid in pids:
         p = store.get(pid)
         if p and p.get("status") == "pending" and not p.get("ts"):
             _void(store, pid, note)
@@ -143,35 +148,38 @@ def put_away(store, pids, note: str) -> int:
 
 def save_review(store, sid: str, **fields) -> None:
     """Write (merge into) this sweep's review entry NOW, so a restart mid-sweep still knows which cards it made. Entries past 5, or older than 7 days, expire:
-    their unposted cards are put away."""
+    their unposted cards are put away (after the lock is let go)."""
+    gone_cards = []
     with _LOCK:
         revs = dict(store.meta(REVIEWS_KEY) or {})
         revs[sid] = dict(revs.get(sid) or {"groups": {}, "created": [], "posted": False, "t": _now()}, **fields)
         gone = [k for k in revs if k != sid and _now() - float(revs[k].get("t") or 0) > EXPIRE_S]
         gone += [k for k in sorted(revs, key=lambda k: revs[k].get("t", 0))[:-5] if k not in gone and k != sid]
         for k in gone:
-            e = revs.pop(k)
-            put_away(store, e.get("created"), "sweep: its review list expired; the pair can be suggested again")
+            gone_cards += revs.pop(k).get("created") or []
         store.set_meta(REVIEWS_KEY, revs)
+    put_away(store, gone_cards, "sweep: its review list expired; the pair can be suggested again")
 
 
 def startup(store) -> int:
-    """At start-up: a sweep a restart cut off is closed ('interrupted'), its lists that were never fully posted are dropped and their unposted cards put
-    away; lists past their time expire. Returns the number of cards put away."""
-    n = 0
+    """At start-up, whatever DEDUPE_SWEEP says (L2). Switch ON: a sweep a restart cut off is closed ('interrupted'); lists never fully posted, lists of a run left
+    'running' or 'error', and lists past their time are dropped and their unposted cards put away. Switch OFF: every list is closed and every unposted sweep card
+    put away (their buttons would only answer 'switched off'). Returns the number of cards put away."""
+    cards_away, why = [], "sweep: cut off or expired; the pair can be suggested again"
     with _LOCK:
         cur = store.meta(RUN_KEY)
         revs = dict(store.meta(REVIEWS_KEY) or {})
+        off = not config.dedupe_sweep()
+        bad = cur.get("id") if isinstance(cur, dict) and cur.get("status") in ("running", "error") else None
         if isinstance(cur, dict) and cur.get("status") == "running":
             store.set_meta(RUN_KEY, dict(cur, status="interrupted"))
-            e = revs.get(cur.get("id"))
-            if e is not None and not e.get("posted"):
-                n += put_away(store, e.get("created"), "sweep: cut off by a restart; the pair can be suggested again")
-                revs.pop(cur.get("id"))
-        for k in [k for k in revs if _now() - float(revs[k].get("t") or 0) > EXPIRE_S]:
-            n += put_away(store, revs.pop(k).get("created"), "sweep: its review list expired; the pair can be suggested again")
-        store.set_meta(REVIEWS_KEY, revs)
-    return n
+        for k in list(revs):
+            e = revs[k]
+            if off or k == bad or not e.get("posted") or _now() - float(e.get("t") or 0) > EXPIRE_S:
+                cards_away += revs.pop(k).get("created") or []
+        if len(revs) != len(store.meta(REVIEWS_KEY) or {}):
+            store.set_meta(REVIEWS_KEY, revs)
+    return put_away(store, cards_away, why)
 
 
 def sweep_claimed(store, day: str) -> int:
@@ -273,6 +281,11 @@ def run(bot, it, chan: str, thread: str | None, user: str = "", now=None) -> str
     except Exception:  # noqa: BLE001 - the claim must never stay stuck
         log.exception("sweep failed")
         end(store, sid, "error")
+        try:                                   # L1: the pairs this sweep made must not stay blocked
+            e = (store.meta(REVIEWS_KEY) or {}).get(sid) or {}
+            put_away(store, e.get("created"), "sweep: stopped with an error; the pair can be suggested again")
+        except Exception:  # noqa: BLE001
+            log.exception("sweep clean-up after an error failed")
         try:
             slack.post_message(chan, "The duplicate sweep stopped with an error. Nothing was merged after the error; look at the log.", thread_ts=thread)
         except Exception:  # noqa: BLE001

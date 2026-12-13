@@ -500,3 +500,57 @@ def test_f7_a_group_is_capped_at_five_messages_and_the_rest_waits(S, monkeypatch
     assert len(away) == 20                                              # the pairs that did not fit can be suggested again
     out = S.it.handle(click(cards.ACTION_SWEEP_ALL, f"{sid}|pdf", user=OWNER, ts="1.1"))
     assert out.startswith("sweep:all:") and len(S.ep.payloads) <= 50      # Approve all never reaches the pairs that were not shown
+
+
+# ---- round 4 leftovers (L1-L3) ---------------------------------------------------------------------------------------------------
+def test_l1_an_exception_partway_puts_the_sweeps_unposted_cards_away(S, monkeypatch):
+    go(monkeypatch)
+    ids = [S.add(1, pdf=dict(CLEAN_PDF, cant=1)), S.add(2, pdf=dict(CLEAN_PDF, cant=1))]
+    monkeypatch.setattr(ds, "summary_text", lambda *a, **k: (_ for _ in ()).throw(RuntimeError("summary")))
+    assert S.sweep() == "sweep:error"
+    assert S.store.meta(ds.RUN_KEY)["status"] == "error"
+    assert {S.store.get(i)["status"] for i in ids} == {"post_failed"}
+
+
+def test_l1_startup_cleans_a_run_left_in_error_and_lists_never_fully_posted(S, monkeypatch):
+    go(monkeypatch)
+    a, b = S.add(1, pdf=dict(CLEAN_PDF, cant=1)), S.add(2, pdf=dict(CLEAN_PDF, cant=1))
+    S.store.set_meta(ds.RUN_KEY, {"id": "swE", "status": "error", "t": 1})
+    S.store.set_meta(ds.REVIEWS_KEY, {"swE": {"groups": {}, "created": [a], "posted": True, "t": ds._now()},
+                                      "swN": {"groups": {}, "created": [b], "posted": False, "t": ds._now()}})
+    assert ds.startup(S.store) == 2
+    assert {S.store.get(a)["status"], S.store.get(b)["status"]} == {"post_failed"} and S.store.meta(ds.REVIEWS_KEY) == {}
+
+
+def test_l2_with_the_switch_off_startup_puts_away_every_unposted_sweep_card_and_closes_the_lists(S, monkeypatch):
+    go(monkeypatch)
+    ids = [S.add(1, pdf=dict(CLEAN_PDF, cant=1)), S.add(2, pdf=dict(CLEAN_PDF, cant=1))]
+    S.sweep()
+    assert S.store.meta(ds.REVIEWS_KEY)
+    monkeypatch.delenv("DEDUPE_SWEEP")
+    assert ds.startup(S.store) == 2
+    assert {S.store.get(i)["status"] for i in ids} == {"post_failed"} and S.store.meta(ds.REVIEWS_KEY) == {}
+
+
+def test_l3_counting_a_click_never_waits_for_the_sweep_lock_and_put_away_is_one_write(S, monkeypatch):
+    import threading
+    got = []
+    with ds._LOCK:                                                    # the sweep lock is held (a long clean-up)
+        t = threading.Thread(target=lambda: (ds.person_click().__enter__(), got.append(ds._PEOPLE), ds.person_click().__exit__()))
+        t.start()
+        t.join(2)
+        assert not t.is_alive() and got                               # the click was counted without it
+    ds._PEOPLE = 0
+    ids = [S.add(i, pdf=dict(CLEAN_PDF, cant=1)) for i in range(1, 8)]
+    saves = []
+    real = S.store._save
+    monkeypatch.setattr(S.store, "_save", lambda: (saves.append(1), real())[1])
+    assert ds.put_away(S.store, ids, "x") == 7 and len(saves) == 1
+
+
+def test_a_mention_counts_as_a_persons_action_for_the_yield():
+    import bot as botmod
+    seen = []
+    b = botmod.Bot.__new__(botmod.Bot)
+    b.handle = lambda payload: seen.append(ds._PEOPLE) or "x"
+    assert b.handle_safe({}) == "x" and seen == [1] and ds._PEOPLE == 0

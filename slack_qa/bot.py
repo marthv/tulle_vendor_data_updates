@@ -153,7 +153,9 @@ class Bot:
     # --- entry point -------------------------------------------------------------------------------------
     def handle_safe(self, payload: dict) -> str:
         try:
-            out = self.handle(payload)
+            import dedupe_sweep
+            with dedupe_sweep.person_click():             # a mention ("merge V1 and V2", "find duplicates") is a person's action: a running sweep waits
+                out = self.handle(payload)
         except Exception:  # noqa: BLE001 - background task: log, never raise
             log.exception("handler failed")
             out = "error"

@@ -239,6 +239,21 @@ class Store:
         self._log({"event": to, "id": pid, "user": user, **{k: v for k, v in fields.items() if k != "payload"}})
         return out, ""
 
+    def void_unposted(self, pids, note: str) -> int:
+        """Put away (post_failed) every still-pending card of `pids` that was never posted, in ONE store write. Returns how many."""
+        n = 0
+        with self._lock:
+            for pid in pids or []:
+                p = self._data["proposals"].get(pid)
+                if p and p.get("status") == "pending" and not p.get("ts"):
+                    p["status"], p["status_at"], p["result_text"] = "post_failed", _now(), note
+                    n += 1
+            if n:
+                self._save()
+        if n:
+            self._log({"event": "post_failed", "id": "*", "user": "bot", "count": n, "result_text": note})
+        return n
+
     def set_pdf_check(self, pid: str, result: dict) -> tuple[dict | None, str]:
         """Attach / replace the duplicate-PDF result, only while the merge hasn't run."""
         with self._lock:
