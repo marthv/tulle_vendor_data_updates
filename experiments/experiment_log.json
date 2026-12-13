@@ -7801,6 +7801,18 @@
       ],
       "source": "tulle_vendor_data_updates main 9483c7a + ww-planner-chat main 836ff6b",
       "ref": ".claude/decisions_2026-12-10/ASSISTANT_COMPARE_ONLYDATA.md and _QA.md"
+    },
+    {
+      "date": "2026-12-13",
+      "what": "WeWeb production publish ~04:00 UTC (cacheVersion 1464, main-5mofpTf8.js), verified on the live files: (1) purchase-complete page: the Meta Purchase step now also sends a SHA-256 hashed email and hashed account id to Meta via fbq init advanced matching before the Purchase event (data-side only; purchase counting, eventID and Mixpanel unchanged). Privacy policy paragraph added in Termly by the owner the same day. (2) Sign Up page: submit guard live (form submit is blocked until the email code is verified; onload workflow 1874dc78). 'Sign Up Updated' page is not guarded. (3) Vendor profile component (vendor quick wins from Kate and Des feedback): landing steps and CTA in the hero, pricing wording, 'starting price shows once a pricing guide or past quote is on file'. Same day, outside the publish: Meta ads - the three lookalike ads were moved to copies of their creatives with utm_term={{adset.name}} added (back in Meta review; may restart learning; about $6 spent before); Xano ep93 now also returns the boolean 'restated' for PDFs (no visible change).",
+      "affects": [
+        "payment_funnel",
+        "signup_funnel",
+        "ads_attribution",
+        "vendor_portal"
+      ],
+      "source": "WeWeb production publish (owner); Meta Ads change and Xano ep93 (owner yes)",
+      "ref": "live /data/d9af3a12-....json (external_id), /data/4a9de110-....json (__ttCodeOk), wwElement-BzjOps96.js; tulletogether/.claude/ops_2026-12-01/DESIGN_PROGRAMME.md 12-13 entries"
     }
   ]
 }
