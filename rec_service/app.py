@@ -1120,9 +1120,18 @@ def _find_and_price(q, token, full, prefer=()):
             other = lookup.certain(q, lookup.resolve(q, lookup.find(q, lambda term: xano.name_search(term, token)), prefer))
             if other["status"] in ("found", "best") and lookup.holds_all(q, other["matches"][0]):
                 res = other
+        if q.get("namefix") and res["status"] == "not_found":
+            # REC_LOOKUP_NAME_FIXES: "Le Force DJ", "flower fields st James": the vendor word may be part of a venue's name
+            retry = dict(q, category="", dym=False)
+            raw = lookup.find(retry, lambda term: xano.name_search(term, token), spell=False)
+            vres = lookup.name_fix(q, dict(raw, status="not_found", matches=[]), vendor_retry=True)
+            if vres["status"] in ("found", "dym"):
+                res = lookup.resolve(q, vres, prefer) if vres["status"] == "found" else vres
         res.pop("pool", None)
     else:
         res = lookup.certain(q, lookup.resolve(q, lookup.find(q, lambda term: xano.name_search(term, token)), prefer))
+        if q.get("namefix"):
+            res = lookup.name_fix(q, res)
         venue_res = res
         asked = lookup.did_you_mean(q, venue_res, prefer) if q.get("v3") and res["status"] == "not_found" else None
         if asked and asked["status"] == "dym" and not lookup.destination_in(q["name"]):
@@ -1258,6 +1267,8 @@ def _lookup_fast(token, user, text, last_assistant="", chat_id=0, tracker=None, 
         return None          # REC_GAP_KIND_GUARD: "videographer in philadelphia" is a search, not a vendor named "videographer"
     if config.LOOKUP_OWN_NAME_PLACE:
         q["own_name"] = True     # place_fix: a place word that is part of the venue's own name is not a place
+    if config.LOOKUP_NAME_FIXES:
+        lookup.apply_name_fixes(q)   # REC_LOOKUP_NAME_FIXES: lookup.py rules 1-5 (see the block at the end of lookup.py)
     t0 = time.time()
     full = xano.beta_member(user)    # FULL detail = full members, exactly as agent.run's detail="full"
     try:

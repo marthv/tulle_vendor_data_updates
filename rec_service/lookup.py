@@ -92,15 +92,34 @@ def _distinctive(s):
     return [t for t in tokens(s) if t not in GENERIC]
 
 
-def joined_match(query, name):
+FIX_JOIN_MIN_CHARS = 5                      # REC_LOOKUP_NAME_FIXES: "d vine" -> "dvine" (D'Vine Grace Vineyard) is 5 letters
+_NAME_PREFIX = {"le", "la", "el", "il"}     # REC_LOOKUP_NAME_FIXES: "Le Force" -> "LeForce": these stay in a joined name
+
+
+def _v2(q):
+    """The q["v2"] switch as given: True (joined words) or "fix" (REC_LOOKUP_NAME_FIXES), False when absent."""
+    return q.get("v2") or False
+
+
+def _jtokens(s, fix):
+    """tokens(), but under fix the name-prefix words ("le", "la", "el", "il") are kept so they can be joined."""
+    if not fix:
+        return tokens(s)
+    return [t for t in norm(s).split() if t not in STOP or t in _NAME_PREFIX]
+
+
+def joined_match(query, name, fix=False):
     """True when the query's 2+ distinctive words, joined, equal a run of whole consecutive words of the name."""
-    qd = _distinctive(query)
+    fix = fix == "fix"
+    qd = [t for t in _jtokens(query, fix) if t not in GENERIC]
     if len(qd) < JOIN_MIN_WORDS:
         return False
     want = "".join(qd)
-    if len(want) < JOIN_MIN_CHARS:
+    if len(want) < (FIX_JOIN_MIN_CHARS if fix else JOIN_MIN_CHARS):
         return False
-    ct = tokens(name)
+    ct = _jtokens(name, fix)
+    if fix and any(t in GENERIC and not _best(t, ct, 0.9) for t in _jtokens(query, True)):
+        return False         # "d vine VINEYARD" is not "D'Vine Cuisine": a type word they typed must be in the name too
     for i in range(len(ct)):
         run = ""
         for j in range(i, len(ct)):
@@ -135,7 +154,7 @@ def score(query, name, location="", v2=False):
     # in "The Harold Pratt House and Peterson Hall"; "Royal Palm" in "royal palm mansion") is a near-certain match.
     if len(cd) >= 2 and not extra and " %s " % " ".join(cd) in " %s " % " ".join(qd):
         base = max(base, 0.9)
-    if v2 and joined_match(query, name):
+    if v2 and joined_match(query, name, v2):
         base = max(base, 0.9)
     return base
 
@@ -145,7 +164,7 @@ def strong(query, name, v2=False):
     A one-word message with no lookup cue must be this strong: "Khols" -> Kohl Mansion yes, "summer" -> Summerour no."""
     qt, ct = tokens(query), tokens(name)
     qd = [t for t in qt if t not in GENERIC] or qt
-    if v2 and joined_match(query, name):
+    if v2 and joined_match(query, name, v2):
         return True
     return bool(qd and ct) and all(_best(t, ct, 0.9) for t in qd)
 
@@ -591,6 +610,14 @@ def first_queries(name, alt_name="", v2=False):
         qs = list(dict.fromkeys(qs))
         if joined not in qs:
             qs = qs[:5] + [joined]
+    if v2 == "fix":
+        # REC_LOOKUP_NAME_FIXES: the joined spelling of "d vine" / "le force" (5+ letters, name-prefix words kept) is
+        # searched too: the listing is one word ("LeForce", "Dvine").
+        for n in (name, alt_name):
+            jd = [t for t in _jtokens(n, True) if t not in GENERIC]
+            jw = "".join(jd[:2]) if len(jd) > 2 else "".join(jd)
+            if len(jd) >= JOIN_MIN_WORDS and len(jw) >= FIX_JOIN_MIN_CHARS and jw not in qs:
+                qs = qs[:5] + [jw]
     return list(dict.fromkeys(qs))[:6]
 
 
@@ -608,7 +635,7 @@ def _rank(rows, q):
         vid = r.get("vendor_id")
         if not vid:
             continue
-        v2 = bool(q.get("v2"))
+        v2 = _v2(q)
         s = max(score(q["name"], r.get("name"), q.get("location"), v2),
                 score(q["name"], r.get("google_name"), q.get("location"), v2))
         if q.get("alt_name"):
@@ -650,7 +677,7 @@ def _promote_single(q, status, matches):
         return status, matches
     m = matches[0]
     names = [q.get("name") or ""] + ([q["alt_name"]] if q.get("alt_name") else [])
-    v2 = bool(q.get("v2"))
+    v2 = _v2(q)
     if any(strong(n, m.get("name"), v2) or strong(n, m.get("google_name"), v2) for n in names if n):
         return "found", matches
     return status, matches
@@ -681,7 +708,7 @@ def find(q, search, workers=6, spell=True, quick=False):
         if terms and len(errors) == len(terms):
             raise LookupFailed(str(errors[0])[:200])
 
-    terms = first_queries(q["name"], q.get("alt_name"), bool(q.get("v2")))
+    terms = first_queries(q["name"], q.get("alt_name"), _v2(q))
     if quick:          # the name as typed, one search, no spelling rounds
         terms = terms[:1]
     if not terms:
@@ -722,7 +749,7 @@ def find(q, search, workers=6, spell=True, quick=False):
            # the venue log's best match + alternatives (2026-11-18; read only by venue_log)
            "ranked": [{"vendor_id": r.get("vendor_id"), "name": r.get("name"), "state": _st(r.get("state")),
                        "score": round(s, 3)} for s, r in ranked[:4]]}
-    if q.get("dym"):
+    if q.get("dym") or q.get("namefix"):
         out["pool"] = _unique(rows)
     return out
 
@@ -779,13 +806,13 @@ def resolve(q, res, prefer_states=()):
             return dict(res, status="not_found", matches=[])
         ms = here
     names = [n for n in (q.get("name"), q.get("alt_name")) if n]
-    v2 = bool(q.get("v2"))
+    v2 = _v2(q)
     if not any(strong(n, m.get("name"), v2) or strong(n, m.get("google_name"), v2) for m in ms for n in names):
         return dict(res, status="not_found", matches=[])
     # Every word they typed, the venue-type word included ("Ashton GARDENS"): those matches beat ones sharing only the
     # distinctive word (2026-11-07 live: "Ashton gardens" listed Ashton Farm and Ashton Place as matches).
     full = [m for m in ms if any(all(_best(t, tokens(m.get(f) or ""), 0.9) for t in tokens(n))
-                                 or (v2 and joined_match(n, m.get(f) or ""))
+                                 or (v2 and joined_match(n, m.get(f) or "", v2))
                                  for n in names for f in ("name", "google_name"))]
     if full:
         ms = full
@@ -1167,7 +1194,7 @@ def place_fix(q, res, prefer_states=()):
         return res
     top = res["matches"][0]
     names = [n for n in (q.get("name"), q.get("alt_name")) if n]
-    v2 = bool(q.get("v2"))
+    v2 = _v2(q)
 
     def holds(m):
         if q.get("v3"):      # an exact name somewhere else is never swapped for a lookalike near them
@@ -1186,6 +1213,8 @@ def place_fix(q, res, prefer_states=()):
         where = ", ".join(s for s in prefer_states if s)
     if inside(top):
         return res
+    if q.get("namefix") and place and _own_name_place(q, top):
+        return res           # REC_LOOKUP_NAME_FIXES: "Pleasantdale, Chateau", "Naninas in the park": the "place" is the name's tail
     if (q.get("v3") or q.get("own_name")) and place and not q.get("location") and any(key(q.get(k)) and key(q[k]) == key(top.get("name")) for k in ("full", "name")):
         return res           # the "place" is part of the venue's own name
     pool = [m for m in (res.get("pool") or []) + list(res["matches"]) if m.get("vendor_id") != top.get("vendor_id")]
@@ -1193,3 +1222,115 @@ def place_fix(q, res, prefer_states=()):
     if here:
         return dict(res, status="best", matches=[here[0], top], place_fixed=True)
     return dict(res, status="elsewhere", matches=[top], elsewhere_of=where, typed_place=bool(place))
+
+
+# ---------------------------------------------------------------- REC_LOOKUP_NAME_FIXES (2026-12-13)
+# Venues that ARE listed and visible were answered "we don't have it" / "We don't have one in <place>" (table 91, 12-13
+# review: 9 of 25 sampled misses). Every rule below runs only when q["namefix"] is set; nothing here is reached otherwise.
+#   1. joined words from 5 letters, and "le"/"la"/"el"/"il" kept in a joined name  ("d vine" = D'Vine, "le force" = LeForce)
+#   2. the tail of the typed name read as a place is the name's own ("Pleasantdale, Chateau"; "Naninas in the park")
+#   3. a vendor word at the start ("flower fields", "le force dj") no longer hides a venue whose name holds it
+#   4. "<name> <town>" where the town is the venue's own ("flower fields st James" = Flowerfield, St James)
+#   5. a match that rests only on a type word ("Inn" of "Inn at Millrace Pond") is not a match
+
+def _ntoks(s):
+    """Word tokens of a name or typed text, stop words dropped."""
+    return tokens(s)
+
+
+def _own_name_place(q, top):
+    """The typed name plus the part read as its place spells the venue's own name, word for word (stop words aside)."""
+    for n, loc in ((q.get("name"), q.get("location")), (q.get("alt_name"), q.get("alt_location"))):
+        if not (n and loc):
+            continue
+        both = _ntoks("%s %s" % (n, loc))
+        if len(both) >= 2 and any(both == _ntoks(top.get(f) or "") for f in ("name", "google_name")):
+            return True
+    return False
+
+
+def apply_name_fixes(q):
+    """REC_LOOKUP_NAME_FIXES: switch rules 1-5 on for this lookup (detect()'s dict, changed in place and returned). The
+    alternative reading ("Inn" AT "mill race pond") is dropped when it has no distinctive word: "Inn" alone names no venue."""
+    q["namefix"] = True
+    q["v2"] = "fix"
+    if q.get("alt_name") and not _distinctive(q["alt_name"]):
+        q["alt_name"], q["alt_location"] = "", ""
+    return q
+
+
+def _type_conflict(q, m):
+    """The venue is named with another type word than the one they typed ("Inn at Millrace Pond" / Millrace Pond FARM): a
+    same-name guess of that kind is asked about, never stated. Needs a typed type word the venue lacks AND a type word
+    of the venue's that they did not type."""
+    typed = tokens(q.get("name") or "")
+    for f in ("name", "google_name"):
+        ct = tokens(m.get(f) or "")
+        if not ct:
+            continue
+        miss = [t for t in typed if t in GENERIC and not _best(t, ct, 0.9)]
+        extra = [t for t in ct if t in GENERIC and not _best(t, typed, 0.9)]
+        if not (miss and extra):
+            return False
+    return bool(typed)
+
+
+def _plain(t):
+    return t[:-1] if len(t) > 4 and t.endswith("s") else t
+
+
+def tail_match(name, pool, place=""):
+    """Rows whose whole name is the typed name once the trailing words that are the row's own town are taken off
+    ("flower fields st James" -> "flowerfields" = Flowerfield, whose town is St James). Plural s ignored. Pure."""
+    tt = norm(name).split()
+    out = []
+    for m in _unique(pool or []):
+        town = _town(m)
+        if not town:
+            continue
+        for k in (1, 2, 3):
+            if len(tt) <= k:
+                break
+            tail, rest = tt[-k:], tt[:-k]
+            if not all(_same_word(t, town) for t in tail if t not in STOP) or all(t in STOP for t in tail):
+                continue
+            want = _plain(re.sub(r"^the", "", "".join(t for t in rest)))
+            for f in ("name", "google_name"):
+                have = _plain(key(m.get(f)))
+                if len(want) >= 6 and want == have:
+                    out.append(m)
+                    break
+            else:
+                continue
+            break
+    return out
+
+
+def joined_name_rows(name, pool, place=""):
+    """Rows holding the typed name's distinctive words joined as ONE whole word of their name ("le force" -> LeForce
+    Entertainment), in the place named when one is. Pure."""
+    out = []
+    for m in _unique(pool or []):
+        if any(joined_match(name, m.get(f) or "", "fix") for f in ("name", "google_name")) and (not place or in_place(m, place)):
+            out.append(m)
+    return out
+
+
+def name_fix(q, res, vendor_retry=False):
+    """A not_found lookup (or one whose vendor-type search found nothing: vendor_retry) whose venue pool holds the typed name
+    under rules 1, 3 and 4 -> found (the town rule: the name and the town are both theirs) or dym (a joined word:
+    asked, never stated). Anything else passes through unchanged. Pure."""
+    if res.get("status") in ("found", "best") and res.get("matches") and _type_conflict(q, res["matches"][0]):
+        return dict(res, status="dym", matches=list(res["matches"])[:3], dym_scores=[0.8] * len(res["matches"][:3]))
+    if res.get("status") != "not_found":
+        return res
+    pool = res.get("pool") or []
+    place = q.get("location") or q.get("alt_location") or ""
+    names = [n for n in (q.get("name"), vendor_hint(q.get("name"))[0] if vendor_retry else "", q.get("alt_name")) if n]
+    tail = _unique([m for n in names for m in tail_match(n, pool)])
+    if len(tail) == 1:
+        return dict(res, status="found", matches=tail)
+    joined = _unique([m for n in names for m in joined_name_rows(n, pool, place)])
+    if joined and len({key(m.get("name")) for m in joined}) <= 3:
+        return dict(res, status="dym", matches=joined[:3], dym_scores=[0.9] * len(joined[:3]))
+    return res
