@@ -209,18 +209,20 @@ def _plan_payments(rows):
 LOG_WALL_S = 8                               # hard wall-clock cap for the whole lookup, both attempts together
 
 
-MAX_LOOKUPS = 8                              # concurrent payment-log lookups; beyond this: refused at once, no thread started
+MAX_LOOKUPS = 16                             # concurrent payment-log lookups; one past this WAITS for a slot (within its own budget)
 BREAKER_S = 15                               # after a failed / timed-out lookup, lookups are skipped (recheck) for this long
 _SLOTS = threading.BoundedSemaphore(MAX_LOOKUPS)
 _BREAK_UNTIL = [0.0]
+ROWS_TTL_S = 300                             # a SUCCESSFUL lookup is remembered this long per account (failures never)
+_ROWS = {}                                   # (account id, access date string) -> (read at, rows)
 
 
 def reset_breaker():
     _BREAK_UNTIL[0] = 0.0
 
 
-def _read_twice(uid, out):
-    _DEADLINE.set(time.monotonic() + LOG_WALL_S)       # the HTTP read itself is cut at this time
+def _read_twice(uid, out, deadline):
+    _DEADLINE.set(deadline)                            # the HTTP read itself is cut at this time
     try:
         try:
             out["rows"] = payments_for(uid)
@@ -235,24 +237,37 @@ def _read_twice(uid, out):
 
 
 def _log(user):
-    """The payment log: two reads at most, never more than LOG_WALL_S seconds in total. Raises when it cannot be read.
-    At most MAX_LOOKUPS run at once (more are refused at once, no thread); after a failure lookups are skipped for
-    BREAKER_S seconds. Nothing about a person is ever cached from a failure."""
-    if time.monotonic() < _BREAK_UNTIL[0]:
+    """The payment log. A success is remembered per account for ROWS_TTL_S (keyed also on the access date, so a purchase,
+    which moves that date, makes it read again); a failure never is. Otherwise: wait for a lookup slot (at most
+    MAX_LOOKUPS at once) within this lookup's own LOG_WALL_S budget, then up to two reads inside what is left of it. Raises
+    when it cannot be read; after a failed read lookups are skipped for BREAKER_S seconds. Each read runs in its own
+    daemon thread and ends itself at the deadline."""
+    key = (user.get("id"), str(user.get("date_until_access")))
+    now = time.monotonic()
+    with _LOCK:
+        hit = _ROWS.get(key)
+    if hit and now - hit[0] < ROWS_TTL_S:
+        return hit[1]
+    if now < _BREAK_UNTIL[0]:
         raise TimeoutError("payment log circuit open")
-    if not _SLOTS.acquire(blocking=False):
-        raise TimeoutError("too many payment log lookups in flight")
+    deadline = now + LOG_WALL_S
+    if not _SLOTS.acquire(timeout=LOG_WALL_S):                # waits for a free slot, never longer than its own budget
+        raise TimeoutError("no payment log lookup slot within %s s" % LOG_WALL_S)
     out = {}
     try:
-        th = threading.Thread(target=_read_twice, args=(user.get("id"), out), daemon=True, name="assistant-log")
+        th = threading.Thread(target=_read_twice, args=(user.get("id"), out, deadline), daemon=True, name="assistant-log")
         th.start()
     except BaseException:
         _SLOTS.release()
         raise
-    th.join(LOG_WALL_S)
+    th.join(max(0.0, deadline - time.monotonic()))
     if th.is_alive() or "err" in out:
         _BREAK_UNTIL[0] = time.monotonic() + BREAKER_S
         raise out.get("err") or TimeoutError("payment log lookup over %s s" % LOG_WALL_S)
+    with _LOCK:
+        if len(_ROWS) > 5000:
+            _ROWS.clear()
+        _ROWS[key] = (time.monotonic(), out["rows"])
     return out["rows"]
 
 
@@ -266,37 +281,38 @@ def pre_end(pre):
 
 
 def _decide(user, cut, now):
-    """(answer, code). code is "" when yes, else the reason code the refusal carries."""
+    """(answer, code, end). code is "" when yes, else the reason code the refusal carries. end = when a YES stops being true
+    (the computed end of the pre-cutoff time), or None."""
     try:
         uid = int(user.get("id"))
     except (TypeError, ValueError):
         uid = None
     if uid is not None and uid in config.ASSISTANT_ALWAYS_USER_IDS:
-        return True, ""
+        return True, "", None
     if xano.has_forever(user):                       # Forever never depends on the payment log
-        return True, ""
+        return True, "", None
     if not xano.has_paid_access(user):               # a free couple, or a plan that ended
-        return (not members_only()), (MEMBERS_ONLY if members_only() else "")
+        return (not members_only()), (MEMBERS_ONLY if members_only() else ""), None
     if cut is None:                                  # only the members-only switch is on
-        return True, ""
+        return True, "", None
     until = xano._as_dt(user.get("date_until_access"))
     try:
         pays = _plan_payments(_log(user))
     except Exception as e:
         print("assistant_access: payment log unreadable twice, refusing:", repr(e)[:160])
-        return False, RECHECK
+        return False, RECHECK, None
     if not pays:                                     # access with no purchase on file (free weeks, legacy accounts)
-        return (config.ASSISTANT_UNPAID_ACCESS == "keep"), ("" if config.ASSISTANT_UNPAID_ACCESS == "keep" else REASON)
+        return (config.ASSISTANT_UNPAID_ACCESS == "keep"), ("" if config.ASSISTANT_UNPAID_ACCESS == "keep" else REASON), None
     pre = [(t, ty) for t, ty in pays if t < cut]
     post = [(t, ty) for t, ty in pays if t >= cut]
     if not post:
-        return True, ""
+        return True, "", None
     if not pre:
-        return False, REASON
+        return False, REASON, None
     end = pre_end(pre)
     if until is not None and end > until:
         end = until
-    return (end > now), ("" if end > now else REASON)
+    return (end > now), ("" if end > now else REASON), end
 
 
 def verdict(user, now=None):
@@ -312,14 +328,19 @@ def verdict(user, now=None):
     t0 = time.time()
     with _LOCK:
         hit = _CACHE.get(key)
-    if hit and t0 - hit[0] < CACHE_S:
+    if hit and t0 - hit[0] < hit[3]:
         return hit[1], hit[2]
-    ans, code = _decide(user, cut, now)
+    ans, code, end = _decide(user, cut, now)
     if code != RECHECK:                              # a failed read is never remembered
+        life = CACHE_S                               # a remembered YES never outlives the computed end time or the access date
+        if ans:
+            for stop in (end, xano._as_dt(user.get("date_until_access"))):
+                if stop is not None:
+                    life = min(life, max(0.0, (stop - now).total_seconds()))
         with _LOCK:
             if len(_CACHE) > 5000:
                 _CACHE.clear()
-            _CACHE[key] = (t0, ans, code)
+            _CACHE[key] = (t0, ans, code, life)
     if not ans:
         print("assistant_access: refused user %s (%s)" % (user.get("id"), code))
     return ans, code
@@ -369,4 +390,5 @@ def status_keys(user):
 def clear_cache():
     with _LOCK:
         _CACHE.clear()
+        _ROWS.clear()
     reset_breaker()

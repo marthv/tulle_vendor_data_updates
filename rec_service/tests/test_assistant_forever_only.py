@@ -577,7 +577,7 @@ def test_stacked_renewals_decide_correctly_at_the_edge(on):
 
 
 def test_log_read_budget_is_short(on):
-    assert on.LOG_TIMEOUT_S <= 5 and 6 <= on.LOG_WALL_S <= 10 and on.MAX_LOOKUPS == 8 and on.BREAKER_S == 15
+    assert on.LOG_TIMEOUT_S <= 5 and 6 <= on.LOG_WALL_S <= 10 and on.MAX_LOOKUPS == 16 and on.BREAKER_S == 15
 
 
 def test_state_and_startup_line_and_status(on, monkeypatch):
@@ -621,7 +621,7 @@ class _Server(socketserver.ThreadingTCPServer):
     daemon_threads = True
 
     def __init__(self, mode, body=b""):
-        self.mode, self.body, self.open, self.peak, self.lock = mode, body, 0, 0, threading.Lock()
+        self.mode, self.body, self.open, self.peak, self.lock, self.hits = mode, body, 0, 0, threading.Lock(), 0
         super().__init__(("127.0.0.1", 0), _Handler)
         threading.Thread(target=self.serve_forever, daemon=True).start()
 
@@ -643,9 +643,17 @@ class _Handler(socketserver.BaseRequestHandler):
             head, _, rest = data.partition(b"\r\n\r\n")
             n = int([l.split(b":")[1] for l in head.split(b"\r\n") if l.lower().startswith(b"content-length")][0])
             while len(rest) < n:
-                rest += self.request.recv(4096)
+                d = self.request.recv(4096)
+                if not d:                           # the client gave up before sending its whole request
+                    return
+                rest += d
             m = srv.mode
-            if m == "healthy":
+            with srv.lock:
+                srv.hits += 1
+            if m.startswith("healthy"):
+                if "_" in m:
+                    time.sleep(float(m.split("_")[1]))          # the log's response time
+                srv.body = srv.body or b'{"items": [], "nextPage": null}'
                 self.request.sendall(b"HTTP/1.1 200 OK\r\nContent-Type: application/json\r\nContent-Length: %d\r\n\r\n" % len(srv.body) + srv.body)
                 return
             if m == "silent":                       # nothing at all after the request: a hung server
@@ -748,3 +756,68 @@ def test_breaker_skips_lookups_then_recovers_and_never_caches_a_person(on, serve
     t0 = time.time()
     assert on.verdict(POST) == (False, "assistant_forever_only") and time.time() - t0 < 0.5
     assert not _lookup_threads()
+
+
+# ---------------------------------------------------------------- round 6: a healthy log is never starved
+
+def _burst(on, n, workers):
+    from concurrent.futures import ThreadPoolExecutor
+    with ThreadPoolExecutor(workers) as ex:
+        return list(ex.map(lambda i: on.verdict(dict(POST, id=5000 + i)), range(n)))
+
+
+def test_healthy_log_burst_of_50_simultaneous_accounts_has_zero_refusals(on, server):
+    srv = server("healthy_0.1")                     # the log answers in 0.1 s
+    on.clear_cache()
+    res = _burst(on, 50, 50)
+    assert [r for r in res if r[1] == "assistant_recheck"] == [] and srv.hits == 50
+    assert srv.peak <= on.MAX_LOOKUPS and not _lookup_threads()
+
+
+def test_healthy_log_burst_of_200_follows_the_logs_response_time(on, server, monkeypatch):
+    # 16 slots at 0.1 s each serve ~160 lookups a second: 200 accounts finish in ~1.3 s, well inside the 8 s budget -> 0 refusals.
+    srv = server("healthy_0.1")
+    on.clear_cache()
+    t0 = time.time()
+    res = _burst(on, 200, 200)
+    assert [r for r in res if r[1] == "assistant_recheck"] == [] and time.time() - t0 < 6
+    assert srv.peak <= on.MAX_LOOKUPS
+    # The honest limit: the same burst against a log answering in 0.3 s with a 1 s budget (the 8 s budget scaled down)
+    # needs 200 * 0.3 / 16 = 3.75 s, so only the lookups that find a slot in time are served; the rest are refused (recheck).
+    srv.mode = "healthy_0.3"
+    monkeypatch.setattr(on, "LOG_WALL_S", 1.0)
+    monkeypatch.setattr(on, "BREAKER_S", 0)
+    on.clear_cache()
+    res = _burst(on, 200, 200)
+    refused = sum(1 for r in res if r[1] == "assistant_recheck")
+    assert 0 < refused < 200
+    time.sleep(1.5)
+    assert not _lookup_threads() and srv.open == 0
+
+
+def test_a_successful_lookup_is_remembered_per_account_and_failures_never_are(on, server, monkeypatch):
+    srv = server("healthy")
+    on.clear_cache()
+    u = dict(POST, id=6001)
+    on.verdict(u)
+    hits = srv.hits
+    for _ in range(5):
+        on._CACHE.clear()                            # the decision cache is not what saves the lookups
+        on.verdict(u)
+    assert srv.hits == hits                          # one lookup serves the page load, the opening call and follow-ups
+    on.verdict(dict(u, date_until_access=day(NOW + dt.timedelta(days=40))))     # a purchase moves the access date: read again
+    assert srv.hits == hits + 1
+    srv.mode = "silent"
+    monkeypatch.setattr(on, "LOG_WALL_S", 0.3)
+    assert on.verdict(dict(POST, id=6002)) == (False, "assistant_recheck")
+    assert (6002, str(POST["date_until_access"])) not in on._ROWS                # failures are never remembered
+
+
+def test_a_remembered_yes_never_outlives_the_computed_end_time(on, monkeypatch):
+    t_pre = dt.datetime.now(dt.timezone.utc) - dt.timedelta(days=8) + dt.timedelta(seconds=2)       # 1 week + 1 day grace: the paid time ends in ~2 s
+    u = {"id": 6100, "date_until_access": day(NOW + dt.timedelta(days=30)), "created_at": ms(CUT - dt.timedelta(days=60))}
+    PAYMENTS[6100] = [(t_pre, "1 week"), (CUT + dt.timedelta(days=1), "4 weeks")]
+    on.clear_cache()
+    assert on.has_assistant(u) is True
+    time.sleep(2.6)                                                    # still inside the 30 s decision cache
+    assert on.has_assistant(u) is False
