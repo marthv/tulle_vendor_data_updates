@@ -25,6 +25,7 @@ The account row from auth/me has no last-payment field, which is why table 16 is
 import datetime as dt
 import re
 import threading
+from concurrent.futures import ThreadPoolExecutor, TimeoutError as FuturesTimeout
 import time
 
 import config
@@ -134,17 +135,30 @@ def _plan_payments(rows):
     return out
 
 
-def _log(user):
-    """The payment log, read twice at most. Raises when both reads fail."""
-    tok = xano.TIMEOUT_OVERRIDE.set(LOG_TIMEOUT_S)     # at most about 2 x 4 s, not 2 x 20 s
+_POOL = ThreadPoolExecutor(max_workers=4, thread_name_prefix="assistant-log")
+LOG_WALL_S = 8                               # hard wall-clock cap for the whole lookup, both attempts together
+
+
+def _read_twice(uid):
+    tok = xano.TIMEOUT_OVERRIDE.set(LOG_TIMEOUT_S)     # per-read gap timeout (a slow drip is caught by the wall cap below)
     try:
         try:
-            return payments_for(user.get("id"))
+            return payments_for(uid)
         except Exception as e:
             print("assistant_access: payment log read failed, retrying once:", repr(e)[:160])
-        return payments_for(user.get("id"))
+        return payments_for(uid)
     finally:
         xano.TIMEOUT_OVERRIDE.reset(tok)
+
+
+def _log(user):
+    """The payment log: two reads at most, never more than LOG_WALL_S seconds in total. Raises when it cannot be read."""
+    fut = _POOL.submit(_read_twice, user.get("id"))
+    try:
+        return fut.result(timeout=LOG_WALL_S)
+    except FuturesTimeout:
+        fut.cancel()
+        raise TimeoutError("payment log lookup over %s s" % LOG_WALL_S)
 
 
 def pre_end(pre):
@@ -231,11 +245,11 @@ def refusal(user=None, code=REASON):
     if code == RECHECK:
         return {"status": code, "reason": code, "assistant_locked": True, "paywall": False, "headline": RECHECK_TEXT,
                 "body": RECHECK_TEXT, "cta": "", "forever": False, "has_access": bool(user and xano.has_paid_access(user))}
-    head, body = HEADLINE, BODY
-    if code == MEMBERS_ONLY and cutoff() is None:      # any plan unlocks it in that state: never say Forever is required
-        head, body = HEADLINE_ANY_PLAN, BODY_ANY_PLAN
-    return {"status": code, "reason": code, "assistant_locked": True, "paywall": True, "upsell": "forever",
-            "plan": "forever", "headline": head, "body": body, "cta": CTA, "cta_target": "plans",
+    head, body, plan = HEADLINE, BODY, "forever"
+    if code == MEMBERS_ONLY and cutoff() is None:      # any plan unlocks it in that state: text AND fields say so
+        head, body, plan = HEADLINE_ANY_PLAN, BODY_ANY_PLAN, "plans"
+    return {"status": code, "reason": code, "assistant_locked": True, "paywall": True, "upsell": plan,
+            "plan": plan, "headline": head, "body": body, "cta": CTA, "cta_target": "plans",
             "forever": False, "has_access": bool(user and xano.has_paid_access(user))}
 
 

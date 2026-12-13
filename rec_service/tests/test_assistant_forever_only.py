@@ -426,11 +426,13 @@ def test_members_only_free_couple_refused_on_every_gated_route_and_unchanged_off
     assert call("free", "post", "/rec/prewarm").json() == {"status": "off"}
     assert call("free", "get", "/rec/pickup").status_code == 404
     assert call("free", "get", "/rec/status").json()["assistant_refusal"]["reason"] == "assistant_members_only"
+    assert on_["opening"]["detail"]["upsell"] == on_["opening"]["detail"]["plan"] == "plans"
     assert "comes with a plan" in json.dumps(on_["opening"]) and "Forever" not in on_["opening"]["detail"]["headline"] + on_["opening"]["detail"]["body"]
     assert "AI Assistant" not in json.dumps(on_)
     monkeypatch.setattr(config, "ASSISTANT_FOREVER_ONLY", True)         # both on: the Forever wording
     monkeypatch.setattr(config, "ASSISTANT_FOREVER_ONLY_FROM", CUT.isoformat())
-    assert call("free", "post", "/rec/opening", json={}).json()["detail"]["headline"] == "Tulle Assistant comes with Forever"
+    d = call("free", "post", "/rec/opening", json={}).json()["detail"]
+    assert d["headline"] == "Tulle Assistant comes with Forever" and d["upsell"] == d["plan"] == "forever"
     monkeypatch.setattr(config, "ASSISTANT_FOREVER_ONLY", False)
     monkeypatch.setattr(config, "ASSISTANT_FOREVER_ONLY_FROM", "")
     monkeypatch.setattr(config, "ASSISTANT_MEMBERS_ONLY", False)       # off: the free couple is served as today
@@ -588,3 +590,19 @@ def test_state_and_startup_line_and_status(on, monkeypatch):
     monkeypatch.setattr(config, "ASSISTANT_FOREVER_ONLY", False)
     assert on.state()["cutoff_status"].startswith("switch off")
     assert "assistant_switches" in on.status_keys(POST)
+
+
+def test_slow_drip_log_is_cut_off_by_a_hard_wall_clock_cap(on, monkeypatch):
+    import time
+    monkeypatch.setattr(on, "LOG_WALL_S", 0.5)
+    monkeypatch.setattr(on, "payments_for", lambda uid: time.sleep(3) or [])      # bytes keep trickling in: no gap timeout fires
+    on.clear_cache()
+    t0 = time.time()
+    assert on.verdict(POST) == (False, "assistant_recheck")
+    assert time.time() - t0 < 2
+    assert on.verdict(FOREVER) == (True, "") and on.LOG_WALL_S == 0.5
+    assert type(on).__name__ == "module"
+
+
+def test_the_real_wall_cap_is_about_eight_seconds(on):
+    assert 6 <= on.LOG_WALL_S <= 10
