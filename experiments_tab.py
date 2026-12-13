@@ -360,6 +360,105 @@ def _dash_author() -> str:
     return name or email or "dash user"
 
 
+# ── Calls due (2026-12-13): the tests past their review date, at the top of the tab, with the bar, the latest reading
+# and the decision controls. A call is saved as a decision note through the SAME engine path the drawer already uses
+# (_post_note -> POST /experiments/{id}/notes); nothing here writes to GitHub or the registry. Claude Code copies a
+# recorded call into experiments/experiment_log.json (the engine says "decision pending" until it does).
+CALL_CHOICES = {"ship": ("Ship it", "ship"), "stop": ("Stop it (shelve)", "shelve"), "revert": ("Roll it back", "revert"),
+                "extend": ("Keep running, new review date", "keep_running")}
+MAX_EXTEND_DAYS = 60
+
+
+def _short(text, limit):
+    t = " ".join(str(text or "").split())
+    return t if len(t) <= limit else t[:limit].rsplit(" ", 1)[0] + "..."
+
+
+def calls_due(registry, snapshot=None, today=None):
+    """Running tests whose review date has passed, most overdue first. Each: id, name, days_over, bar, latest, pending.
+    `pending` is the engine's recorded-but-not-yet-in-the-registry decision for that test, if any."""
+    today = today or dt.date.today()
+    pending = {}
+    for r in ((snapshot or {}).get("experiments") or []):
+        if isinstance(r, dict) and r.get("id") and r.get("decision_pending"):
+            pending[str(r["id"])] = r["decision_pending"]
+    out = []
+    for e in (registry or {}).get("experiments", []):
+        if str(e.get("status") or "").lower() not in ("live", "running"):
+            continue
+        rv = _d(str(e.get("review_date") or "")[:10])
+        if not rv or rv > today:
+            continue
+        res = e.get("results") or []
+        last = res[-1] if res else {}
+        out.append({"id": e.get("id"), "name": e.get("name") or e.get("id"), "days_over": (today - rv).days,
+                    "bar": (e.get("goal") or "").strip() or "No success bar written down.",
+                    "latest": (f"{last.get('date', '')}: {last.get('note', '')}".strip(": ") if last else "No reading recorded yet."),
+                    "pending": pending.get(str(e.get("id")))})
+    out.sort(key=lambda x: -x["days_over"])
+    return out
+
+
+def call_note(choice, note, new_date, author, client_id, today=None):
+    """(body, error) for _post_note. Extend needs a review date after today and within MAX_EXTEND_DAYS."""
+    today = today or dt.date.today()
+    if choice not in CALL_CHOICES:
+        return None, "Pick a call first."
+    text = " ".join(str(note or "").split())
+    if not text:
+        return None, "Write one line on why."
+    call = CALL_CHOICES[choice][1]
+    if choice == "extend":
+        nd = new_date if isinstance(new_date, dt.date) else _d(str(new_date or ""))
+        if not nd or nd <= today:
+            return None, "Pick a new review date after today."
+        if (nd - today).days > MAX_EXTEND_DAYS:
+            return None, f"Pick a date within {MAX_EXTEND_DAYS} days."
+        text = f"New review date {nd.isoformat()}. {text}"
+    return {"author": author, "kind": "decision", "call": call, "text": text, "client_id": client_id}, None
+
+
+def render_calls_due(registry, snapshot, can_write, author):
+    items = calls_due(registry, snapshot)
+    st.subheader(f"Calls due ({len(items)})")
+    if not items:
+        st.caption("No test is past its review date.")
+        return
+    if not can_write:
+        st.warning("Recording a call is switched off here (the experiments engine is not connected). "
+                   "Tell Claude Code the call and it will record it in the registry.")
+    for it in items:
+        with st.container(border=True):
+            st.markdown(f"**{it['name']}**  \n{it['days_over']} day(s) past its review date")
+            st.markdown(f"**The bar:** {_short(it['bar'], 400)}")
+            st.markdown(f"**Latest reading:** {_short(it['latest'], 500)}")
+            if it["pending"]:
+                p = it["pending"]
+                st.success(f"Call recorded by {p.get('author') or 'someone'}: {p.get('call')}. "
+                           "It leaves this list once Claude Code writes it into the registry.")
+                continue
+            key = str(it["id"])
+            with st.form(f"call_{key}"):
+                a, b = st.columns(2)
+                choice = a.selectbox("Call", list(CALL_CHOICES), format_func=lambda k: CALL_CHOICES[k][0], index=None,
+                                     placeholder="Pick the call", key=f"cc_{key}", disabled=not can_write)
+                new_date = b.date_input("New review date (only for keep running)", value=dt.date.today() + dt.timedelta(days=7),
+                                        key=f"cd_{key}", disabled=not can_write)
+                why = st.text_input("Why, in one line", key=f"cn_{key}", max_chars=300, disabled=not can_write)
+                if st.form_submit_button("Record the call", disabled=not can_write):
+                    # one id per test + call + day, so a double click or a rerun cannot post it twice
+                    cid = f"call-{key}-{choice}-{dt.date.today().isoformat()}"[:64]
+                    body, err = call_note(choice, why, new_date, author, cid)
+                    if err:
+                        st.error(err)
+                    else:
+                        ok, error = _post_note(key, body)
+                        if ok:
+                            st.rerun()
+                        else:
+                            st.error(f"Not saved: {error}")
+
+
 def render_experiments_tab(focus=None):
     """focus: an experiment id from ?exp= (dashboard.py); that experiment opens at the top."""
     focus = clean_exp_id(focus)
@@ -386,6 +485,10 @@ def render_experiments_tab(focus=None):
         ids = known_ids(reg, snap if isinstance(snap, dict) else None)
         _show_focus_note(focus, ids)
         focus = resolve_focus(focus, ids)
+    try:
+        render_calls_due(reg, snap if isinstance(snap, dict) else None, can_write=bool(snap), author=_dash_author())
+    except Exception as exc:  # noqa: BLE001 - this panel must never take the tab down
+        st.caption(f"Calls due could not be shown ({type(exc).__name__}).")
     render_experiments_tab_v2(dict(snap) if snap else None, reg, history_by_id=history,
                               degraded_reason=None if snap else reason,
                               on_note=_post_note if snap else None, author=_dash_author(), focus=focus)

@@ -1,0 +1,299 @@
+"""Fewer automatic messages (owner 2026-12-13): routing of ops cards to one chat, the trends digest, and the two weekly
+funnel messages. Every routing setting defaults to today's behaviour. These tests use fakes: they prove the code paths,
+not how Slack draws the messages."""
+import json
+import types
+from datetime import datetime, timezone
+
+import pytest
+
+import cards
+import config
+import funnels
+import interactions
+import scheduler
+import trends
+from fakes import FakeSlack
+from proposals import Store
+from test_dedupe_sweep_1213 import S, go, review  # noqa: F401
+from test_merge_auto_1129 import A, CH, CLEAN_PDF  # noqa: F401
+from test_merge_lists import L  # noqa: F401
+from test_pdf_dupes import live  # noqa: F401
+from test_trends import HISTORY, NOW, RecSlack as TrendSlack
+from test_v2 import OWNER, OTHER, RecSlack, merge_proposal, posted
+
+DM = "D098L487ZNZ"
+TEAM = "C06UB2V74GG"
+
+
+def click_in(chan, action, pid, user=OWNER, ts=None):
+    return {"type": "block_actions", "team": {"id": "T05U8AWH14Z"}, "user": {"id": user}, "channel": {"id": chan},
+            "message": {"ts": ts}, "actions": [{"action_id": action, "value": pid}]}
+
+
+# ---- 1. routing settings: defaults keep today's behaviour ---------------------------------------------------------------
+def test_defaults_change_nothing(monkeypatch):
+    for k in ("OPS_CARDS_CHANNEL", "FEEDBACK_TRENDS_CHANNEL", "DEDUPE_CHANNEL", "DUP_PDF_PROPOSALS_CHANNEL", "TREND_DIGEST_CHANNEL"):
+        monkeypatch.delenv(k, raising=False)
+    assert config.ops_cards_channel() == ""
+    monkeypatch.setenv("DEDUPE_CHANNEL", TEAM)
+    monkeypatch.setenv("DUP_PDF_PROPOSALS_CHANNEL", TEAM)
+    monkeypatch.setenv("TREND_DIGEST_CHANNEL", TEAM)
+    assert (config.dedupe_channel(), config.dup_pdf_channel(), config.trend_digest_channel()) == (TEAM, TEAM, TEAM)
+
+
+def test_ops_cards_channel_moves_a_feature_that_is_on_and_never_turns_one_on(monkeypatch):
+    monkeypatch.setenv("OPS_CARDS_CHANNEL", DM)
+    monkeypatch.setenv("FEEDBACK_TRENDS_CHANNEL", DM)
+    for k in ("DEDUPE_CHANNEL", "DUP_PDF_PROPOSALS_CHANNEL", "TREND_DIGEST_CHANNEL"):
+        monkeypatch.delenv(k, raising=False)
+    assert (config.dedupe_channel(), config.dup_pdf_channel(), config.trend_digest_channel()) == ("", "", "")   # off stays off
+    monkeypatch.setenv("DEDUPE_CHANNEL", TEAM)
+    monkeypatch.setenv("DUP_PDF_PROPOSALS_CHANNEL", TEAM)
+    monkeypatch.setenv("TREND_DIGEST_CHANNEL", TEAM)
+    assert (config.dedupe_channel(), config.dup_pdf_channel(), config.trend_digest_channel()) == (DM, DM, DM)
+
+
+def test_place_text_says_private_chat_for_a_dm_and_links_a_channel():
+    assert config.place_text(TEAM) == f"<#{TEAM}>"
+    assert "private chat" in config.place_text(DM) and "<#" not in config.place_text(DM)
+
+
+def test_the_approvers_do_not_depend_on_the_channel(monkeypatch):
+    monkeypatch.setenv("QA_APPROVERS", f"{OWNER},UKATE")
+    monkeypatch.setenv("OPS_CARDS_CHANNEL", DM)
+    assert config.approvers() == [OWNER, "UKATE"]
+
+
+# ---- 2. the weekly "Duplicate vendors" notice, its cards and the auto-merge pass go to the new place -----------------------
+def test_scheduled_scan_posts_head_and_cards_to_the_dm_and_auto_merge_uses_it(monkeypatch):
+    import dedupe
+    monkeypatch.setenv("DEDUPE_CHANNEL", TEAM)
+    monkeypatch.setenv("OPS_CARDS_CHANNEL", DM)
+    monkeypatch.setenv("MERGE_AUTO", "1")
+    heads, cards_to, auto = [], [], []
+    slack = types.SimpleNamespace(post_message=lambda ch, t, **k: heads.append((ch, t)) or {"ok": True, "ts": "1.0"})
+    bot = types.SimpleNamespace(xano=types.SimpleNamespace(enabled=True), store=object(), slack=slack, auto_merge=lambda *a: auto.append(a))
+    monkeypatch.setattr(dedupe, "scan", lambda *a, **k: {"proposals": [{"id": "p1"}], "groups": 1, "note": ""})
+    monkeypatch.setattr(interactions, "post_proposal", lambda sl, st, ch, p, **k: cards_to.append(ch) or {"ok": True})
+    assert scheduler.run_dedupe(bot, mode="weekly", max_cards=5, auto=True) == "dedupe:weekly:1/1"
+    assert heads[0][0] == DM and "Duplicate vendors: 1 suggestion" in heads[0][1]
+    assert cards_to == [DM] and auto[0][1] == DM
+
+
+def test_the_duplicate_pdf_runner_posts_to_the_dm(monkeypatch):
+    monkeypatch.setenv("DUP_PDF_PROPOSALS_CHANNEL", TEAM)
+    monkeypatch.setenv("OPS_CARDS_CHANNEL", DM)
+    assert config.dup_pdf_channel() == DM
+
+
+# ---- 3. buttons keep working from the DM, and cards already in the team channel keep working ------------------------------
+def test_approve_and_undo_work_from_the_dm_for_the_same_approvers(monkeypatch):
+    slack, store = RecSlack(), Store()
+    p = posted(slack, store, merge_proposal(store), channel=DM)
+    assert store.get(p["id"])["channel"] == DM
+    calls = []
+
+    def fake_merge(payload, user, pid, mode="apply", dry_run=True):
+        calls.append(mode)
+        return {"ok": True, "dry_run": False, "text": "Repointed 5 rows.", "result": {}}
+    it = interactions.Interactions(slack=slack, store=store, apply_fns={"merge": fake_merge})
+    assert it.handle(click_in(DM, cards.ACTION_APPROVE, p["id"], user=OTHER, ts=p["ts"])) == "denied:not-approver"
+    assert it.handle(click_in(DM, cards.ACTION_APPROVE, p["id"], ts=p["ts"])) == "approved:applied"
+    assert slack.of("chat.update")[-1]["channel"] == DM               # the card is redrawn where it lives
+    assert it.handle(click_in(DM, cards.ACTION_UNDO, p["id"], ts=p["ts"])).startswith("undo")
+    assert calls[0] == "apply" and "undo" in calls[1:]
+
+
+def test_a_card_posted_in_the_team_channel_before_the_switch_still_works_after_it(monkeypatch):
+    slack, store = RecSlack(), Store()
+    p = posted(slack, store, merge_proposal(store), channel=TEAM)          # posted before the switch
+    monkeypatch.setenv("OPS_CARDS_CHANNEL", DM)                              # then the switch
+    it = interactions.Interactions(slack=slack, store=store, apply_fns={"merge": lambda *a, **k: {"ok": True, "dry_run": False, "text": "ok", "result": {}}})
+    assert it.handle(click_in(TEAM, cards.ACTION_APPROVE, p["id"], ts=p["ts"])) == "approved:applied"
+    assert slack.of("chat.update")[-1]["channel"] == TEAM                 # redrawn in the team channel, not the DM
+    it2 = interactions.Interactions(slack=slack, store=store)               # a restart: a new object over the same saved store
+    assert it2.handle(click_in(TEAM, cards.ACTION_UNDO, p["id"], ts=p["ts"])).startswith("undo")
+    assert store.get(p["id"])["channel"] == TEAM
+
+
+def test_a_restart_redraws_a_dm_card_in_the_dm(monkeypatch):
+    slack, store = RecSlack(), Store()
+    p = posted(slack, store, merge_proposal(store), channel=DM)
+    interactions.Interactions(slack=slack, store=store)._refresh(store.get(p["id"]))
+    assert slack.of("chat.update")[-1]["channel"] == DM and slack.of("chat.update")[-1]["ts"] == p["ts"]
+
+
+def test_the_sweep_summary_and_review_list_land_in_the_dm_and_approve_all_works_there(S, monkeypatch):  # noqa: F811
+    import dedupe_sweep as ds
+    go(monkeypatch)
+    S.add(1, name="St. Mary's", name2="St. Mark's")
+    S.add(2)
+    S.add(3, pdf=dict(CLEAN_PDF, cant=1))
+    S.add(4, pdf=dict(CLEAN_PDF, cant=1))
+    ds.run(S.bot, S.it, DM, None, OWNER)
+    assert {m["channel"] for m in S.slack.of("chat.postMessage")} == {DM}      # summary, lists, everything: the DM only
+    sid, rv = list(S.store.meta(ds.REVIEWS_KEY).items())[0]
+    assert S.it.handle(click_in(DM, cards.ACTION_SWEEP_ALL, f"{sid}|pdf", ts="1.1")).startswith("sweep:all:2")
+    assert S.it.handle(click_in(DM, cards.ACTION_SWEEP_ALL, f"{sid}|pdf", user=OTHER, ts="1.1")).startswith("denied")
+    assert {m["channel"] for m in S.slack.of("chat.postMessage")} == {DM}      # the "done" note is in the DM too
+
+
+def test_the_sweep_command_names_the_private_chat_not_a_channel_link(monkeypatch):
+    import dedupe_sweep as ds
+    monkeypatch.setenv("DEDUPE_SWEEP", "1")
+    monkeypatch.setenv("DEDUPE_CHANNEL", TEAM)
+    monkeypatch.setenv("OPS_CARDS_CHANNEL", DM)
+    said, started = [], []
+    bot = types.SimpleNamespace(post=lambda ch, t, ts, footer=True: said.append(t), sweep_start=lambda *a: started.append(a))
+    assert ds.command(bot, "sweep duplicates", {"channel": TEAM, "user": OWNER, "ts": "1"}) == "sweep:started"
+    assert started[0][0] == DM and "private chat" in said[0] and "<#D" not in said[0]
+
+
+# ---- 4. the #feedback trends digest ----------------------------------------------------------------------------------------
+def test_trends_digest_goes_to_the_dm_when_feedback_trends_channel_is_set(monkeypatch):
+    monkeypatch.setenv("FEEDBACK_CHANNEL", "CFEED")
+    monkeypatch.setenv("TREND_DIGEST_CHANNEL", TEAM)
+    monkeypatch.setenv("FEEDBACK_TRENDS_CHANNEL", DM)
+
+    class B:
+        slack = TrendSlack(history={"CFEED": HISTORY})
+        xano = type("X", (), {"enabled": False})()
+    assert trends.run_digest(B(), now=NOW).endswith(":ok")
+    assert B.slack.of("chat.postMessage")[-1]["channel"] == DM
+
+
+# ---- 5. weekly funnels -----------------------------------------------------------------------------------------------------------
+NOW_MS = int(datetime(2026, 12, 14, 14, tzinfo=timezone.utc).timestamp() * 1000)
+DAY = funnels.DAY
+
+
+def user(i, days_ago, **kw):
+    return dict({"id": i, "email": f"u{i}@example.com", "created_at": NOW_MS - int(days_ago * DAY)}, **kw)
+
+
+def pay(uid, days_ago, amt=75.0):
+    return {"Client_Reference_ID": str(uid), "Time_of_Payment": NOW_MS - int(days_ago * DAY), "Amount": amt, "Type": "forever"}
+
+
+AD = {"utm_source": "meta", "utm_medium": "paid_social", "fbclid": "abc"}
+USERS = [user(1, 2, **AD), user(2, 3, **AD), user(3, 1, landing_page="https://x/lp/new-york/"),      # 3 = no tag but an ad page
+         user(4, 2), user(5, 9, **AD), user(6, 20, **AD),
+         user(14998, 1, **AD), user(7, 1, email="someone@tulletogether.com", **AD), user(8, 1, email="vivek.marthi@x.com", **AD)]
+PAYS = [pay(1, 1), pay(3, 2, 30.0), pay(4, 1, 30.0), pay(6, 1, 30.0),      # 6 signed up long ago but is ad-tagged and paid this week
+        pay(5, 8), pay(2, 9, 30.0),                                         # week before
+        pay(14998, 1), pay(7, 1), pay(8, 1)]                                # team accounts: never counted
+
+
+def test_ad_numbers_give_a_range_and_leave_out_team_accounts():
+    this, prev = funnels.windows(NOW_MS)
+    a = funnels.ad_numbers(USERS, PAYS, this)
+    assert a["signups"] == (2, 3)                          # users 1,2 tagged; 3 maybe; 14998/7/8 are team accounts
+    assert a["payers"] == (2, 3) and a["rev"] == (105.0, 135.0)   # tagged payers 1 and 6; plus 3 in the high end; user 4 (no tag, no ad page) never
+    b = funnels.ad_numbers(USERS, PAYS, prev)
+    assert b["payers"] == (2, 2) and b["signups"] == (1, 1)
+
+
+def test_ads_message_without_meta_says_what_is_missing_and_fits_about_eight_lines():
+    t = funnels.build_ads(USERS, PAYS, NOW_MS, meta=None)
+    lines = t.split("\n")
+    assert len(lines) <= 9 and "not connected yet (the Meta ads token is missing)" in t
+    assert "Sign-ups from ads: 2 to 3" in t and "People who paid: 2 to 3" in t and "needs the spend figure" in t
+    assert "no Stripe session id" in t and "Team accounts are left out" in t
+    assert "good" not in t.lower() and "bad" not in t.lower()
+
+
+def test_ads_message_with_meta_has_cost_and_return_ranges_and_the_change():
+    cur, old = {"spend": 300.0, "link_clicks": 900}, {"spend": 250.0, "link_clicks": 800}
+    t = funnels.build_ads(USERS, PAYS, NOW_MS, meta=(cur, old))
+    assert "Spent: $300 (week before: $250, up 20%)" in t
+    assert "Cost per sign-up: $100.00 to $150.00" in t
+    assert "Money back for each $1 spent: $0.35 to $0.45" in t
+    assert len(t.split("\n")) <= 9
+
+
+def test_fetch_meta_sends_the_token_in_a_header_not_the_url_and_survives_errors():
+    seen = {}
+
+    class H:
+        def get(self, url, **k):
+            seen.update(url=url, **k)
+            return types.SimpleNamespace(status_code=200, json=lambda: {"data": [{"spend": "12.5", "inline_link_clicks": "40"}]})
+    this, _ = funnels.windows(NOW_MS)
+    assert funnels.fetch_meta("TOKEN", "act_123", this, http=H()) == {"spend": 12.5, "link_clicks": 40}
+    assert "TOKEN" not in seen["url"] and seen["headers"]["Authorization"] == "Bearer TOKEN" and "act_123" in seen["url"]
+    assert funnels.fetch_meta("", "123", this, http=H()) is None and funnels.fetch_meta("T", "not-digits", this, http=H()) is None
+
+    class Bad:
+        def get(self, *a, **k):
+            raise RuntimeError("boom")
+    assert funnels.fetch_meta("T", "123", this, http=Bad()) is None
+
+
+def test_email_message_connected_and_not_connected():
+    t = funnels.build_email(USERS, PAYS, NOW_MS, brevo=None)
+    assert "not connected yet (the Brevo key is missing)" in t and "cannot be matched" in t and len(t.split("\n")) <= 9
+    assert "People who paid this week, from any source: 4 ($165)" in t       # accounts 1, 3, 4, 6; the team accounts are left out
+    cur, old = {"sent": 1000, "delivered": 980, "opened": 400, "clicked": 50}, {"sent": 800, "delivered": 790, "opened": 300, "clicked": 60}
+    t2 = funnels.build_email(USERS, PAYS, NOW_MS, brevo=(cur, old))
+    assert "Sent: 1,000 (week before: 800, up 25%)" in t2 and "Opened: 400 (41% of delivered)" in t2 and "Clicked: 50 (5% of delivered)" in t2
+    assert len(t2.split("\n")) <= 9
+
+
+def test_fetch_brevo_reads_unique_opens_and_clicks():
+    class H:
+        def get(self, url, **k):
+            assert k["headers"]["api-key"] == "KEY"
+            return types.SimpleNamespace(status_code=200, json=lambda: {"requests": 10, "delivered": 9, "uniqueOpens": 4, "uniqueClicks": 2, "opens": 99})
+    this, _ = funnels.windows(NOW_MS)
+    assert funnels.fetch_brevo("KEY", this, http=H()) == {"sent": 10, "delivered": 9, "opened": 4, "clicked": 2}
+    assert funnels.fetch_brevo("", this, http=H()) is None
+
+
+class FunnelBot:
+    def __init__(self, truncated=False):
+        self.posts = []
+        self.slack = types.SimpleNamespace(post_message=lambda ch, t, **k: self.posts.append((ch, t)) or {"ok": True})
+        self.xano = types.SimpleNamespace(enabled=True, rows=lambda t: ((USERS if t == 1 else PAYS), truncated))
+        self.store = Store()
+
+
+def test_funnels_are_off_by_default_and_need_a_channel(monkeypatch):
+    bot = FunnelBot()
+    assert funnels.run_ads(bot, NOW_MS) == "ads:off" and funnels.run_email(bot, NOW_MS) == "email:off"
+    monkeypatch.setenv("WEEKLY_AD_FUNNEL", "1")
+    assert funnels.run_ads(bot, NOW_MS) == "ads:off"                         # no channel yet
+    monkeypatch.setenv("WEEKLY_FUNNEL_CHANNEL", TEAM)
+    assert funnels.run_ads(bot, NOW_MS) == "ads:ok" and bot.posts[0][0] == TEAM
+    assert funnels.run_email(bot, NOW_MS) == "email:off"                     # its own switch
+
+
+def test_a_partly_read_table_posts_nothing(monkeypatch):
+    monkeypatch.setenv("WEEKLY_AD_FUNNEL", "1")
+    monkeypatch.setenv("WEEKLY_FUNNEL_CHANNEL", TEAM)
+    bot = FunnelBot(truncated=True)
+    assert funnels.run_ads(bot, NOW_MS) == "ads:truncated" and bot.posts == []
+
+
+def test_meta_switch_off_means_no_network_even_with_a_token(monkeypatch):
+    monkeypatch.setenv("WEEKLY_AD_FUNNEL", "1")
+    monkeypatch.setenv("WEEKLY_FUNNEL_CHANNEL", TEAM)
+    monkeypatch.setenv("META_ADS_TOKEN", "T")
+    monkeypatch.setenv("META_AD_ACCOUNT_ID", "123")
+    monkeypatch.setattr(funnels, "fetch_meta", lambda *a, **k: pytest.fail("called Meta with the switch off"))
+    bot = FunnelBot()
+    assert funnels.run_ads(bot, NOW_MS) == "ads:ok" and "not connected yet" in bot.posts[0][1]
+
+
+def test_scheduler_posts_each_funnel_once_on_its_day(monkeypatch):
+    monkeypatch.setenv("WEEKLY_AD_FUNNEL", "1")
+    monkeypatch.setenv("WEEKLY_EMAIL_FUNNEL", "1")
+    monkeypatch.setenv("WEEKLY_FUNNEL_CHANNEL", TEAM)
+    bot = FunnelBot()
+    mon = scheduler.Scheduler(bot, clock=lambda: datetime(2026, 12, 14, 15, tzinfo=timezone.utc))        # a Monday
+    assert sorted(mon.tick()) == ["ads:ok", "email:ok"]
+    assert len(bot.posts) == 2 and mon.tick() == []                                                         # once
+    tue = scheduler.Scheduler(FunnelBot(), clock=lambda: datetime(2026, 12, 15, 15, tzinfo=timezone.utc))
+    assert tue.tick() == []
+    early = scheduler.Scheduler(FunnelBot(), clock=lambda: datetime(2026, 12, 14, 9, tzinfo=timezone.utc))
+    assert early.tick() == []

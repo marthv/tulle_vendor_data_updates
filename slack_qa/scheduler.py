@@ -8,6 +8,8 @@ service runs one uvicorn worker, and "done for <day>" markers on the volume stop
   rollup   daily at ROLLUP_HOUR_UTC (ROLLUP_ENABLED=1 + FEEDBACK_CHANNEL).
   trends   weekly on TREND_DIGEST_DOW at TREND_DIGEST_HOUR_UTC: read-only #feedback trend digest to
            TREND_DIGEST_CHANNEL (never posts if unset).
+  funnels  weekly on FUNNEL_DOW at FUNNEL_HOUR_UTC: the email funnel (WEEKLY_EMAIL_FUNNEL=1) and the ad funnel
+           (WEEKLY_AD_FUNNEL=1) to WEEKLY_FUNNEL_CHANNEL. Both off by default.
 """
 from __future__ import annotations
 
@@ -104,6 +106,16 @@ class Scheduler:
             except Exception:  # noqa: BLE001
                 log.exception("trend digest failed")
                 out.append("trends:error")
+        for job, flag, fn in (("funnel_email", config.weekly_email_funnel, "run_email"), ("funnel_ads", config.weekly_ad_funnel, "run_ads")):
+            if (flag() and config.funnel_channel() and now.weekday() == config.funnel_dow()
+                    and due(store, job, config.funnel_hour_utc(), now)):
+                mark(store, job, now)                  # mark first: a crash must not repeat the message every 5 minutes
+                try:
+                    import funnels
+                    out.append(getattr(funnels, fn)(self.bot, int(now.timestamp() * 1000)))
+                except Exception:  # noqa: BLE001
+                    log.exception("%s failed", job)
+                    out.append(f"{job}:error")
         if out:
             log.info("scheduler: %s", out)
         return out

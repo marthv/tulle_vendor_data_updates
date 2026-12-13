@@ -725,7 +725,7 @@ def command(bot, question: str, ev: dict) -> str | None:
         bot.post(channel, "The duplicate sweep isn't wired up here yet (DEDUPE_CHANNEL or the sweep hook is missing).", reply_ts, footer=False)
         return "sweep:no-channel"
     dry = merging_blocked_hint()
-    bot.post(channel, f"Starting a duplicate sweep of the whole vendor list; the summary lands in <#{out_chan}>."
+    bot.post(channel, f"Starting a duplicate sweep of the whole vendor list; the summary lands in {config.place_text(out_chan)}."
              + (" It will be a dry run (nothing merged)." if dry else ""), reply_ts, footer=False)
     start(out_chan, None, ev.get("user") or "")
     return "sweep:started"
