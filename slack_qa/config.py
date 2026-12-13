@@ -140,6 +140,10 @@ def state_dir() -> Path:
 # Every capability that can post or write is OFF until its variable is set. Every apply path is a DRY RUN until
 # its *_DRY_RUN variable is explicitly 0 (dry run = log + say what would happen; no network write).
 
+def bot_dm_commands() -> bool:         # BOT_DM_COMMANDS=1 (default off): an approver's one-to-one DM with the bot is handled like a mention (owner 2026-12-13)
+    return _flag("BOT_DM_COMMANDS", False)
+
+
 def approvers() -> list[str]:          # QA_APPROVERS="U05UJMCHUV6,U0...": who may press Approve / Reject / Undo
     raw = _s("QA_APPROVERS", owner_user_id())
     return [u.strip() for u in raw.split(",") if u.strip()]

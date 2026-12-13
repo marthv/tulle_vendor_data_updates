@@ -70,6 +70,12 @@ def bot_user_id(payload: dict, slack: Slack | None = None) -> str | None:
     return config.bot_user_id() or (slack.bot_user_id() if slack is not None else None)
 
 
+def is_approver_dm(ev: dict) -> bool:
+    """BOT_DM_COMMANDS on, a one-to-one DM (never a group DM) and the sender is an approver. Bot messages are already ignored before this."""
+    return bool(config.bot_dm_commands() and ev.get("channel_type") == "im" and ev.get("type") == "message"
+                and ev.get("user") in config.approvers())
+
+
 def should_ignore(ev: dict, bot_uid: str | None) -> str | None:
     """Reason to ignore the event, or None to handle it."""
     if ev.get("bot_id") or ev.get("bot_profile"):
@@ -81,7 +87,8 @@ def should_ignore(ev: dict, bot_uid: str | None) -> str | None:
     if bot_uid and ev.get("user") == bot_uid:
         return "own-message"
     if ev.get("channel_type") in ("im", "mpim"):
-        return "dm"
+        if not is_approver_dm(ev):
+            return "dm"
     if not ev.get("channel"):
         return "no-channel"
     if ev.get("channel") in config.blocked_channels():
@@ -142,6 +149,8 @@ class Bot:
         self.engine = engine
         self._feedback = None
         self._pdf_index = None
+        self._dm_seen: list = []              # (channel, ts) of DM commands already handled (BOT_DM_COMMANDS)
+        self._dm_lock = threading.Lock()
 
     @property
     def feedback(self):
@@ -177,6 +186,14 @@ class Bot:
         if why:
             return f"ignored:{why}"
         etype = ev.get("type")
+        if etype == "message" and is_approver_dm(ev):        # no app_mention event fires in a DM: the typed line is the command
+            key = (ev.get("channel"), ev.get("ts"))
+            with self._dm_lock:
+                if key in self._dm_seen:
+                    return "ignored:dm-duplicate"
+                self._dm_seen.append(key)
+                del self._dm_seen[:-200]
+            return self.on_mention(ev, bot_uid)
         if etype == "app_mention":
             return self.on_mention(ev, bot_uid)
         if etype == "message":

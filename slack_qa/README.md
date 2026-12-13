@@ -175,3 +175,7 @@ Workspace. Until then the bot answers "I can't open pictures yet ... needs the f
 ```
 cd slack_qa && python -m pytest tests -q
 ```
+
+### Typing commands in the bot's own DM (BOT_DM_COMMANDS=1)
+Needs the scope `im:history` and the bot event `message.im` (Event Subscriptions), then a reinstall. The repo does not show that
+either is set (README lists only `message.channels`, `message.groups`, `app_mention`). Only approvers' one-to-one DMs are handled.
