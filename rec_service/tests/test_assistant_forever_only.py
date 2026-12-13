@@ -126,6 +126,7 @@ def test_unreadable_log_refuses_a_short_plan_but_never_a_forever_account(on, mon
     monkeypatch.setattr(on, "payments_for", down)
     on.clear_cache()
     assert on.verdict(POST) == (False, "assistant_recheck") and len(calls) == 2          # retried once, then refused
+    on.reset_breaker()
     assert on.verdict(POST) == (False, "assistant_recheck") and len(calls) == 4          # a failure is never cached
     calls.clear()
     assert on.verdict(FOREVER) == (True, "") and calls == []                              # Forever never reads the log
@@ -137,6 +138,7 @@ def test_unreadable_log_refuses_a_short_plan_but_never_a_forever_account(on, mon
         return [POST_PAY]
     monkeypatch.setattr(on, "payments_for", once)
     on.clear_cache()
+    on.reset_breaker()
     assert on.verdict(POST) == (False, "assistant_forever_only")                          # the retry read it
 
 
@@ -574,12 +576,8 @@ def test_stacked_renewals_decide_correctly_at_the_edge(on):
     assert has(on, u, pays, now=end - dt.timedelta(hours=1)) and not has(on, u, pays, now=end + dt.timedelta(hours=1))
 
 
-def test_log_read_uses_a_short_timeout(on, monkeypatch):
-    seen = []
-    monkeypatch.setattr(on, "payments_for", lambda uid: seen.append(on.xano.TIMEOUT_OVERRIDE.get()) or (_ for _ in ()).throw(RuntimeError("x")))
-    on.clear_cache()
-    assert on.verdict(POST) == (False, "assistant_recheck")
-    assert seen == [on.LOG_TIMEOUT_S] * 2 and on.LOG_TIMEOUT_S <= 5 and on.xano.TIMEOUT_OVERRIDE.get() is None
+def test_log_read_budget_is_short(on):
+    assert on.LOG_TIMEOUT_S <= 5 and 6 <= on.LOG_WALL_S <= 10 and on.MAX_LOOKUPS == 8 and on.BREAKER_S == 15
 
 
 def test_state_and_startup_line_and_status(on, monkeypatch):
@@ -612,55 +610,141 @@ def test_the_real_wall_cap_is_about_eight_seconds(on):
     assert 6 <= on.LOG_WALL_S <= 10
 
 
-# ---------------------------------------------------------------- round 4: an abandoned read must not starve later lookups
+# ---------------------------------------------------------------- rounds 4-5: an abandoned read cannot pile up
 
-class _Resp:
-    ok = True
-
-    def __init__(self, chunks, per_chunk_s, log):
-        self._chunks, self._s, self.closed, self._log = chunks, per_chunk_s, False, log
-
-    def iter_content(self, chunk_size=0):
-        for c in self._chunks:
-            time.sleep(self._s)
-            yield c
-
-    def close(self):
-        self.closed = True
-        self._log.append("closed")
+import socket
+import socketserver
 
 
-class _Http:
-    def __init__(self, make):
-        self.make = make
-        self.calls = 0
+class _Server(socketserver.ThreadingTCPServer):
+    allow_reuse_address = True
+    daemon_threads = True
 
-    def request(self, *a, **k):
-        self.calls += 1
-        assert k.get("stream") is True
-        return self.make()
+    def __init__(self, mode, body=b""):
+        self.mode, self.body, self.open, self.peak, self.lock = mode, body, 0, 0, threading.Lock()
+        super().__init__(("127.0.0.1", 0), _Handler)
+        threading.Thread(target=self.serve_forever, daemon=True).start()
 
 
-def test_slow_drip_reads_end_at_the_deadline_and_the_next_lookup_is_served_at_once(on, monkeypatch):
+class _Handler(socketserver.BaseRequestHandler):
+    def handle(self):
+        srv = self.server
+        with srv.lock:
+            srv.open += 1
+            srv.peak = max(srv.peak, srv.open)
+        try:
+            self.request.settimeout(30)
+            data = b""
+            while b"\r\n\r\n" not in data:
+                d = self.request.recv(4096)
+                if not d:
+                    return
+                data += d
+            head, _, rest = data.partition(b"\r\n\r\n")
+            n = int([l.split(b":")[1] for l in head.split(b"\r\n") if l.lower().startswith(b"content-length")][0])
+            while len(rest) < n:
+                rest += self.request.recv(4096)
+            m = srv.mode
+            if m == "healthy":
+                self.request.sendall(b"HTTP/1.1 200 OK\r\nContent-Type: application/json\r\nContent-Length: %d\r\n\r\n" % len(srv.body) + srv.body)
+                return
+            if m == "silent":                       # nothing at all after the request: a hung server
+                self.request.settimeout(30)
+                self.request.recv(1)
+                return
+            head_out = b"HTTP/1.1 200 OK\r\nContent-Length: 100000\r\n\r\n" if m.startswith("body") else b"HTTP/1.1 200 OK\r\nContent-Length: 100000\r\nX-A: "
+            self.request.sendall(head_out)          # body drip, or headers that never finish
+            gap = float(m.split("_")[1])
+            self.request.settimeout(gap)
+            for _ in range(60):
+                try:
+                    if not self.request.recv(1):    # the client closed its end: this handler is done
+                        return
+                except socket.timeout:
+                    pass
+                self.request.sendall(b" ")
+        except OSError:
+            pass
+        finally:
+            with srv.lock:
+                srv.open -= 1
+
+
+@pytest.fixture
+def server(monkeypatch, on):
     import config
-    log = []
-    drip = _Http(lambda: _Resp([b" "] * 400, 0.05, log))          # 20 s of one byte at a time: a gap timeout never fires
-    monkeypatch.setattr(on.xano, "_http", lambda: drip)
-    monkeypatch.setattr(config, "XANO_METADATA_TOKEN", "t")
-    monkeypatch.setattr(on, "payments_for", _ORIG_PAYMENTS_FOR)      # the real HTTP read, with a fake session
-    monkeypatch.setattr(on, "LOG_WALL_S", 0.3)
-    for i in range(8):                                             # more requests than the old pool had threads
-        on.clear_cache()
-        assert on.verdict(dict(POST, id=100 + i)) == (False, "assistant_recheck")
-    time.sleep(0.8)                                                # each abandoned read stops itself at its deadline
-    assert not [t for t in threading.enumerate() if t.name == "assistant-log" and t.is_alive()]
-    assert log.count("closed") >= 8                                # ... and closed its connection
-    body = json.dumps({"items": [{"Client_Reference_ID": "3", "Type": "1 week",
-                                  "Time_of_Payment": ms(POST_PAY[0])}], "nextPage": None}).encode()
-    healthy = _Http(lambda: _Resp([body], 0, log))
-    monkeypatch.setattr(on.xano, "_http", lambda: healthy)
-    on.clear_cache()
-    t0 = time.time()
-    assert on.verdict(POST) == (False, "assistant_forever_only")    # a real answer, not another recheck
-    assert time.time() - t0 < 0.5
+    made = []
 
+    def make(mode, body=b""):
+        srv = _Server(mode, body)
+        made.append(srv)
+        monkeypatch.setattr(config, "XANO_META", "http://127.0.0.1:%d" % srv.server_address[1])
+        monkeypatch.setattr(config, "XANO_METADATA_TOKEN", "t")
+        monkeypatch.setattr(on, "payments_for", _ORIG_PAYMENTS_FOR)       # the real HTTP read against the local server
+        return srv
+    yield make
+    for srv in made:
+        srv.shutdown()
+        srv.server_close()
+
+
+def _lookup_threads():
+    return [t for t in threading.enumerate() if t.name == "assistant-log" and t.is_alive()]
+
+
+@pytest.mark.parametrize("mode", ["body_0.5", "body_3", "headers_0.5", "headers_3", "silent"])
+@pytest.mark.parametrize("breaker", [15, 0])
+def test_hostile_logs_leave_no_threads_or_connections_behind(on, server, monkeypatch, mode, breaker):
+    from concurrent.futures import ThreadPoolExecutor
+    srv = server(mode)
+    monkeypatch.setattr(on, "LOG_WALL_S", 1.0)
+    monkeypatch.setattr(on, "BREAKER_S", breaker)
+    base_threads = threading.active_count()
+    on.clear_cache()
+    peak = [0]
+    stop = threading.Event()
+
+    def watch():
+        while not stop.is_set():
+            peak[0] = max(peak[0], len(_lookup_threads()))
+            time.sleep(0.01)
+    threading.Thread(target=watch, daemon=True).start()
+    t0 = time.time()
+    with ThreadPoolExecutor(40) as ex:
+        res = list(ex.map(lambda i: on.verdict(dict(POST, id=1000 + i)), range(200)))
+    assert all(r == (False, "assistant_recheck") for r in res)
+    assert peak[0] <= on.MAX_LOOKUPS
+    deadline = time.time() + 10
+    while time.time() < deadline and (_lookup_threads() or srv.open):
+        time.sleep(0.1)
+    stop.set()
+    assert not _lookup_threads() and srv.open == 0, (mode, srv.open, len(_lookup_threads()))
+    assert threading.active_count() <= base_threads + 2
+    assert time.time() - t0 < 14
+
+
+def test_forever_accounts_take_no_time_while_the_log_is_hostile(on, server, monkeypatch):
+    server("silent")
+    monkeypatch.setattr(on, "LOG_WALL_S", 1.0)
+    t0 = time.time()
+    for i in range(50):
+        assert on.verdict(dict(FOREVER, id=2000 + i)) == (True, "")
+    assert time.time() - t0 < 0.2 and not _lookup_threads()
+
+
+def test_breaker_skips_lookups_then_recovers_and_never_caches_a_person(on, server, monkeypatch):
+    srv = server("silent")
+    monkeypatch.setattr(on, "LOG_WALL_S", 0.5)
+    monkeypatch.setattr(on, "BREAKER_S", 1.0)
+    on.clear_cache()
+    assert on.verdict(POST) == (False, "assistant_recheck")                  # the lookup times out
+    t0 = time.time()
+    assert on.verdict(dict(POST, id=3)) == (False, "assistant_recheck") and time.time() - t0 < 0.05   # breaker open: no thread
+    assert not on._CACHE
+    srv.mode = "healthy"
+    srv.body = json.dumps({"items": [{"Client_Reference_ID": "3", "Type": "1 week", "Time_of_Payment": ms(POST_PAY[0])}],
+                           "nextPage": None}).encode()
+    time.sleep(1.1)                                                           # the breaker closes
+    t0 = time.time()
+    assert on.verdict(POST) == (False, "assistant_forever_only") and time.time() - t0 < 0.5
+    assert not _lookup_threads()

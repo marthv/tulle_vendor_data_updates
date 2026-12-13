@@ -24,10 +24,13 @@ The account row from auth/me has no last-payment field, which is why table 16 is
 """
 import contextvars
 import datetime as dt
+import http.client
 import json
 import re
+import socket
 import threading
 import time
+from urllib.parse import urlparse
 
 import config
 import xano
@@ -129,24 +132,61 @@ def payments_for(user_id):
 
 
 def _read_page_for(uid, page):
-    # the metadata search honours ONE single-key filter per entry (see xano._search_all)
-    deadline = _DEADLINE.get()
+    """One page of the log over a connection WE own, so the read really ends at the lookup's deadline: a watchdog timer
+    shuts the socket down at the deadline, which wakes any blocked recv (headers or body, however slowly they trickle)."""
+    deadline = _DEADLINE.get() or (time.monotonic() + LOG_WALL_S)
+    left = deadline - time.monotonic()
+    if left <= 0:
+        raise TimeoutError("payment log deadline already passed")
     if not config.XANO_METADATA_TOKEN:
         raise xano.XanoError("XANO_METADATA_TOKEN not set")
-    r = xano._http().request("POST", config.XANO_META + "/table/16/content/search", stream=True, timeout=LOG_TIMEOUT_S,
-                             headers={"Authorization": "Bearer " + config.XANO_METADATA_TOKEN},
-                             json={"search": [{"Client_Reference_ID": uid}], "page": page, "per_page": 500})
+    u = urlparse(config.XANO_META)
+    cls = http.client.HTTPSConnection if u.scheme == "https" else http.client.HTTPConnection
+    conn = cls(u.hostname, u.port, timeout=min(LOG_TIMEOUT_S, left))
+    body = json.dumps({"search": [{"Client_Reference_ID": uid}], "page": page, "per_page": 500}).encode()
+    killed = []
+
+    def kill():
+        killed.append(1)
+        try:
+            if conn.sock is not None:
+                conn.sock.shutdown(socket.SHUT_RDWR)
+        except OSError:
+            pass
+        try:
+            conn.close()
+        except Exception:
+            pass
+    timer = threading.Timer(left, kill)
+    timer.daemon = True
+    timer.start()
     try:
-        if not r.ok:
-            raise xano.XanoError("payment log: %s" % r.status_code)
+        conn.connect()
+        conn.sock.settimeout(max(0.05, min(LOG_TIMEOUT_S, deadline - time.monotonic())))
+        conn.request("POST", (u.path or "") + "/table/16/content/search", body=body,
+                     headers={"Authorization": "Bearer " + config.XANO_METADATA_TOKEN, "Content-Type": "application/json"})
+        resp = conn.getresponse()
+        if resp.status != 200:
+            raise xano.XanoError("payment log: %s" % resp.status)
         buf = bytearray()
-        for chunk in r.iter_content(chunk_size=8192):
+        while True:
+            chunk = resp.read(4096)
+            if not chunk:
+                break
             buf += chunk
-            if deadline is not None and time.monotonic() > deadline:
-                raise TimeoutError("payment log read over its deadline")
+        if killed:
+            raise TimeoutError("payment log read cut at its deadline")
         return json.loads(bytes(buf).decode("utf-8") or "null")
+    except (OSError, http.client.HTTPException, ValueError) as e:
+        if killed or time.monotonic() >= deadline:
+            raise TimeoutError("payment log read cut at its deadline") from e
+        raise
     finally:
-        r.close()
+        timer.cancel()
+        try:
+            conn.close()
+        except Exception:
+            pass
 
 
 def _weeks(typ):
@@ -169,9 +209,18 @@ def _plan_payments(rows):
 LOG_WALL_S = 8                               # hard wall-clock cap for the whole lookup, both attempts together
 
 
+MAX_LOOKUPS = 8                              # concurrent payment-log lookups; beyond this: refused at once, no thread started
+BREAKER_S = 15                               # after a failed / timed-out lookup, lookups are skipped (recheck) for this long
+_SLOTS = threading.BoundedSemaphore(MAX_LOOKUPS)
+_BREAK_UNTIL = [0.0]
+
+
+def reset_breaker():
+    _BREAK_UNTIL[0] = 0.0
+
+
 def _read_twice(uid, out):
-    _DEADLINE.set(time.monotonic() + LOG_WALL_S)       # the HTTP read itself stops (and closes) at this time
-    tok = xano.TIMEOUT_OVERRIDE.set(LOG_TIMEOUT_S)
+    _DEADLINE.set(time.monotonic() + LOG_WALL_S)       # the HTTP read itself is cut at this time
     try:
         try:
             out["rows"] = payments_for(uid)
@@ -182,21 +231,28 @@ def _read_twice(uid, out):
     except BaseException as e:
         out["err"] = e
     finally:
-        xano.TIMEOUT_OVERRIDE.reset(tok)
+        _SLOTS.release()
 
 
 def _log(user):
     """The payment log: two reads at most, never more than LOG_WALL_S seconds in total. Raises when it cannot be read.
-    Each lookup runs in its own daemon thread (no shared pool a stuck read could starve); the read ends itself at the
-    deadline, closing its connection, so an abandoned thread is gone within about LOG_TIMEOUT_S of the cap."""
+    At most MAX_LOOKUPS run at once (more are refused at once, no thread); after a failure lookups are skipped for
+    BREAKER_S seconds. Nothing about a person is ever cached from a failure."""
+    if time.monotonic() < _BREAK_UNTIL[0]:
+        raise TimeoutError("payment log circuit open")
+    if not _SLOTS.acquire(blocking=False):
+        raise TimeoutError("too many payment log lookups in flight")
     out = {}
-    th = threading.Thread(target=_read_twice, args=(user.get("id"), out), daemon=True, name="assistant-log")
-    th.start()
+    try:
+        th = threading.Thread(target=_read_twice, args=(user.get("id"), out), daemon=True, name="assistant-log")
+        th.start()
+    except BaseException:
+        _SLOTS.release()
+        raise
     th.join(LOG_WALL_S)
-    if th.is_alive():
-        raise TimeoutError("payment log lookup over %s s" % LOG_WALL_S)
-    if "err" in out:
-        raise out["err"]
+    if th.is_alive() or "err" in out:
+        _BREAK_UNTIL[0] = time.monotonic() + BREAKER_S
+        raise out.get("err") or TimeoutError("payment log lookup over %s s" % LOG_WALL_S)
     return out["rows"]
 
 
@@ -313,3 +369,4 @@ def status_keys(user):
 def clear_cache():
     with _LOCK:
         _CACHE.clear()
+    reset_breaker()
