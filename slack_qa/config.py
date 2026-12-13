@@ -185,7 +185,23 @@ def ops_notify_user() -> str:          # OPS_NOTIFY_USER (owner 2026-12-13): a S
 def notify_mention(channel: str) -> str:
     """'<@ID>' only when OPS_NOTIFY_USER is set AND the destination is OPS_CARDS_CHANNEL; '' otherwise (never in a team channel)."""
     u, ops = ops_notify_user(), ops_cards_channel()
-    return f"<@{u}>" if u and ops and channel == ops else ""
+    return f"<@{u}>" if u and ops and channel == ops and is_dm(ops) else ""      # a direct message only: a channel (C or G) never gets one
+
+
+_GATE = {"t": 0.0}
+GATE_SECONDS = 30 * 60
+
+
+def notify_gate(channel: str) -> bool:
+    """For standalone cards (duplicate-PDF cards, automatic hides): True at most once per 30 minutes, kept in memory. Only the caller that gets True adds the mention."""
+    import time
+    if not notify_mention(channel):
+        return False
+    now = time.time()
+    if now - _GATE["t"] < GATE_SECONDS:
+        return False
+    _GATE["t"] = now
+    return True
 
 
 def dedupe_channel() -> str:           # DEDUPE_CHANNEL: where merge suggestions are posted. Empty = scan never posts

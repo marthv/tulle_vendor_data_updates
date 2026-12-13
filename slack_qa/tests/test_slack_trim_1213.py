@@ -404,14 +404,15 @@ def test_notify_setting_unset_or_wrong_channel_adds_nothing(monkeypatch):
 def _sweep_payloads(S, monkeypatch, n, notify):
     import dedupe_sweep as ds                                                    # noqa: F401
     go(monkeypatch)
-    monkeypatch.setenv("OPS_CARDS_CHANNEL", CH)
+    monkeypatch.setenv("OPS_CARDS_CHANNEL", DM)
     if notify:
         monkeypatch.setenv("OPS_NOTIFY_USER", OWNER)
     else:
         monkeypatch.delenv("OPS_NOTIFY_USER", raising=False)
     for i in range(1, n + 1):
         S.add(i, name=f"St. Mary's {i}", name2=f"St. Mark's {i}")                # identity group: needs a person
-    S.sweep()
+    import dedupe_sweep as ds2
+    ds2.run(S.bot, S.it, DM, None, OWNER)
     return S.slack.of("chat.postMessage")
 
 
@@ -430,8 +431,7 @@ def test_a_48_pair_sweep_mentions_once_per_batch_plus_the_summary(S, monkeypatch
     import dedupe_sweep as ds
     posts = _sweep_payloads(S, monkeypatch, 48, True)
     ms = _mentions(S.slack)
-    assert 2 <= len(ms) <= math.ceil(48 / ds.PER_MESSAGE) + 1
-    assert len(ms) == len([m for m in posts if "Review:" in str(m) and "continued" not in str(m)]) + 1      # summary + first message of each group
+    assert len(ms) == 2 and len(ms) <= math.ceil(48 / ds.PER_MESSAGE) + 1                      # the summary + the first message that needs a decision
     summary = [m for m in posts if "sweep" in m["text"].lower() and not m.get("blocks")][0]
     assert summary["text"].startswith(f"<@{OWNER}> ")
     first_review = [m for m in ms if m.get("blocks")][0]
@@ -468,10 +468,10 @@ def test_the_weekly_dedupe_head_gets_the_mention_and_the_cards_and_unset_do_not(
 def test_auto_merge_summary_mentions_on_first_post_only_and_a_team_channel_never(A, monkeypatch):  # noqa: F811
     from test_merge_auto_1129 import on as auto_on, make_cards
     auto_on(monkeypatch)
-    monkeypatch.setenv("OPS_CARDS_CHANNEL", CH)
+    monkeypatch.setenv("OPS_CARDS_CHANNEL", DM)
     monkeypatch.setenv("OPS_NOTIFY_USER", OWNER)
     ids = make_cards(A, 2)
-    A.auto().run(ids, CH)
+    A.auto().run(ids, DM)
     summ = [m for m in A.slack.of("chat.postMessage") if "Automatic merges" in m["text"]]
     assert len(summ) == 1 and summ[0]["text"].startswith(f"<@{OWNER}> ") and f"<@{OWNER}>" in summ[0]["blocks"][0]["text"]["text"]
     A.auto().summary(None, None)                                                 # a redraw is an edit: no new mention anywhere
@@ -510,3 +510,44 @@ def test_standalone_dup_pdf_card_mentions_and_auto_hide_edit_does_not(tmp_path, 
     assert on and len(on) == len(off)
     assert len(_mentions(type("X", (), {"of": lambda self, k: on})())) == 1
     assert not _mentions(type("X", (), {"of": lambda self, k: off})())
+
+
+@pytest.fixture(autouse=True)
+def _reset_gate():
+    config._GATE["t"] = 0.0
+    yield
+
+
+def test_a_275_group_sweep_mentions_at_most_twice(S, monkeypatch):  # noqa: F811
+    import dedupe_sweep as ds
+    go(monkeypatch)
+    monkeypatch.setenv("OPS_CARDS_CHANNEL", DM)
+    monkeypatch.setenv("OPS_NOTIFY_USER", OWNER)
+    groups = {f"k{i}": {"label": f"g{i}", "all": False, "pids": ["p"], "more": 0, "msgs": [{"pids": ["p"]}],
+                        "pairs": {"p": {"row": "r", "shown": True}}} for i in range(275)}
+    ds.post_review(S.it, DM, None, "sid", groups)
+    posts = S.slack.of("chat.postMessage")
+    assert len(posts) == 275 and len(_mentions(S.slack)) == 1                    # plus the summary = 2 for the whole sweep
+
+
+def test_a_channel_destination_never_gets_a_mention_even_when_it_is_the_ops_channel(monkeypatch):
+    monkeypatch.setenv("OPS_NOTIFY_USER", OWNER)
+    for ch in (TEAM, "G012345678"):
+        monkeypatch.setenv("OPS_CARDS_CHANNEL", ch)
+        assert config.notify_mention(ch) == "" and config.notify_gate(ch) is False
+    monkeypatch.setenv("OPS_CARDS_CHANNEL", DM)
+    assert config.notify_mention(DM) != ""
+
+
+def test_standalone_cards_and_auto_hides_share_one_mention_per_30_minutes(monkeypatch):
+    import time
+    monkeypatch.setenv("OPS_NOTIFY_USER", OWNER)
+    monkeypatch.setenv("OPS_CARDS_CHANNEL", DM)
+    t = [1_000_000.0]
+    monkeypatch.setattr(time, "time", lambda: t[0])
+    assert config.notify_gate(DM) is True
+    assert [config.notify_gate(DM) for _ in range(20)] == [False] * 20           # a burst: only the first carries it
+    t[0] += 29 * 60
+    assert config.notify_gate(DM) is False
+    t[0] += 2 * 60
+    assert config.notify_gate(DM) is True

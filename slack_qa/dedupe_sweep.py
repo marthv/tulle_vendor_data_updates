@@ -544,6 +544,7 @@ def post_review(it, chan, thread, sid: str, groups: dict) -> None:
     """Grouped review messages. EVERY row shows both (all) listings' names and addresses, the price note and the PDF note; a row that cannot show them has
     no Approve button. The group's first message also has Approve all (only where every pair passed, with a confirm showing count and reason) and Dismiss."""
     store = it.store
+    mention_left = [True]                 # at most one mention in all the review messages of a sweep: the first one that needs a decision
     for key, g in groups.items():
         pids, n = g["pids"], 0
         for mi, m in enumerate(g["msgs"]):
@@ -572,7 +573,8 @@ def post_review(it, chan, thread, sid: str, groups: dict) -> None:
                     "text": {"type": "plain_text", "text": f"Marks the {len(pids)} shown as rejected (not duplicates, or not now). Nothing is merged."},
                     "confirm": {"type": "plain_text", "text": "Dismiss"}, "deny": {"type": "plain_text", "text": "Cancel"}}))
                 blocks.append({"type": "actions", "elements": extra_btns})
-            if mi == 0 and config.notify_mention(chan):          # one mention per group (batch), on its first message only
+            if mention_left[0] and config.notify_mention(chan):
+                mention_left[0] = False
                 it.slack.post_blocks(chan, f"Duplicate review: {g['label']}", blocks, thread_ts=thread, notify=True)
             else:
                 it.slack.post_blocks(chan, f"Duplicate review: {g['label']}", blocks, thread_ts=thread)
