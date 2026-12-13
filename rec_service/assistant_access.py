@@ -22,10 +22,11 @@ Order of the rule:
      default "refuse"; "keep" reverses it.
 The account row from auth/me has no last-payment field, which is why table 16 is read.
 """
+import contextvars
 import datetime as dt
+import json
 import re
 import threading
-from concurrent.futures import ThreadPoolExecutor, TimeoutError as FuturesTimeout
 import time
 
 import config
@@ -104,18 +105,48 @@ def active():
     return cutoff() is not None or members_only()
 
 
+_DEADLINE = contextvars.ContextVar("assistant_log_deadline", default=None)     # time.monotonic() value the whole lookup must end by
+
+
 def payments_for(user_id):
-    """[(paid at (aware), Type string)] for this account from the payment log (table 16). Raises on a read failure."""
+    """[(paid at (aware), Type string)] for this account from the payment log (table 16). Raises on a read failure or
+    when the lookup's deadline passes (see _log). Filters by account here, as xano._search_all callers do."""
     uid = str(user_id)
-    out = []
-    for r in xano._search_all(16, [{"Client_Reference_ID": uid}]):
-        if str(r.get("Client_Reference_ID") or "").strip() != uid:
-            continue
-        t = r.get("Time_of_Payment")
-        if not isinstance(t, (int, float)) or t <= 0:
-            continue
-        out.append((dt.datetime.fromtimestamp(t / 1000 if t > 1e11 else t, dt.timezone.utc), str(r.get("Type") or "").strip()))
+    out, page = [], 1
+    while page <= 50:
+        d = _read_page_for(uid, page)
+        for r in (d or {}).get("items", []):
+            if str(r.get("Client_Reference_ID") or "").strip() != uid:
+                continue
+            t = r.get("Time_of_Payment")
+            if not isinstance(t, (int, float)) or t <= 0:
+                continue
+            out.append((dt.datetime.fromtimestamp(t / 1000 if t > 1e11 else t, dt.timezone.utc), str(r.get("Type") or "").strip()))
+        if not d or not d.get("nextPage"):
+            break
+        page += 1
     return sorted(out)
+
+
+def _read_page_for(uid, page):
+    # the metadata search honours ONE single-key filter per entry (see xano._search_all)
+    deadline = _DEADLINE.get()
+    if not config.XANO_METADATA_TOKEN:
+        raise xano.XanoError("XANO_METADATA_TOKEN not set")
+    r = xano._http().request("POST", config.XANO_META + "/table/16/content/search", stream=True, timeout=LOG_TIMEOUT_S,
+                             headers={"Authorization": "Bearer " + config.XANO_METADATA_TOKEN},
+                             json={"search": [{"Client_Reference_ID": uid}], "page": page, "per_page": 500})
+    try:
+        if not r.ok:
+            raise xano.XanoError("payment log: %s" % r.status_code)
+        buf = bytearray()
+        for chunk in r.iter_content(chunk_size=8192):
+            buf += chunk
+            if deadline is not None and time.monotonic() > deadline:
+                raise TimeoutError("payment log read over its deadline")
+        return json.loads(bytes(buf).decode("utf-8") or "null")
+    finally:
+        r.close()
 
 
 def _weeks(typ):
@@ -135,30 +166,38 @@ def _plan_payments(rows):
     return out
 
 
-_POOL = ThreadPoolExecutor(max_workers=4, thread_name_prefix="assistant-log")
 LOG_WALL_S = 8                               # hard wall-clock cap for the whole lookup, both attempts together
 
 
-def _read_twice(uid):
-    tok = xano.TIMEOUT_OVERRIDE.set(LOG_TIMEOUT_S)     # per-read gap timeout (a slow drip is caught by the wall cap below)
+def _read_twice(uid, out):
+    _DEADLINE.set(time.monotonic() + LOG_WALL_S)       # the HTTP read itself stops (and closes) at this time
+    tok = xano.TIMEOUT_OVERRIDE.set(LOG_TIMEOUT_S)
     try:
         try:
-            return payments_for(uid)
+            out["rows"] = payments_for(uid)
+            return
         except Exception as e:
             print("assistant_access: payment log read failed, retrying once:", repr(e)[:160])
-        return payments_for(uid)
+        out["rows"] = payments_for(uid)
+    except BaseException as e:
+        out["err"] = e
     finally:
         xano.TIMEOUT_OVERRIDE.reset(tok)
 
 
 def _log(user):
-    """The payment log: two reads at most, never more than LOG_WALL_S seconds in total. Raises when it cannot be read."""
-    fut = _POOL.submit(_read_twice, user.get("id"))
-    try:
-        return fut.result(timeout=LOG_WALL_S)
-    except FuturesTimeout:
-        fut.cancel()
+    """The payment log: two reads at most, never more than LOG_WALL_S seconds in total. Raises when it cannot be read.
+    Each lookup runs in its own daemon thread (no shared pool a stuck read could starve); the read ends itself at the
+    deadline, closing its connection, so an abandoned thread is gone within about LOG_TIMEOUT_S of the cap."""
+    out = {}
+    th = threading.Thread(target=_read_twice, args=(user.get("id"), out), daemon=True, name="assistant-log")
+    th.start()
+    th.join(LOG_WALL_S)
+    if th.is_alive():
         raise TimeoutError("payment log lookup over %s s" % LOG_WALL_S)
+    if "err" in out:
+        raise out["err"]
+    return out["rows"]
 
 
 def pre_end(pre):

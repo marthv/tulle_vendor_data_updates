@@ -10,12 +10,16 @@ import datetime as dt
 import json
 import os
 import pathlib
+import threading
+import time
 
 import pytest
 from fastapi.testclient import TestClient
 
+import assistant_access as _aa
 from test_cost_tools import CATS, MODIFIERS, STATE_ROWS, USER  # noqa: F401  (also sets up the anthropic stub)
 
+_ORIG_PAYMENTS_FOR = _aa.payments_for
 NOW = dt.datetime.now(dt.timezone.utc).replace(microsecond=0)
 CUT = NOW - dt.timedelta(days=5)
 
@@ -606,3 +610,57 @@ def test_slow_drip_log_is_cut_off_by_a_hard_wall_clock_cap(on, monkeypatch):
 
 def test_the_real_wall_cap_is_about_eight_seconds(on):
     assert 6 <= on.LOG_WALL_S <= 10
+
+
+# ---------------------------------------------------------------- round 4: an abandoned read must not starve later lookups
+
+class _Resp:
+    ok = True
+
+    def __init__(self, chunks, per_chunk_s, log):
+        self._chunks, self._s, self.closed, self._log = chunks, per_chunk_s, False, log
+
+    def iter_content(self, chunk_size=0):
+        for c in self._chunks:
+            time.sleep(self._s)
+            yield c
+
+    def close(self):
+        self.closed = True
+        self._log.append("closed")
+
+
+class _Http:
+    def __init__(self, make):
+        self.make = make
+        self.calls = 0
+
+    def request(self, *a, **k):
+        self.calls += 1
+        assert k.get("stream") is True
+        return self.make()
+
+
+def test_slow_drip_reads_end_at_the_deadline_and_the_next_lookup_is_served_at_once(on, monkeypatch):
+    import config
+    log = []
+    drip = _Http(lambda: _Resp([b" "] * 400, 0.05, log))          # 20 s of one byte at a time: a gap timeout never fires
+    monkeypatch.setattr(on.xano, "_http", lambda: drip)
+    monkeypatch.setattr(config, "XANO_METADATA_TOKEN", "t")
+    monkeypatch.setattr(on, "payments_for", _ORIG_PAYMENTS_FOR)      # the real HTTP read, with a fake session
+    monkeypatch.setattr(on, "LOG_WALL_S", 0.3)
+    for i in range(8):                                             # more requests than the old pool had threads
+        on.clear_cache()
+        assert on.verdict(dict(POST, id=100 + i)) == (False, "assistant_recheck")
+    time.sleep(0.8)                                                # each abandoned read stops itself at its deadline
+    assert not [t for t in threading.enumerate() if t.name == "assistant-log" and t.is_alive()]
+    assert log.count("closed") >= 8                                # ... and closed its connection
+    body = json.dumps({"items": [{"Client_Reference_ID": "3", "Type": "1 week",
+                                  "Time_of_Payment": ms(POST_PAY[0])}], "nextPage": None}).encode()
+    healthy = _Http(lambda: _Resp([body], 0, log))
+    monkeypatch.setattr(on.xano, "_http", lambda: healthy)
+    on.clear_cache()
+    t0 = time.time()
+    assert on.verdict(POST) == (False, "assistant_forever_only")    # a real answer, not another recheck
+    assert time.time() - t0 < 0.5
+
