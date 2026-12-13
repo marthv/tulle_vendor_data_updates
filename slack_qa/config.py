@@ -342,9 +342,17 @@ def dedupe_sweep() -> bool:            # DEDUPE_SWEEP=1 (default OFF): "@Tulle B
 
 def dedupe_sweep_max() -> int:         # DEDUPE_SWEEP_MAX: automatic merges a sweep may make per UTC day. 0 / unset / junk = dry run (list only)
     try:
-        return max(0, int(_s("DEDUPE_SWEEP_MAX", "0")))
+        return min(SWEEP_MAX_CEILING, max(0, int(_s("DEDUPE_SWEEP_MAX", "0"))))      # F4: never above 50 in code, whatever the variable says
     except ValueError:
         return 0
+
+
+SWEEP_MAX_CEILING = 50
+
+
+def dedupe_sweep_pause() -> float:     # DEDUPE_SWEEP_PAUSE: seconds between the sweep's price checks (default 2), so people's clicks and the site are not starved
+    v = _f("DEDUPE_SWEEP_PAUSE", 2)
+    return 2.0 if v != v else max(0.0, min(60.0, float(v)))
 
 
 def dedupe_sweep_scan_max() -> int:    # DEDUPE_SWEEP_SCAN_MAX: most groups one sweep builds cards for (default 2000)

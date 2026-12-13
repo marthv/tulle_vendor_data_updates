@@ -30,16 +30,29 @@ USER = cards.AUTO_USER
 RUN_KEY, DAY_KEY, REVIEWS_KEY, PIDS_KEY = "dedupe_sweep_run", "dedupe_sweep_day", "dedupe_sweep_reviews", "dedupe_sweep_pids"
 COMMAND = re.compile(r"\bsweep\b.{0,20}\b(duplicates?|dupes?)\b", re.I)
 STALE_S = 6 * 3600
-PER_MESSAGE = 10
+PER_MESSAGE = 10               # pairs per message (and its buttons)
+MAX_MESSAGES = 5               # per group per sweep (owner 2026-12-13, F7): 50 pairs; the rest wait for the next sweep
+MESSAGE_CHARS = 2800           # one Slack section holds 3000
+EXPIRE_S = 7 * 86400           # a review list older than this is gone; its unposted cards are put away
+_now = time.time               # patched in tests
+_sleep = time.sleep
+_PEOPLE = 0                    # clicks being handled right now; the sweep's checks wait for them (F6)
 _LOCK = threading.RLock()
 _ALL_RUNNING: set = set()
-# group key -> (label, may offer "Approve all"). Price moves and identity: one at a time only (owner 2026-12-13).
+# group key -> (label, may a pair in it ever be approved all at once). Which pairs actually may is decided from what each pair PASSED (pair_info), never from
+# the words of the reason (F3): a pair that did not pass the strict identity rule, or has no known price move under the limit, or whose checks did not
+# finish, is in a "<group>_one" group: Approve one only.
 GROUPS = {"price_moves": ("The price couples see would change by 10% or more (or in another way)", False),
-          "price_unknown": ("The price could not be checked", True),
+          "price_unknown": ("The price could not be checked", False),
           "pdf": ("The PDF check is not clean", True),
           "identity": ("The names or addresses do not match closely enough for an automatic merge", False),
           "rules": ("The scan's rules failed on the live listings", True),
           "other": ("Other", True)}
+ONE_AT_A_TIME = " (each one needs a person to look: Approve one only)"
+
+
+def label_of(key: str) -> str:
+    return GROUPS[key.removesuffix("_one")][0] + (ONE_AT_A_TIME if key.endswith("_one") else "")
 HELD_WORDS = {"state": "different states", "distance": "too far apart", "place_id": "different Google Place IDs", "name": "different names",
               "office": "a shared office or building", "too_big": "too many listings in one group", "mixed_category": "different categories",
               "bad_ids": "bad vendor IDs", "not_all_match": "not every pair in the group matches", "hidden": "a hidden listing"}
@@ -70,18 +83,95 @@ def begin(store, sid: str) -> str:
     with _LOCK:
         cur = store.meta(RUN_KEY)
         if isinstance(cur, dict) and cur.get("status") == "running":
-            age = time.time() - float(cur.get("t") or 0)
+            age = _now() - float(cur.get("t") or 0)
             if age < STALE_S:
                 return "A sweep is already running (or was cut off by a restart less than 6 hours ago). Wait for it to finish."
-        store.set_meta(RUN_KEY, {"id": sid, "status": "running", "t": time.time()})
+        store.set_meta(RUN_KEY, {"id": sid, "status": "running", "t": _now()})
         return ""
 
 
-def end(store, sid: str, status: str = "done") -> None:
+def touch(store, sid: str) -> None:
+    """Refresh the 'sweep running' claim while the sweep works, so a long sweep is never taken for a stale one and doubled (F6)."""
     with _LOCK:
         cur = store.meta(RUN_KEY)
-        if isinstance(cur, dict) and cur.get("id") == sid:
+        if isinstance(cur, dict) and cur.get("id") == sid and cur.get("status") == "running":
+            store.set_meta(RUN_KEY, dict(cur, t=_now()))
+
+
+def end(store, sid: str, status: str = "done") -> None:
+    """Only a sweep still 'running' is closed: an 'error' status is never overwritten by the normal exit (F5)."""
+    with _LOCK:
+        cur = store.meta(RUN_KEY)
+        if isinstance(cur, dict) and cur.get("id") == sid and cur.get("status") == "running":
             store.set_meta(RUN_KEY, dict(cur, status=status))
+
+
+# ---- yielding to people (F6) ----------------------------------------------------------------------------------------------------
+class person_click:
+    """Wrap a person's button click: while any is being handled, the sweep's checks wait (a person's price check or Approve goes first)."""
+    def __enter__(self):
+        global _PEOPLE
+        with _LOCK:
+            _PEOPLE += 1
+
+    def __exit__(self, *a):
+        global _PEOPLE
+        with _LOCK:
+            _PEOPLE = max(0, _PEOPLE - 1)
+
+
+def wait_for_people(max_s: float = 300.0) -> float:
+    """Block the sweep while a person's click is being handled, up to max_s. Returns the seconds waited."""
+    waited = 0.0
+    while _PEOPLE > 0 and waited < max_s:
+        _sleep(0.5)
+        waited += 0.5
+    return waited
+
+
+# ---- review lists: keep, expire, put away (F5) ------------------------------------------------------------------------------------
+def put_away(store, pids, note: str) -> int:
+    """Unposted open cards of a sweep are put away (post_failed) so the pairs can be suggested again. Posted cards (they have a message) are left alone."""
+    n = 0
+    for pid in pids or []:
+        p = store.get(pid)
+        if p and p.get("status") == "pending" and not p.get("ts"):
+            _void(store, pid, note)
+            n += 1
+    return n
+
+
+def save_review(store, sid: str, **fields) -> None:
+    """Write (merge into) this sweep's review entry NOW, so a restart mid-sweep still knows which cards it made. Entries past 5, or older than 7 days, expire:
+    their unposted cards are put away."""
+    with _LOCK:
+        revs = dict(store.meta(REVIEWS_KEY) or {})
+        revs[sid] = dict(revs.get(sid) or {"groups": {}, "created": [], "posted": False, "t": _now()}, **fields)
+        gone = [k for k in revs if k != sid and _now() - float(revs[k].get("t") or 0) > EXPIRE_S]
+        gone += [k for k in sorted(revs, key=lambda k: revs[k].get("t", 0))[:-5] if k not in gone and k != sid]
+        for k in gone:
+            e = revs.pop(k)
+            put_away(store, e.get("created"), "sweep: its review list expired; the pair can be suggested again")
+        store.set_meta(REVIEWS_KEY, revs)
+
+
+def startup(store) -> int:
+    """At start-up: a sweep a restart cut off is closed ('interrupted'), its lists that were never fully posted are dropped and their unposted cards put
+    away; lists past their time expire. Returns the number of cards put away."""
+    n = 0
+    with _LOCK:
+        cur = store.meta(RUN_KEY)
+        revs = dict(store.meta(REVIEWS_KEY) or {})
+        if isinstance(cur, dict) and cur.get("status") == "running":
+            store.set_meta(RUN_KEY, dict(cur, status="interrupted"))
+            e = revs.get(cur.get("id"))
+            if e is not None and not e.get("posted"):
+                n += put_away(store, e.get("created"), "sweep: cut off by a restart; the pair can be suggested again")
+                revs.pop(cur.get("id"))
+        for k in [k for k in revs if _now() - float(revs[k].get("t") or 0) > EXPIRE_S]:
+            n += put_away(store, revs.pop(k).get("created"), "sweep: its review list expired; the pair can be suggested again")
+        store.set_meta(REVIEWS_KEY, revs)
+    return n
 
 
 def sweep_claimed(store, day: str) -> int:
@@ -173,7 +263,7 @@ def run(bot, it, chan: str, thread: str | None, user: str = "", now=None) -> str
     if not config.dedupe_sweep():
         return "sweep:off"
     store, slack = it.store, it.slack
-    sid = f"sw{int(time.time())}"
+    sid = f"sw{int(_now())}"
     why = begin(store, sid)
     if why:
         slack.post_message(chan, why, thread_ts=thread)
@@ -203,16 +293,23 @@ def _run(bot, it, store, slack, sid, chan, thread, now) -> str:
         return "sweep:truncated"
     _, held = dedupe.find_groups_held(rows)
     held_by = Counter(h["reason"] for h in held)
+    max_id_before = store.meta("dedupe_max_id", 0)
     res = dedupe.scan(bot.xano, store, mode="weekly", max_cards=config.dedupe_sweep_scan_max(), max_pages=config.dedupe_max_pages(),
                       page_delay=config.dedupe_page_delay(), vendor_rows=rows)
     if res.get("busy"):
         slack.post_message(chan, "A duplicate scan is already running; try the sweep again when it finishes.", thread_ts=thread)
         return "sweep:scan-busy"
+    if block:                                                   # a dry run must not move the nightly scan's marker (F5)
+        store.set_meta("dedupe_max_id", max_id_before)
     props = res.get("proposals") or []
-    definite, unsure = [], {k: [] for k in GROUPS}
+    save_review(store, sid, created=[p["id"] for p in props], groups={}, posted=False, t=_now())     # known from here on, so a restart can put them away
+    definite, unsure, infos = [], {}, {}
+    pause = config.dedupe_sweep_pause()
     for p in props:
         pid = p["id"]
-        why = ""
+        wait_for_people()                                       # a person's click goes first (F6)
+        touch(store, sid)
+        why, priced, crashed = "", "", False
         it._mute.on = True
         it._capture.said = []
         try:
@@ -223,17 +320,21 @@ def _run(bot, it, store, slack, sid, chan, thread, now) -> str:
                 why = it._rules(q.get("payload") or {}) or it._live_identity(q.get("payload") or {})
         except Exception as e:  # noqa: BLE001 - one bad pair is UNSURE, never DEFINITE
             log.exception("sweep: checking %s failed", pid)
-            why = f"the checks on this pair did not finish ({type(e).__name__})"
+            why, crashed = f"the checks on this pair did not finish ({type(e).__name__})", True
         finally:
             it._mute.on = False
             it._capture.said = None
         if why:
-            unsure[group_of(why)].append((pid, why))
+            info = pair_info(store.get(pid) or p, priced, crashed)
+            infos[pid] = info
+            unsure.setdefault(group_key(why, info), []).append((pid, why))
         else:
             definite.append(pid)
+        if pause > 0:
+            _sleep(pause)
     # -- merge the definite ones (or list them) ---------------------------------------------------------------------------------
     n_allow, limit_why = allowance(it, sweep_max, now) if not block else (0, "")
-    merged_n = queued_over = stopped = 0
+    merged_n = stopped = 0
     would = [pm.venue_name(store.get(i)) for i in definite]
     over_limit = 0
     if not block:
@@ -255,28 +356,30 @@ def _run(bot, it, store, slack, sid, chan, thread, now) -> str:
             _void(store, pid, "sweep dry run")
         for pid in [x for g in unsure.values() for x, _ in g]:
             _void(store, pid, "sweep dry run")
-    # -- the review list for the unsure ones (not in a dry run) -----------------------------------------------------------------
-    groups = {}
+    # -- the review list for the unsure ones (not in a dry run): at most MAX_MESSAGES messages a group, the rest put away ---------
+    groups, more_total = {}, 0
     if not block:
         for k, items in unsure.items():
-            if items:
-                groups[k] = {"label": GROUPS[k][0], "all": GROUPS[k][1], "pids": [pid for pid, _ in items]}
-        with _LOCK:
-            revs = store.meta(REVIEWS_KEY) or {}
-            revs[sid] = {"groups": groups, "t": time.time()}
-            for old in sorted(revs, key=lambda k: revs[k].get("t", 0))[:-5]:
-                revs.pop(old)
-            store.set_meta(REVIEWS_KEY, revs)
+            msgs, more = layout([pid for pid, _ in items], infos, store)
+            if more:
+                put_away(store, more, "sweep: more than the list holds; the next sweep finds it again")
+                more_total += len(more)
+            shown = [pid for m in msgs for pid in m["pids"]]
+            if shown:
+                groups[k] = {"label": label_of(k), "all": all(infos[x]["elig"] for x in shown) and not k.endswith("_one") and GROUPS[k][1],
+                             "pids": shown, "more": len(more), "msgs": msgs, "pairs": {x: {kk: infos[x][kk] for kk in ("stamp", "pdf", "fp", "elig", "shown", "row")} for x in shown}}
+        save_review(store, sid, groups=groups, t=_now())
     n_unsure = sum(len(v) for v in unsure.values())
-    text = summary_text(res, len(props), len(definite), merged_n, stopped, over_limit, unsure, held_by, block, limit_why, would, sweep_max)
+    text = summary_text(res, len(props), len(definite), merged_n, stopped, over_limit, unsure, held_by, block, limit_why, would, sweep_max, more_total)
     slack.post_message(chan, text, thread_ts=thread)
     if groups:
         post_review(it, chan, thread, sid, groups)
+        save_review(store, sid, posted=True)
     log.info("sweep %s: %s groups, %s definite, %s unsure, %s held", sid, len(props), len(definite), n_unsure, sum(held_by.values()))
     return f"sweep:{'dry' if block else 'live'}:{len(definite)}:{n_unsure}"
 
 
-def summary_text(res, n_cards, n_def, merged, stopped, over, unsure, held_by, block, limit_why, would, sweep_max) -> str:
+def summary_text(res, n_cards, n_def, merged, stopped, over, unsure, held_by, block, limit_why, would, sweep_max, more=0) -> str:
     n_unsure = sum(len(v) for v in unsure.values())
     head = f"*Duplicate sweep: {n_cards} possible duplicate pairs checked* ({res.get('groups', 0)} groups in the whole list)."
     if block:
@@ -294,7 +397,9 @@ def summary_text(res, n_cards, n_def, merged, stopped, over, unsure, held_by, bl
         lines.append(f"*Waiting for a person: {n_unsure}*" + ("" if block else " (the review list is below; nothing in it merges without a click)") + ":")
         for k, items in unsure.items():
             if items:
-                lines.append(f"• {len(items)}: {GROUPS[k][0]}")
+                lines.append(f"• {len(items)}: {label_of(k)}")
+        if more:
+            lines.append(f"{more} of them did not fit the list (at most {MAX_MESSAGES * PER_MESSAGE} pairs per group); they wait: run the sweep again after you have gone through these.")
     else:
         lines.append("*Waiting for a person: 0*.")
     nh = sum(held_by.values())
@@ -302,36 +407,151 @@ def summary_text(res, n_cards, n_def, merged, stopped, over, unsure, held_by, bl
     return "\n".join(lines)
 
 
+# ---- what each pair PASSED, and what the row shows (F1, F3) -------------------------------------------------------------------------
+def _num(h):
+    try:
+        return f"{float(h):+.0f}%"
+    except (TypeError, ValueError):
+        return "an unreadable number"
+
+
+def price_note(p: dict, priced: str, crashed: bool) -> str:
+    import merge_lists as ml
+    pr = (p.get("payload") or {}).get("price")
+    if crashed or not isinstance(pr, dict):
+        return "could not be checked"
+    r = ml.ListRunner.price_hold(priced, p)
+    if r == ml.PRICE_UNKNOWN:
+        return "could not be checked"
+    if not r:
+        return "no change for couples"
+    head = pr.get("headline")
+    out = "moves " + (", ".join(_num(h) for h in head) if isinstance(head, list) and head else "by an amount that was not stated")
+    kinds = pr.get("kinds")
+    if isinstance(kinds, list) and kinds:
+        out += " (" + ", ".join(str(k) for k in kinds[:4]) + ")"
+    if pr.get("refusals"):
+        out += "; Xano would refuse the merge as it stands"
+    return out
+
+
+def _hide_labels(pl: dict) -> list[str]:
+    import pdf_dupes
+    out = []
+    for f in pdf_dupes._chosen(pl):
+        h = f.get("hide") if isinstance(f.get("hide"), dict) else {}
+        out.append(f"{h.get('label') or f.get('hide_pdf_id') or 'a PDF'} ({f.get('type') or 'duplicate'})")
+    return out
+
+
+def pdf_note(pl: dict) -> str:
+    c = pl.get("pdf_check")
+    if not isinstance(c, dict) or c.get("status") != "ok":
+        return "the check did not run or did not finish"
+    flags = c.get("flags") or []
+    bits = [f"{c.get('visible', 0)} visible"]
+    bits.append("no likely duplicates" if not flags else f"{len(flags)} likely duplicate{'s' if len(flags) != 1 else ''}")
+    hides = _hide_labels(pl)
+    if hides:
+        bits.append("the merge WILL HIDE: " + "; ".join(hides[:3]))
+    elif flags:
+        bits.append("none hidden (keep both)")
+    if int(c.get("cant") or 0) > 0:
+        bits.append(f"{c['cant']} pair(s) could not be told apart")
+    if c.get("files") != "checked" or c.get("text") != "checked":
+        bits.append("files or text not fully checked")
+    return ", ".join(bits)
+
+
+def pair_info(p: dict, priced: str, crashed: bool) -> dict:
+    """What the pair PASSED (never read from the words of a reason) + the stamps of the answers it was judged on + the row a person will read.
+    elig = strict identity passed AND a known price move under the limit AND checks finished AND no PDF is hidden by default."""
+    import dedupe
+    import pdf_dupes
+    from proposals import short_fingerprint
+    pl = p.get("payload") or {}
+    snaps = pl.get("snapshots") or {}
+    try:
+        ident = dedupe.strict_identity(list(snaps.values())) if snaps else "no records"
+    except Exception:  # noqa: BLE001
+        ident = "identity check failed"
+    try:
+        pe = "" if (not crashed and merge_auto.price_ok(priced, p) == "") else "x"
+    except Exception:  # noqa: BLE001
+        pe = "x"
+    try:
+        hides = bool(pdf_dupes._chosen(pl))
+    except Exception:  # noqa: BLE001
+        hides = True
+    vids = [str(v) for v in [pl.get("survivor")] + list(pl.get("losers") or []) if v]
+    names = [(v, str((snaps.get(v) or {}).get("Name") or "").strip(), str((snaps.get(v) or {}).get("Address") or "").strip()) for v in vids]
+    shown = bool(names) and all(n for _, n, _ in names) and len(names) >= 2
+    try:
+        pdfv, fp = pdf_dupes.version(pl), short_fingerprint(pl)
+    except Exception:  # noqa: BLE001
+        pdfv, fp, shown = "", "", False
+    sides = " with ".join(f"*{cards.esc(n)}* ({cards.esc(v)}), {cards.esc(a[:80]) or 'no address on file'}" for v, n, a in names)
+    row = f"{sides}\n      Price: {cards.esc(price_note(p, priced, crashed))}. PDFs: {cards.esc(pdf_note(pl))}."
+    return {"elig": bool(not crashed and not ident and not pe and not hides and shown), "stamp": str((pl.get("price") or {}).get("stamp")),
+            "pdf": pdfv, "fp": fp, "shown": shown, "row": row}
+
+
+def group_key(why: str, info: dict) -> str:
+    base = group_of(why)
+    return base if info["elig"] or not GROUPS[base][1] else base + "_one"
+
+
+def layout(pids: list, infos: dict, store) -> tuple[list, list]:
+    """Pack a group's pairs into at most MAX_MESSAGES messages (by pairs and by characters). Returns ([{"pids", "text"}], pairs that did not fit)."""
+    msgs, cur, size = [], [], 0
+    for pid in pids:
+        row = infos[pid]["row"]
+        if cur and (len(cur) >= PER_MESSAGE or size + len(row) + 8 > MESSAGE_CHARS):
+            msgs.append(cur)
+            cur, size = [], 0
+        if len(msgs) >= MAX_MESSAGES:
+            break
+        cur.append(pid)
+        size += len(row) + 8
+    else:
+        if cur:
+            msgs.append(cur)
+    if len(msgs) > MAX_MESSAGES:
+        msgs = msgs[:MAX_MESSAGES]
+    placed = {x for m in msgs for x in m}
+    return [{"pids": m} for m in msgs], [x for x in pids if x not in placed]
+
+
 def post_review(it, chan, thread, sid: str, groups: dict) -> None:
-    """Grouped review messages: per group, pages of PER_MESSAGE pairs, each with its own Approve button; the group's first page also has Approve all
-    (only where allowed, with a confirm that shows the count and the reason) and Dismiss group."""
-    import plain_msgs as pm
+    """Grouped review messages. EVERY row shows both (all) listings' names and addresses, the price note and the PDF note; a row that cannot show them has
+    no Approve button. The group's first message also has Approve all (only where every pair passed, with a confirm showing count and reason) and Dismiss."""
     store = it.store
     for key, g in groups.items():
-        pids = g["pids"]
-        for page in range(0, len(pids), PER_MESSAGE):
-            chunk = pids[page:page + PER_MESSAGE]
+        pids, n = g["pids"], 0
+        for mi, m in enumerate(g["msgs"]):
             lines, btns = [], []
-            for n, pid in enumerate(chunk, page + 1):
-                p = store.get(pid) or {}
-                pl = p.get("payload") or {}
-                price = (pl.get("price") or {}).get("headline")
-                extra = f" (headline price change {', '.join(f'{h:+.0f}%' for h in price if isinstance(h, (int, float)))})" if price else ""
-                lines.append(f"{n}. {cards.esc(pm.venue_name(p))} ({pl.get('survivor')} with {', '.join(pl.get('losers') or [])}){extra}")
-                btns.append(cards._btn(cards.ACTION_SWEEP_ONE, pid, f"Approve {n}"))
-            head = f"*Review: {g['label']}* ({len(pids)} pair{'s' if len(pids) != 1 else ''})\n" if page == 0 else f"*{g['label']}, continued*\n"
-            blocks = [cards._section((head + "\n".join(lines))[:2900]), {"type": "actions", "elements": btns}]
-            if page == 0:
+            for pid in m["pids"]:
+                n += 1
+                info = g["pairs"][pid]
+                lines.append(f"{n}. {info['row']}" + ("" if info["shown"] else "\n      _Not shown in full, so no Approve button for this pair._"))
+                if info["shown"]:
+                    btns.append(cards._btn(cards.ACTION_SWEEP_ONE, pid, f"Approve {n}"))
+            more = f"\n_{g['more']} more waiting: run the sweep again after you have gone through these._" if g.get("more") and mi == len(g["msgs"]) - 1 else ""
+            head = f"*Review: {g['label']}* ({len(pids)} pair{'s' if len(pids) != 1 else ''} shown)\n" if mi == 0 else f"*{g['label']}, continued*\n"
+            blocks = [cards._section((head + "\n".join(lines) + more)[:2990])]
+            if btns:
+                blocks.append({"type": "actions", "elements": btns})
+            if mi == 0:
                 extra_btns = []
                 if g["all"]:
                     extra_btns.append(cards._btn(cards.ACTION_SWEEP_ALL, f"{sid}|{key}", f"Approve all {len(pids)}", "primary", confirm={
                         "title": {"type": "plain_text", "text": f"Merge all {len(pids)}?"[:100]},
-                        "text": {"type": "plain_text", "text": (f"Queue {len(pids)} merges. Reason they are here: {g['label']}. Each pair is re-checked against the live "
-                                                                 "listings and goes through the same before and after checks; a pair that changed is skipped and reported.")[:300]},
+                        "text": {"type": "plain_text", "text": (f"Queue {len(pids)} merges. Reason they are here: {g['label']}. Every pair passed the name, address and price "
+                                                                 "rules. Each is re-checked on the live listings; a pair whose price or PDF answer differs from this list is skipped and reported.")[:300]},
                         "confirm": {"type": "plain_text", "text": f"Merge {len(pids)}"}, "deny": {"type": "plain_text", "text": "Not yet"}}))
                 extra_btns.append(cards._btn(cards.ACTION_SWEEP_DISMISS, f"{sid}|{key}", "Dismiss group", confirm={
                     "title": {"type": "plain_text", "text": "Dismiss this group?"},
-                    "text": {"type": "plain_text", "text": f"Marks all {len(pids)} as rejected (not duplicates, or not now). Nothing is merged."},
+                    "text": {"type": "plain_text", "text": f"Marks the {len(pids)} shown as rejected (not duplicates, or not now). Nothing is merged."},
                     "confirm": {"type": "plain_text", "text": "Dismiss"}, "deny": {"type": "plain_text", "text": "Cancel"}}))
                 blocks.append({"type": "actions", "elements": extra_btns})
             it.slack.post_blocks(chan, f"Duplicate review: {g['label']}", blocks, thread_ts=thread)
@@ -359,15 +579,38 @@ def changed_since(it, pl: dict) -> str:
     return ""
 
 
-def _one(it, p: dict, user, chan, thread) -> tuple[str, str]:
-    """('merged'|'skipped', why). The same per-pair path as any click: live check first, then Interactions._approve (rules, PDF gate, price gate, queue)."""
+def _info_for(it, pid: str, sid: str | None = None, key: str | None = None):
+    """The stamped record of this pair from a review list that is still kept (None = not in any)."""
+    revs = it.store.meta(REVIEWS_KEY) or {}
+    for k, r in revs.items():
+        if sid is not None and k != sid:
+            continue
+        for gk, g in (r.get("groups") or {}).items():
+            if (key is None or gk == key) and pid in (g.get("pairs") or {}):
+                return g["pairs"][pid]
+    return None
+
+
+def _one(it, p: dict, user, chan, thread, info: dict | None) -> tuple[str, str]:
+    """('merged'|'skipped', why). The same per-pair path as any click, but only against the answers the list SHOWED (F2): the pair's price stamp, PDF
+    choices and fingerprint must be the ones stamped when the list was posted, else it is skipped. The stamps also go in as the button's block id, so the
+    existing price and PDF gates refuse a stale answer too. A pair the list did not show in full is never approved from it (F1)."""
     if p.get("status") != "pending":
         return "skipped", f"it is already {p.get('status')}"
-    why = changed_since(it, p.get("payload") or {})
+    if not info or not info.get("shown"):
+        return "skipped", "this pair was not shown in full in the list"
+    import pdf_dupes
+    from proposals import short_fingerprint
+    pl = p.get("payload") or {}
+    if str((pl.get("price") or {}).get("stamp")) != info["stamp"]:
+        return "skipped", "its price answer is not the one the list showed"
+    if pdf_dupes.version(pl) != info["pdf"] or short_fingerprint(pl) != info["fp"]:
+        return "skipped", "its PDF choices or card changed since the list was posted"
+    why = changed_since(it, pl)
     if why:
         return "skipped", why
-    out = str(it._approve(p, user, chan, thread, ""))
-    return ("merged", out) if out.startswith(("approved:", "queued")) else ("skipped", out)
+    out = str(it._approve(p, user, chan, thread, f"tb:{p['id']}:{info['pdf']}:{info['stamp']}:{info['fp']}"))
+    return ("merged", out) if out.startswith(("approved:", "queued")) else ("skipped", f"not merged ({out})")
 
 
 def _find(it, sid: str, key: str):
@@ -385,11 +628,11 @@ def handle(it, aid, value, flag_n, user, chan, msg_ts, thread) -> str:
         return "sweep:not-ready"
     if aid == cards.ACTION_SWEEP_ONE:
         p = it.store.get(value)
-        revs = it.store.meta(REVIEWS_KEY) or {}
-        if not p or not any(value in g["pids"] for r in revs.values() for g in r["groups"].values()):
+        info = _info_for(it, value)
+        if not p or info is None:
             it._ephemeral(chan, user, "That pair is not in a review list any more.", thread)
             return "sweep:missing"
-        st, why = _one(it, p, user, chan, thread)
+        st, why = _one(it, p, user, chan, thread, info)
         if st == "skipped":
             it._ephemeral(chan, user, f"Not merged: {why}", thread)
         return f"sweep:one:{st}"
@@ -409,7 +652,7 @@ def handle(it, aid, value, flag_n, user, chan, msg_ts, thread) -> str:
                     it._mute.on = False
         it._ephemeral(chan, user, f"Dismissed {n} pair{'s' if n != 1 else ''}. Nothing was merged.", thread)
         return f"sweep:dismissed:{n}"
-    if not g["all"]:                                           # price-move and identity groups: one at a time only
+    if not g["all"]:                                           # a group where some pair did not pass identity AND a known price under the limit: one at a time only
         it._ephemeral(chan, user, "This group can only be approved one pair at a time.", thread)
         return "sweep:all-refused"
     token = (value, flag_n)
@@ -427,10 +670,14 @@ def handle(it, aid, value, flag_n, user, chan, msg_ts, thread) -> str:
             p = it.store.get(pid)
             if not p:
                 continue
+            info = g["pairs"].get(pid)
             it._mute.on = True
             it._capture.said = []
             try:
-                st, why = _one(it, p, user, chan, thread)
+                if not info or not info.get("elig"):
+                    st, why = "skipped", "it did not pass every rule for Approve all"
+                else:
+                    st, why = _one(it, p, user, chan, thread, info)
             finally:
                 it._mute.on = False
                 it._capture.said = None

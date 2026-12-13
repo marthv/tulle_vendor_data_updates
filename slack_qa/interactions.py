@@ -123,7 +123,9 @@ class Interactions:
 
     def handle_safe(self, payload: dict) -> str:
         try:
-            out = self.handle(payload)
+            import dedupe_sweep
+            with dedupe_sweep.person_click():          # a running duplicate sweep waits for a person's click (F6)
+                out = self.handle(payload)
         except Exception:  # noqa: BLE001 - background task
             log.exception("interaction failed")
             out = "error"

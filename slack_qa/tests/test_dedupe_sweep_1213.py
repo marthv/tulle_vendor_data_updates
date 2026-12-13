@@ -34,6 +34,7 @@ def mk(w, i, name=None, name2=None, pdf=None, **over):
 @pytest.fixture
 def S(A, monkeypatch):                                            # noqa: F811
     monkeypatch.setenv("DEDUPE_SWEEP", "1")
+    monkeypatch.setenv("DEDUPE_SWEEP_PAUSE", "0")
     A.cards, A.held = [], []
     A.bot = types.SimpleNamespace(xano=types.SimpleNamespace(rows=lambda t: ([], False)))
     monkeypatch.setattr(dedupe, "find_groups_held", lambda rows: ([], A.held))
@@ -302,3 +303,200 @@ def test_approve_one_on_a_pair_no_longer_pending_is_refused(S, monkeypatch):
     S.store.transition(pid, {"pending"}, "rejected", OWNER)
     S.it.handle(click(cards.ACTION_SWEEP_ONE, pid, user=OWNER, ts="1.1"))
     assert S.ep.payloads == []
+
+
+# ---- round 3 review (F1-F7) ------------------------------------------------------------------------------------------------------
+def rv_of(S):
+    return list(S.store.meta(ds.REVIEWS_KEY).items())[0]
+
+
+def all_text(S):
+    out = []
+    for m in S.slack.of("chat.postMessage"):
+        out.append(m.get("text") or "")
+        for b in m.get("blocks") or []:
+            if b["type"] == "section":
+                out.append(b["text"]["text"])
+    return "\n".join(out)
+
+
+def test_f1_every_row_shows_both_listings_the_price_note_and_the_pdf_note(S, monkeypatch):
+    go(monkeypatch)
+    S.add(1, name="St. Mary's", name2="St. Mark's")
+    S.prices["V20"] = {"alert": True, "status": "ok", "kinds": ["opening price"], "headline": [15.0], "refusals": []}
+    S.add(2)
+    S.add(3, pdf=dict(CLEAN_PDF, cant=1))
+    S.sweep()
+    t = all_text(S)
+    for needle in ("St. Mary&#39;s", "St. Mark", "V10", "V11", "1 Main St, Austin, TX", "Price: moves +15%", "Price: no change for couples", "PDFs: 2 visible, no likely duplicates, 1 pair(s) could not be told apart"):
+        assert needle.replace("&#39;", "'") in t.replace("&#39;", "'") or needle in t, needle
+
+
+def test_f1_a_row_that_cannot_show_both_names_has_no_approve_button(S, monkeypatch):
+    go(monkeypatch)
+    pid = S.add(1, name2=" ")
+    S.sweep()
+    assert [b for b in buttons(S) if b["action_id"] == cards.ACTION_SWEEP_ONE] == []
+    assert "no Approve button" in all_text(S)
+    sid, rv = rv_of(S)
+    assert S.it.handle(click(cards.ACTION_SWEEP_ONE, pid, user=OWNER, ts="1.1")) == "sweep:one:skipped" and S.ep.payloads == []
+
+
+def test_f2_a_price_that_moved_after_the_list_is_refused_on_both_presses_and_in_approve_all(S, monkeypatch):
+    go(monkeypatch)
+    a = S.add(1, pdf=dict(CLEAN_PDF, cant=1))
+    b = S.add(2, pdf=dict(CLEAN_PDF, cant=1))
+    S.sweep()
+    sid, rv = rv_of(S)
+    S.prices["V10"] = {"alert": True, "status": "ok", "kinds": ["opening price"], "headline": [42.0], "refusals": [], "stamp": "s2"}      # moved AFTER the list was posted
+    assert S.it.handle(click(cards.ACTION_SWEEP_ONE, a, user=OWNER, ts="1.1")) == "sweep:one:skipped"
+    assert S.it.handle(click(cards.ACTION_SWEEP_ONE, a, user=OWNER, ts="1.1")) == "sweep:one:skipped"        # pressing twice must not merge it
+    assert S.ep.payloads == []
+    S.prices["V20"] = {"alert": True, "status": "ok", "kinds": ["opening price"], "headline": [42.0], "refusals": [], "stamp": "s2"}
+    out = S.it.handle(click(cards.ACTION_SWEEP_ALL, f"{sid}|pdf", user=OWNER, ts="1.1"))
+    assert out == "sweep:all:0:2:0" or out.startswith("sweep:all:0:"), out
+    assert S.ep.payloads == []
+
+
+def test_f2_a_pdf_choice_the_list_did_not_show_is_never_applied(S, monkeypatch):
+    go(monkeypatch)
+    flag = {"type": "EXACT", "choice": "keep", "keep_pdf_id": "K1", "hide_pdf_id": "H1", "hide": {"label": "Rate sheet"}, "keep": {"label": "Rate sheet"}, "n": 1, "confidence": "high"}
+    pid = S.add(1, pdf=dict(CLEAN_PDF, flags=[flag]))
+    S.sweep()
+    sid, rv = rv_of(S)
+    S.store.set_pdf_choice(pid, 1, "hide", OWNER)                                               # a default hide appears after the list was posted
+    assert S.store.get(pid)["payload"]["pdf_check"]["flags"][0]["choice"] == "hide"
+    assert S.it.handle(click(cards.ACTION_SWEEP_ONE, pid, user=OWNER, ts="1.1")) == "sweep:one:skipped"
+    assert S.ep.payloads == [] and "PDF choices" in " ".join(S.texts() + [m.get("text", "") for m in S.slack.of("chat.postEphemeral")])
+
+
+def test_f2_a_pair_the_list_says_will_hide_a_pdf_shows_it_and_is_approve_one_only(S, monkeypatch):
+    go(monkeypatch)
+    flag = {"type": "EXACT", "choice": "hide", "keep_pdf_id": "K1", "hide_pdf_id": "H1", "hide": {"label": "Rate sheet 2026"}, "keep": {"label": "Rate sheet 2026"}, "n": 1, "confidence": "high"}
+    S.add(1, pdf=dict(CLEAN_PDF, flags=[flag]))
+    S.add(2, pdf=dict(CLEAN_PDF, flags=[flag]))
+    S.sweep()
+    assert "WILL HIDE: Rate sheet 2026" in all_text(S)
+    assert [b for b in buttons(S) if b["action_id"] == cards.ACTION_SWEEP_ALL] == []
+
+
+def test_f3_approve_all_comes_from_what_the_pair_passed_not_from_the_words(S, monkeypatch):
+    go(monkeypatch)
+    S.add(1, name="St. Mary's", name2="St. Mark's")                    # fails identity
+    S.add(2)
+    S.prices["V20"] = {"status": "ok", "cant": True}                   # price could not be checked
+    S.add(3, pdf=dict(CLEAN_PDF, cant=1))                              # passed identity and price; PDF only
+    monkeypatch.setattr(ds, "group_of", lambda why: "pdf")             # every reason now reads like a PDF one
+    S.sweep()
+    sid, rv = rv_of(S)
+    gs = rv["groups"]
+    assert gs["pdf"]["all"] is True and len(gs["pdf"]["pids"]) == 1
+    assert gs["pdf_one"]["all"] is False and len(gs["pdf_one"]["pids"]) == 2
+    assert S.it.handle(click(cards.ACTION_SWEEP_ALL, f"{sid}|pdf_one", user=OWNER, ts="1.1")) == "sweep:all-refused"
+
+
+def test_f3_a_pair_whose_checks_crashed_is_approve_one_only(S, monkeypatch):
+    go(monkeypatch)
+    S.add(1)
+    S.add(2)
+    real = S.it._rules
+    S.it._rules = lambda pl: (_ for _ in ()).throw(RuntimeError("boom")) if pl.get("survivor") == "V10" else real(pl)
+    S.sweep()
+    sid, rv = rv_of(S)
+    assert rv["groups"]["other_one"]["all"] is False and len(rv["groups"]["other_one"]["pids"]) == 1
+    assert "could not be checked" in all_text(S)
+
+
+def test_f4_dedupe_sweep_max_has_a_ceiling_of_50_in_code(monkeypatch):
+    monkeypatch.setenv("DEDUPE_SWEEP_MAX", "500")
+    assert config.dedupe_sweep_max() == 50
+    monkeypatch.setenv("DEDUPE_SWEEP_MAX", "7")
+    assert config.dedupe_sweep_max() == 7
+
+
+def test_f5_startup_puts_away_the_unposted_cards_of_a_cut_off_sweep(S, monkeypatch):
+    go(monkeypatch)
+    ids = [S.add(i, pdf=dict(CLEAN_PDF, cant=1)) for i in (1, 2)]
+    S.store.set_meta(ds.RUN_KEY, {"id": "swX", "status": "running", "t": 1})
+    S.store.set_meta(ds.REVIEWS_KEY, {"swX": {"groups": {}, "created": ids, "posted": False, "t": ds._now()}})
+    assert ds.startup(S.store) == 2
+    assert {S.store.get(i)["status"] for i in ids} == {"post_failed"}
+    assert S.store.meta(ds.RUN_KEY)["status"] == "interrupted"
+
+
+def test_f5_an_expired_list_puts_its_unposted_cards_away(S, monkeypatch):
+    go(monkeypatch)
+    ids = [S.add(i, pdf=dict(CLEAN_PDF, cant=1)) for i in (1, 2)]
+    S.store.set_meta(ds.REVIEWS_KEY, {"old": {"groups": {}, "created": ids, "posted": True, "t": ds._now() - ds.EXPIRE_S - 5}})
+    ds.save_review(S.store, "new", created=[])
+    assert {S.store.get(i)["status"] for i in ids} == {"post_failed"} and "old" not in S.store.meta(ds.REVIEWS_KEY)
+
+
+def test_f5_the_review_is_saved_as_it_is_built_and_an_error_stays_an_error(S, monkeypatch):
+    go(monkeypatch)
+    ids = [S.add(1), S.add(2)]
+    saw = []
+    def boom(*a, **k):
+        saw.append(list(S.store.meta(ds.REVIEWS_KEY).values())[0]["created"])           # already saved before the first check
+        raise RuntimeError("x")
+    monkeypatch.setattr(S.it, "_price", boom)
+    S.sweep()
+    assert saw and saw[0] == ids
+    assert S.store.meta(ds.RUN_KEY)["status"] == "done"
+    # a failure outside the per-pair checks must leave "error"
+    S.store.set_meta(ds.RUN_KEY, {"id": "z", "status": "done", "t": 0})
+    monkeypatch.setattr(ds, "_run", lambda *a, **k: (_ for _ in ()).throw(RuntimeError("late")))
+    assert ds.run(S.bot, S.it, CH, None, OWNER) == "sweep:error"
+    assert S.store.meta(ds.RUN_KEY)["status"] == "error"
+
+
+def test_f5_a_dry_run_does_not_move_the_nightly_scan_marker(S, monkeypatch):
+    S.store.set_meta("dedupe_max_id", 5)
+    S.add(1)
+    monkeypatch.setattr(dedupe, "scan", lambda *a, **k: (S.store.set_meta("dedupe_max_id", 999), {"proposals": list(S.cards), "groups": 1})[1])
+    S.sweep()                                                         # DEDUPE_SWEEP_MAX unset = dry run
+    assert S.store.meta("dedupe_max_id") == 5
+
+
+def test_f6_pause_between_checks_yielding_to_a_click_and_the_running_claim_is_refreshed(S, monkeypatch):
+    go(monkeypatch)
+    monkeypatch.setenv("DEDUPE_SWEEP_PAUSE", "2")
+    for i in (1, 2, 3):
+        S.add(i, pdf=dict(CLEAN_PDF, cant=1))
+    slept, stamps, ticks = [], [], iter(range(1000, 2000))
+    monkeypatch.setattr(ds, "_now", lambda: next(ticks))
+    real = S.it._price
+    def price(*a, **k):
+        stamps.append(S.store.meta(ds.RUN_KEY)["t"])
+        return real(*a, **k)
+    monkeypatch.setattr(S.it, "_price", price)
+    def sleep(sec):
+        slept.append(sec)
+        ds._PEOPLE = 0                                                # the person's click finishes during the first wait
+    monkeypatch.setattr(ds, "_sleep", sleep)
+    ds._PEOPLE = 1                                                    # a person's click is being handled when the sweep starts
+    S.sweep()
+    assert slept[0] == 0.5 and slept.count(2.0) == 3                  # waited for the person first, then 2 s after each of the 3 checks
+    assert stamps == sorted(stamps) and len(set(stamps)) == 3          # the running claim is refreshed before every check
+
+
+def test_f6_a_person_click_marks_the_sweep_to_wait(S, monkeypatch):
+    seen = []
+    S.it.handle = lambda payload: seen.append(ds._PEOPLE) or "x"
+    assert S.it.handle_safe({}) == "x" and seen == [1] and ds._PEOPLE == 0
+
+
+def test_f7_a_group_is_capped_at_five_messages_and_the_rest_waits(S, monkeypatch):
+    go(monkeypatch)
+    ids = [S.add(i, pdf=dict(CLEAN_PDF, cant=1)) for i in range(1, 71)]
+    S.sweep()
+    sid, rv = rv_of(S)
+    g = rv["groups"]["pdf"]
+    assert len(g["pids"]) == 50 and g["more"] == 20 and len(g["msgs"]) == 5
+    msgs = [m for m in S.slack.of("chat.postMessage") if any(b["type"] == "actions" for b in (m.get("blocks") or []))]
+    assert len(msgs) == 5
+    assert "20 more waiting" in all_text(S) and "20 of them did not fit" in all_text(S)
+    away = [i for i in ids if S.store.get(i)["status"] == "post_failed"]
+    assert len(away) == 20                                              # the pairs that did not fit can be suggested again
+    out = S.it.handle(click(cards.ACTION_SWEEP_ALL, f"{sid}|pdf", user=OWNER, ts="1.1"))
+    assert out.startswith("sweep:all:") and len(S.ep.payloads) <= 50      # Approve all never reaches the pairs that were not shown
