@@ -297,3 +297,18 @@ def test_scheduler_posts_each_funnel_once_on_its_day(monkeypatch):
     assert tue.tick() == []
     early = scheduler.Scheduler(FunnelBot(), clock=lambda: datetime(2026, 12, 14, 9, tzinfo=timezone.utc))
     assert early.tick() == []
+
+
+def test_a_sweep_started_by_another_approver_goes_to_the_ops_chat_and_they_get_one_line(monkeypatch):
+    import dedupe_sweep as ds
+    monkeypatch.setenv("DEDUPE_SWEEP", "1")
+    monkeypatch.setenv("QA_APPROVERS", f"{OWNER},UKATE")
+    monkeypatch.delenv("DEDUPE_CHANNEL", raising=False)           # even with no DEDUPE_CHANNEL, the ops chat is used
+    monkeypatch.setenv("OPS_CARDS_CHANNEL", DM)
+    said, started = [], []
+    bot = types.SimpleNamespace(post=lambda ch, t, ts, footer=True: said.append((ch, t)), sweep_start=lambda *a: started.append(a))
+    assert ds.command(bot, "sweep duplicates", {"channel": TEAM, "user": "UKATE", "ts": "1"}) == "sweep:started"
+    assert started[0][0] == DM and said[0][0] == TEAM and len(said) == 1 and "private chat" in said[0][1]
+    said.clear()
+    ds.command(bot, "sweep duplicates", {"channel": DM, "user": OWNER, "ts": "1"})
+    assert "this chat" in said[0][1]
