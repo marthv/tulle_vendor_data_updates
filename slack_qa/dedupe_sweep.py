@@ -51,7 +51,7 @@ def is_command(question: str) -> bool:
 
 def group_of(why: str) -> str:
     w = (why or "").lower()
-    if "names are not the same" in w or "share neither" in w or "no records to compare" in w:
+    if "names are not the same" in w or "share neither" in w or "no records to compare" in w or "identity check" in w:
         return "identity"
     if "could not be checked" in w and "price" in w:
         return "price_unknown"
@@ -220,7 +220,7 @@ def _run(bot, it, store, slack, sid, chan, thread, now) -> str:
             q = store.get(pid) or p
             why = merge_auto.hold(priced, q)
             if not why:
-                why = it._rules(q.get("payload") or {})
+                why = it._rules(q.get("payload") or {}) or it._live_identity(q.get("payload") or {})
         except Exception as e:  # noqa: BLE001 - one bad pair is UNSURE, never DEFINITE
             log.exception("sweep: checking %s failed", pid)
             why = f"the checks on this pair did not finish ({type(e).__name__})"

@@ -46,5 +46,16 @@ def _undo_readback_stub(request, monkeypatch):
     monkeypatch.setattr(interactions.Interactions, "_undo_confirmed", lambda self, p: (True, ""))
 
 
+@pytest.fixture(autouse=True)
+def _live_identity_stub(request, monkeypatch):
+    """The merge-time identity check (owner QA 2026-12-13, N3) reads live Xano rows; older suites have none, so it passes here.
+    Tests of it carry @pytest.mark.real_identity."""
+    if request.node.get_closest_marker("real_identity"):
+        return
+    import interactions
+    monkeypatch.setattr(interactions.Interactions, "_live_identity", lambda self, pl: "")
+
+
 def pytest_configure(config):
     config.addinivalue_line("markers", "real_readback: run the real undo read-back instead of the default stub")
+    config.addinivalue_line("markers", "real_identity: run the real merge-time identity check instead of the default stub")

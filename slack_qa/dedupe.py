@@ -561,22 +561,52 @@ def pair_conflict(a: dict, b: dict) -> str | None:
     return None
 
 
+# Words that may be the ONLY difference between two names of one automatic merge ("Calamigos Ranch" / "Calamigos Ranch Events"). Deliberately short:
+# anything else (a letter, a number, a place, a room, "Ballroom", "Hall") can name a different unit or business, so a person decides.
+GENERIC_OK = frozenset({"events", "event", "venue", "venues", "wedding", "weddings", "estate", "and", "at", "of"})
+
+
 def _same_or_inside(a: str, b: str) -> bool:
-    """Same normalised name, or one name wholly inside the other (no fuzzy spelling match at all)."""
-    fa, fb = _fold(a), _fold(b)
-    if not fa or not fb:
+    """The same normalised name, or one whole name inside the other where EVERY extra word is in GENERIC_OK. Whole words only: no joined-string
+    containment ("Mill" is not inside "Millhouse"), no dropped one-letter words or numbers ("Hall A" is not "Hall B", "The Loft" is not "The Loft 5")."""
+    ta, tb = _fold(a).split(), _fold(b).split()
+    if not ta or not tb:
         return False
-    ta, tb = set(_words(fa)), set(_words(fb))
-    ca, cb = "".join(fa.split()), "".join(fb.split())
-    return fa == fb or bool(ta and tb and (ta <= tb or tb <= ta)) or ca in cb or cb in ca
+    if ta == tb:
+        return True
+    short, long_ = (ta, tb) if len(ta) <= len(tb) else (tb, ta)
+    left = list(long_)
+    for t in short:
+        if t not in left:
+            return False
+        left.remove(t)
+    return bool(left) and all(t in GENERIC_OK for t in left)
+
+
+UNIT = re.compile(r"(?:\b(?:suite|ste|unit|apt|apartment|floor|fl|room|rm|bldg|building)\b\.?\s*#?\s*|#\s*)([a-z0-9-]+)", re.I)
+
+
+def unit(addr: str) -> str:
+    """The suite / unit / floor part of an address ("Suite 200" -> "200"), '' when there is none."""
+    return ",".join(sorted(m.lower() for m in UNIT.findall(ident.clean(addr))))
+
+
+def same_street(a: dict, b: dict) -> bool:
+    """Same house number + street, the same suite/unit (both none, or equal), and the same city on BOTH sides (a city on one side only is no match)."""
+    aa, ab = str(a.get("Address") or ""), str(b.get("Address") or "")
+    sa, sb = street(aa), street(ab)
+    if not sa or sa != sb or unit(aa) != unit(ab):
+        return False
+    ca, cb = city(aa), city(ab)
+    return ca == cb
 
 
 def strict_identity(members: list[dict]) -> str:
-    """'' = every pair of these RAW listing rows passes the identity bar for an AUTOMATIC merge (owner QA 2026-12-13, M1): the same
-    normalised name or one name wholly inside the other, AND the same street address (house number + street, same city when both
-    have one) or the same Place_ID. A close-spelling-only match ("St. Mary's" / "St. Mark's") is never enough: it stays a card for a
-    person. This is stricter than pair_conflict/name_conflict and is used ONLY by merge_auto (and the sweep's DEFINITE bucket); what a
-    person may approve by click is unchanged."""
+    """'' = every pair of these RAW listing rows passes the identity bar for an AUTOMATIC merge (owner QA 2026-12-13, M1/N1): the same normalised
+    name, or one name wholly inside the other with only GENERIC_OK words extra, AND the same street address (house number, street, suite/unit and
+    city) or the same Place_ID. A close-spelling-only match ("St. Mary's" / "St. Mark's"), a different unit ("Hall A" / "Hall B"), a number or a
+    joined-string overlap is never enough: it stays a card for a person. Used ONLY by merge_auto (and the sweep's DEFINITE bucket); what a person
+    may approve by click is unchanged."""
     rows = [m for m in members if isinstance(m, dict)]
     if len(rows) < 2:
         return "the pair has no records to compare"
@@ -585,11 +615,7 @@ def strict_identity(members: list[dict]) -> str:
             if not _same_or_inside(a.get("Name"), b.get("Name")):
                 return "the names are not the same (or one inside the other); a close spelling is not enough for an automatic merge"
             pa, pb = place_id(a), place_id(b)
-            sa, sb = street(str(a.get("Address") or "")), street(str(b.get("Address") or ""))
-            same_pid = bool(pa and pb and pa == pb)
-            ca, cb = city(str(a.get("Address") or "")), city(str(b.get("Address") or ""))
-            same_street = bool(sa and sa == sb and (not ca or not cb or ca == cb))
-            if not (same_pid or same_street):
+            if not ((pa and pb and pa == pb) or same_street(a, b)):
                 return "the two listings share neither a Place_ID nor a street address"
     return ""
 

@@ -472,13 +472,16 @@ class Interactions:
             self._refresh(p2)
             self._ephemeral(chan, user, why or "That card is from before the current checks. Ask for a fresh one.", thread)
             return "void"
-        if queued is not None and user == cards.AUTO_USER and p.get("kind") == "merge":
-            off = self._auto_switched_off(p)                          # owner QA 2026-12-13 (M3): a queued automatic merge never outlives its switch
+        if user == cards.AUTO_USER and p.get("kind") == "merge":
+            off = self._auto_switched_off(p) if queued is not None else ""      # owner QA 2026-12-13 (M3): a queued automatic merge never outlives its switch
+            if not off:
+                off = self._live_identity(p.get("payload") or {})              # N3: the identity bar again, on the live rows, at merge time
             if off:
-                self._release(p)
+                if queued is not None:
+                    self._release(p)
                 q = self.store.set_queue_note(p["id"], f"Not merged: {off} It is back as an ordinary card for a person to approve.")
                 self._refresh(q)
-                return "skipped:auto-off"
+                return "skipped:auto-off" if queued is not None else "held:identity"
         live = p.get("kind") == "merge" and was in ("pending", "dry_run", "partial") and not default_dry_run("merge") \
             and not (was == "pending" and p.get("dry_run", True))
         if live and queued is None:
@@ -612,6 +615,20 @@ class Interactions:
             return "the duplicate sweep (DEDUPE_SWEEP) was switched off after this was queued."
         return ""
 
+    def _live_identity(self, pl: dict) -> str:
+        """'' = the live rows of this pair still pass dedupe.strict_identity (the bar for automatic merges); else why not. A read that fails holds it."""
+        import dedupe
+        import xano_search
+        vids = [str(v) for v in [pl.get("survivor")] + list(pl.get("losers") or []) if v]
+        try:
+            rows = xano_search.search(self.xano, 11, "Vendor_ID", vids)
+        except Exception as e:  # noqa: BLE001
+            return f"the live listings could not be read for the identity check ({type(e).__name__})."
+        if {str(r.get("Vendor_ID")) for r in rows} != set(vids):
+            return "one of the listings is not in the database any more."
+        why = dedupe.strict_identity(rows)
+        return (why[0].upper() + why[1:] + " (checked on the live listings).") if why else ""
+
     def _undo_confirmed(self, p) -> tuple[bool, str]:
         """Read the rows back after an undo (owner QA 2026-12-13, D1): (True, '') only when the live rows show it. A merge undo: every loser
         is back (present, merged_into blank). A PDF-hide undo: every hidden PDF row is visible again (Show_PDF not false)."""
@@ -620,9 +637,11 @@ class Interactions:
             if p.get("kind") == "pdf_hide":
                 ids = [str(i) for i in ((p.get("result") or {}).get("hide_pdf_ids") or
                                         [h.get("pdf_id") for h in ((p.get("payload") or {}).get("hide") or [])]) if i]
-                if not ids:
-                    return False, "no PDF ids to read back"
-                rows = {str(r.get("PDF_ID")): r for r in xano_search.search(self.xano, 10, "PDF_ID", ids)}
+                vid = str((p.get("payload") or {}).get("vendor_id") or "").strip()
+                if not ids or not vid:
+                    return False, "no PDF ids or venue to read back"
+                # a PDF_ID can sit on more than one table-10 row (7 do): only the row of THIS venue counts (N2)
+                rows = {str(r.get("PDF_ID")): r for r in xano_search.search(self.xano, 10, "PDF_ID", ids) if str(r.get("Vendor_ID") or "").strip() == vid}
                 bad = [i for i in ids if i not in rows or rows[i].get("Show_PDF") is False]
             else:
                 ids = [str(v) for v in ((p.get("payload") or {}).get("losers") or []) if v]

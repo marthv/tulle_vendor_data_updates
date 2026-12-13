@@ -41,8 +41,8 @@ def test_m1_close_spelling_two_businesses_is_never_automatic(a, b):
 
 def test_m1_same_name_or_contained_name_with_same_street_or_place_id_passes():
     assert dedupe.strict_identity(list(two({"Name": "The Ivory Room", "Address": ST}, {"Name": "Ivory Room", "Address": "12 Church Road, Austin, TX"}).values())) == ""
-    assert dedupe.strict_identity(list(two({"Name": "Hotel 1857", "Place_ID": "ChIJx"}, {"Name": "Hotel 1857 Houston", "Place_ID": "ChIJx"}).values())) == ""
-    assert ma.hold("price:ok", card(two({"Name": "Hotel 1857", "Place_ID": "ChIJx"}, {"Name": "Hotel 1857 Houston", "Place_ID": "ChIJx"}))) == ""
+    assert dedupe.strict_identity(list(two({"Name": "Hotel 1857", "Place_ID": "ChIJx"}, {"Name": "Hotel 1857 Events", "Place_ID": "ChIJx"}).values())) == ""
+    assert ma.hold("price:ok", card(two({"Name": "Hotel 1857", "Place_ID": "ChIJx"}, {"Name": "Hotel 1857 Events", "Place_ID": "ChIJx"}))) == ""
 
 
 def test_m1_same_name_but_no_shared_street_or_place_id_is_not_automatic():
@@ -149,8 +149,68 @@ def test_d1_a_failed_read_back_is_not_undone(A, monkeypatch):                   
 
 @pytest.mark.real_readback
 def test_d1_pdf_hide_undo_needs_the_pdf_visible_again(A, monkeypatch):                           # noqa: F811
-    p = {"kind": "pdf_hide", "result": {"hide_pdf_ids": ["P1"]}, "payload": {}}
-    monkeypatch.setattr(xano_search, "search", lambda x, t, c, v: [{"PDF_ID": "P1", "Show_PDF": False}])
+    p = {"kind": "pdf_hide", "result": {"hide_pdf_ids": ["P1"]}, "payload": {"vendor_id": "V1"}}
+    monkeypatch.setattr(xano_search, "search", lambda x, t, c, v: [{"PDF_ID": "P1", "Vendor_ID": "V1", "Show_PDF": False}])
     assert A.it._undo_confirmed(p)[0] is False
-    monkeypatch.setattr(xano_search, "search", lambda x, t, c, v: [{"PDF_ID": "P1", "Show_PDF": True}])
+    monkeypatch.setattr(xano_search, "search", lambda x, t, c, v: [{"PDF_ID": "P1", "Vendor_ID": "V1", "Show_PDF": True}])
     assert A.it._undo_confirmed(p) == (True, "")
+
+
+# ---- N1 -----------------------------------------------------------------------------------------------------------------------
+@pytest.mark.parametrize("a,b", [
+    ("Hall A at The Armory", "Hall B at The Armory"), ("Studio A", "Studio B"), ("The Loft", "The Loft 5"),
+    ("Mill", "Millhouse Events"), ("The Grand", "The Grand Ballroom at Union Station"), ("Oak Hall", "Oak Hall East"),
+    ("Rose Garden", "Rose Garden Pavilion")])
+def test_n1_different_units_or_businesses_never_pass_the_name_bar(a, b):
+    for x, y in ((a, b), (b, a)):
+        rows = list(two({"Name": x, "Address": ST, "Place_ID": "ChIJsame"}, {"Name": y, "Address": ST, "Place_ID": "ChIJsame"}).values())
+        assert dedupe.strict_identity(rows), (x, y)
+
+
+@pytest.mark.parametrize("a,b", [("Calamigos Ranch", "Calamigos Ranch Events"), ("The Ivory Room", "Ivory Room"),
+                                 ("Hotel 1857", "Hotel 1857 Events"), ("Oak Estate and Events", "Oak"), ("Rose Garden", "Rose Garden Weddings")])
+def test_n1_real_duplicates_still_pass(a, b):
+    rows = list(two({"Name": a, "Place_ID": "ChIJsame"}, {"Name": b, "Place_ID": "ChIJsame"}).values())
+    assert dedupe.strict_identity(rows) == "", (a, b)
+
+
+def test_n1_street_match_needs_the_same_unit_and_a_city_on_both_sides():
+    nm = {"Name": "The Armory"}
+    ok = list(two(dict(nm, Address="5 Main St, Austin, TX 78701"), dict(nm, Address="5 Main Street, Austin, TX")).values())
+    assert dedupe.strict_identity(ok) == ""
+    other_suite = list(two(dict(nm, Address="5 Main St, Suite 200, Austin, TX"), dict(nm, Address="5 Main St, Suite 300, Austin, TX")).values())
+    assert dedupe.strict_identity(other_suite)
+    one_unit = list(two(dict(nm, Address="5 Main St, Suite 200, Austin, TX"), dict(nm, Address="5 Main St, Austin, TX")).values())
+    assert dedupe.strict_identity(one_unit)
+    no_city = list(two(dict(nm, Address="5 Main St, Austin, TX"), dict(nm, Address="5 Main St")).values())
+    assert dedupe.strict_identity(no_city)
+
+
+# ---- N2 / N3 ------------------------------------------------------------------------------------------------------------------
+@pytest.mark.real_readback
+def test_n2_a_pdf_id_on_another_venues_row_does_not_confirm_the_undo(A, monkeypatch):            # noqa: F811
+    p = {"kind": "pdf_hide", "result": {"hide_pdf_ids": ["P1"]}, "payload": {"vendor_id": "V1"}}
+    rows = [{"PDF_ID": "P1", "Vendor_ID": "V2", "Show_PDF": True}, {"PDF_ID": "P1", "Vendor_ID": "V1", "Show_PDF": False}]
+    monkeypatch.setattr(xano_search, "search", lambda x, t, c, v: rows)
+    assert A.it._undo_confirmed(p)[0] is False                         # V2's visible row must not confirm V1's still-hidden one
+    rows[1]["Show_PDF"] = True
+    assert A.it._undo_confirmed(p) == (True, "")
+    rows[:] = [{"PDF_ID": "P1", "Vendor_ID": "V2", "Show_PDF": True}]
+    assert A.it._undo_confirmed(p)[0] is False                         # no row of this venue at all
+    assert A.it._undo_confirmed({"kind": "pdf_hide", "result": {"hide_pdf_ids": ["P1"]}, "payload": {}})[0] is False
+
+
+@pytest.mark.real_identity
+def test_n3_the_live_rows_are_checked_at_merge_time(A, monkeypatch):                              # noqa: F811
+    on(monkeypatch)
+    ids = make_cards(A, 1)                                             # the card's snapshot passes ...
+    live = {"V10": {"Vendor_ID": "V10", "Name": "Venue 1", "Address": "1 Main St, Austin, TX"},
+            "V11": {"Vendor_ID": "V11", "Name": "Venue 1 Hall B", "Address": "1 Main St, Austin, TX"}}      # ... but the live name changed since
+    monkeypatch.setattr(xano_search, "search", lambda x, t, c, v: [live[i] for i in v if i in live])
+    assert A.it._live_identity(A.store.get(ids[0])["payload"]) != ""
+    assert ma.AutoMerger(A.it).run(ids, CH).startswith("auto:0 applied") and A.ep.payloads == []
+    assert A.store.get(ids[0])["status"] == "pending"
+    live["V11"]["Name"] = "Venue 1 Events"
+    assert A.it._live_identity(A.store.get(ids[0])["payload"]) == ""
+    monkeypatch.setattr(xano_search, "search", lambda *a: (_ for _ in ()).throw(RuntimeError("down")))
+    assert "could not be read" in A.it._live_identity(A.store.get(ids[0])["payload"])
