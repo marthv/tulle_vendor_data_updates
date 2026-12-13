@@ -264,6 +264,11 @@ class AutoMerger:
                     blocks.append({"type": "actions", "elements": undo})
                 self._draw(idx, text[:2900], blocks, chan or (st["msgs"][0].get("chan") if st["msgs"] else None), thread)
 
+    mention_summary = True            # a sweep turns this off: its own summary message already carries the one mention
+
+    def _post_notify(self, chan, text, blocks, thread):
+        return self.it.slack.post_blocks(chan, text, blocks, thread_ts=thread, notify=True)
+
     def _draw(self, idx: int, text: str, blocks: list, chan: str | None, thread: str | None) -> None:
         msgs = self.today()["msgs"]
         cur = msgs[idx] if idx < len(msgs) else {}
@@ -277,7 +282,10 @@ class AutoMerger:
             else:
                 if not chan:
                     return
-                res = self.it.slack.post_blocks(chan, text, blocks, thread_ts=thread)
+                if idx == 0 and self.mention_summary and config.notify_mention(chan):       # OPS_NOTIFY_USER: the summary's first post only, never an edit
+                    res = self._post_notify(chan, text, blocks, thread)
+                else:
+                    res = self.it.slack.post_blocks(chan, text, blocks, thread_ts=thread)
                 if not (isinstance(res, dict) and res.get("ts")):
                     return
                 ts, ch = res["ts"], res.get("channel") or chan

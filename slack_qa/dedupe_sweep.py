@@ -214,6 +214,8 @@ class SweepMerger(merge_auto.AutoMerger):
     """AutoMerger with the sweep's own limits: the day's limit may be raised by DEDUPE_SWEEP_MAX, and sweeps together never pass DEDUPE_SWEEP_MAX per day.
     Both counts are claimed under the one day lock BEFORE the click (a restart never clicks twice)."""
 
+    mention_summary = False
+
     def __init__(self, it, sweep_max: int, clock=None):
         super().__init__(it, clock=clock)
         self.sweep_max = sweep_max
@@ -384,7 +386,10 @@ def _run(bot, it, store, slack, sid, chan, thread, now) -> str:
         save_review(store, sid, groups=groups, t=_now())
     n_unsure = sum(len(v) for v in unsure.values())
     text = summary_text(res, len(props), len(definite), merged_n, stopped, over_limit, unsure, held_by, block, limit_why, would, sweep_max, more_total)
-    slack.post_message(chan, text, thread_ts=thread)
+    if config.notify_mention(chan) and (props or definite or unsure):      # OPS_NOTIFY_USER: one mention; a sweep that found and did nothing stays quiet
+        slack.post_message(chan, text, thread_ts=thread, notify=True)
+    else:
+        slack.post_message(chan, text, thread_ts=thread)
     if groups:
         post_review(it, chan, thread, sid, groups)
         save_review(store, sid, posted=True)
@@ -567,7 +572,10 @@ def post_review(it, chan, thread, sid: str, groups: dict) -> None:
                     "text": {"type": "plain_text", "text": f"Marks the {len(pids)} shown as rejected (not duplicates, or not now). Nothing is merged."},
                     "confirm": {"type": "plain_text", "text": "Dismiss"}, "deny": {"type": "plain_text", "text": "Cancel"}}))
                 blocks.append({"type": "actions", "elements": extra_btns})
-            it.slack.post_blocks(chan, f"Duplicate review: {g['label']}", blocks, thread_ts=thread)
+            if mi == 0 and config.notify_mention(chan):          # one mention per group (batch), on its first message only
+                it.slack.post_blocks(chan, f"Duplicate review: {g['label']}", blocks, thread_ts=thread, notify=True)
+            else:
+                it.slack.post_blocks(chan, f"Duplicate review: {g['label']}", blocks, thread_ts=thread)
 
 
 # ---- the clicks -----------------------------------------------------------------------------------------------------------------

@@ -177,6 +177,17 @@ def place_text(channel: str) -> str:
     return "the owner's private chat with me (not this channel)" if is_dm(channel) else f"<#{channel}>"
 
 
+def ops_notify_user() -> str:          # OPS_NOTIFY_USER (owner 2026-12-13): a Slack user id. Unset = today's behaviour, byte for byte.
+    u = _s("OPS_NOTIFY_USER")           # Messages in a bot DM do not notify, so a few ops messages carry one <@id> mention of this person.
+    return u if re.fullmatch(r"[UW][A-Z0-9]{2,}", u) else ""
+
+
+def notify_mention(channel: str) -> str:
+    """'<@ID>' only when OPS_NOTIFY_USER is set AND the destination is OPS_CARDS_CHANNEL; '' otherwise (never in a team channel)."""
+    u, ops = ops_notify_user(), ops_cards_channel()
+    return f"<@{u}>" if u and ops and channel == ops else ""
+
+
 def dedupe_channel() -> str:           # DEDUPE_CHANNEL: where merge suggestions are posted. Empty = scan never posts
     return route_ops(_s("DEDUPE_CHANNEL"))
 

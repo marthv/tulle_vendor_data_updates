@@ -380,3 +380,133 @@ def test_a_failed_call_says_could_not_reach_not_key_missing(monkeypatch):
     assert "could not reach Meta" in bot.posts[0][1] and "missing" not in bot.posts[0][1].split("_How")[0]
     assert "could not reach Brevo" in bot.posts[1][1] and "key is missing" not in bot.posts[1][1]
     assert "UTC" in bot.posts[0][1] and "UTC" in bot.posts[1][1]
+
+
+# ---- OPS_NOTIFY_USER: one mention so the owner's phone buzzes (a bot DM does not notify) ---------------------------------------
+def _mentions(slack, who=OWNER):
+    return [m for m in slack.of("chat.postMessage") if f"<@{who}>" in str(m)]
+
+
+def test_notify_setting_unset_or_wrong_channel_adds_nothing(monkeypatch):
+    monkeypatch.delenv("OPS_NOTIFY_USER", raising=False)
+    monkeypatch.setenv("OPS_CARDS_CHANNEL", DM)
+    assert config.notify_mention(DM) == ""
+    monkeypatch.setenv("OPS_NOTIFY_USER", OWNER)
+    assert config.notify_mention(DM) == f"<@{OWNER}>"
+    assert config.notify_mention(TEAM) == ""                      # never in a team channel
+    monkeypatch.delenv("OPS_CARDS_CHANNEL")
+    assert config.notify_mention(DM) == ""                        # no ops chat set: nothing
+    monkeypatch.setenv("OPS_CARDS_CHANNEL", DM)
+    monkeypatch.setenv("OPS_NOTIFY_USER", "not an id")
+    assert config.notify_mention(DM) == ""
+
+
+def _sweep_payloads(S, monkeypatch, n, notify):
+    import dedupe_sweep as ds                                                    # noqa: F401
+    go(monkeypatch)
+    monkeypatch.setenv("OPS_CARDS_CHANNEL", CH)
+    if notify:
+        monkeypatch.setenv("OPS_NOTIFY_USER", OWNER)
+    else:
+        monkeypatch.delenv("OPS_NOTIFY_USER", raising=False)
+    for i in range(1, n + 1):
+        S.add(i, name=f"St. Mary's {i}", name2=f"St. Mark's {i}")                # identity group: needs a person
+    S.sweep()
+    return S.slack.of("chat.postMessage")
+
+
+def _strip(posts):
+    return json.dumps([{k: v for k, v in m.items() if k != "ts"} for m in posts], sort_keys=True).replace(f"<@{OWNER}> ", "")
+
+
+def test_sweep_unset_has_no_mention_at_all(S, monkeypatch):  # noqa: F811
+    off = _sweep_payloads(S, monkeypatch, 3, False)
+    assert off and not _mentions(S.slack)
+    assert not any("<@" in json.dumps(m) for m in off)                           # no mention anywhere, no other change in the call shape
+
+
+def test_a_48_pair_sweep_mentions_once_per_batch_plus_the_summary(S, monkeypatch):  # noqa: F811
+    import math
+    import dedupe_sweep as ds
+    posts = _sweep_payloads(S, monkeypatch, 48, True)
+    ms = _mentions(S.slack)
+    assert 2 <= len(ms) <= math.ceil(48 / ds.PER_MESSAGE) + 1
+    assert len(ms) == len([m for m in posts if "Review:" in str(m) and "continued" not in str(m)]) + 1      # summary + first message of each group
+    summary = [m for m in posts if "sweep" in m["text"].lower() and not m.get("blocks")][0]
+    assert summary["text"].startswith(f"<@{OWNER}> ")
+    first_review = [m for m in ms if m.get("blocks")][0]
+    assert first_review["text"].startswith(f"<@{OWNER}> ") and f"<@{OWNER}>" in first_review["blocks"][0]["text"]["text"]
+    assert not S.slack.of("chat.update") and not S.slack.of("chat.postEphemeral") or not [
+        u for u in S.slack.of("chat.update") + S.slack.of("chat.postEphemeral") if f"<@{OWNER}>" in str(u)]
+
+
+def test_a_quiet_sweep_with_nothing_found_does_not_mention(S, monkeypatch):  # noqa: F811
+    posts = _sweep_payloads(S, monkeypatch, 0, True)
+    assert not _mentions(S.slack) and posts
+
+
+def test_the_weekly_dedupe_head_gets_the_mention_and_the_cards_and_unset_do_not(monkeypatch, tmp_path):
+    def run(notify):
+        monkeypatch.setenv("DEDUPE_CHANNEL", DM)
+        monkeypatch.setenv("OPS_CARDS_CHANNEL", DM)
+        if notify:
+            monkeypatch.setenv("OPS_NOTIFY_USER", OWNER)
+        else:
+            monkeypatch.delenv("OPS_NOTIFY_USER", raising=False)
+        slack, store = RecSlack(), Store(tmp_path / f"w{notify}.json")
+        props = [merge_proposal(store), store.create("merge", "T2", "w", "y", "n", {"survivor": "V7", "losers": ["V8"], "counts": {}}, key="k2")]
+        monkeypatch.setattr("dedupe.scan", lambda *a, **k: {"proposals": props, "groups": 2, "note": ""})
+        bot = types.SimpleNamespace(slack=slack, store=store, xano=types.SimpleNamespace(enabled=True))
+        scheduler.run_dedupe(bot, mode="weekly", max_cards=5)
+        return slack.of("chat.postMessage")
+    on, off = run(True), run(False)
+    assert len([m for m in on if f"<@{OWNER}>" in str(m)]) == 1 and f"<@{OWNER}>" in on[0]["text"]
+    assert not [m for m in off if f"<@{OWNER}>" in str(m)]
+    assert len(on) == len(off)
+
+
+def test_auto_merge_summary_mentions_on_first_post_only_and_a_team_channel_never(A, monkeypatch):  # noqa: F811
+    from test_merge_auto_1129 import on as auto_on, make_cards
+    auto_on(monkeypatch)
+    monkeypatch.setenv("OPS_CARDS_CHANNEL", CH)
+    monkeypatch.setenv("OPS_NOTIFY_USER", OWNER)
+    ids = make_cards(A, 2)
+    A.auto().run(ids, CH)
+    summ = [m for m in A.slack.of("chat.postMessage") if "Automatic merges" in m["text"]]
+    assert len(summ) == 1 and summ[0]["text"].startswith(f"<@{OWNER}> ") and f"<@{OWNER}>" in summ[0]["blocks"][0]["text"]["text"]
+    A.auto().summary(None, None)                                                 # a redraw is an edit: no new mention anywhere
+    assert all(f"<@{OWNER}>" not in str(u) or "Automatic merges" not in str(u) or False for u in A.slack.of("chat.update")) or \
+        not [u for u in A.slack.of("chat.update") if f"<@{OWNER}>" in str(u)]
+
+
+def test_auto_merge_summary_in_a_team_channel_has_no_mention(A, monkeypatch):  # noqa: F811
+    from test_merge_auto_1129 import on as auto_on, make_cards
+    auto_on(monkeypatch)
+    monkeypatch.setenv("OPS_CARDS_CHANNEL", DM)                                  # the ops chat is somewhere else
+    monkeypatch.setenv("OPS_NOTIFY_USER", OWNER)
+    A.auto().run(make_cards(A, 1), CH)
+    assert not _mentions(A.slack)
+
+
+def test_standalone_dup_pdf_card_mentions_and_auto_hide_edit_does_not(tmp_path, monkeypatch):
+    import dup_pdf_proposals as dp
+    from test_dup_pdf_proposals import FakeDrive, FakeXano, RecSlack as PdfSlack, pc, row
+    import drive_ro
+    monkeypatch.setattr(drive_ro, "get", lambda: FakeDrive())
+    monkeypatch.setenv("DUP_PDF_PROPOSALS_SLACK", "1")
+    monkeypatch.setenv("DUP_PDF_PROPOSALS_CHANNEL", DM)
+    monkeypatch.setenv("OPS_CARDS_CHANNEL", DM)
+    monkeypatch.setattr(dp, "live_rows", lambda vid: [row(1), row(2, assign="Supplemental 1")])
+    def run(notify):
+        if notify:
+            monkeypatch.setenv("OPS_NOTIFY_USER", OWNER)
+        else:
+            monkeypatch.delenv("OPS_NOTIFY_USER", raising=False)
+        slack = PdfSlack()
+        b = dp.DupPdfProposals(slack, FakeXano([row(1), row(2, assign="Supplemental 1")]), store=Store(tmp_path / f"{notify}.json"), price_counts=pc({}))
+        b.poll()
+        return slack.of("chat.postMessage")
+    on, off = run(True), run(False)
+    assert on and len(on) == len(off)
+    assert len(_mentions(type("X", (), {"of": lambda self, k: on})())) == 1
+    assert not _mentions(type("X", (), {"of": lambda self, k: off})())

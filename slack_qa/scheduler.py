@@ -57,10 +57,14 @@ def run_dedupe(bot, now: datetime | None = None, mode: str | None = None, max_ca
     if not props:
         log.info("dedupe %s: %s", mode, res["note"])
         return f"dedupe:{mode}:0"
-    head = bot.slack.post_message(channel, (
+    head_text = (
         f"*Duplicate vendors: {len(props)} suggestion{'s' if len(props) != 1 else ''}* ({mode} scan, "
         f"{res['groups']} possible groups in total). Each card says what would move and why; nothing changes until "
-        f"someone approves it.\n_Tulle Bot (automated)._"), sanitize=True)
+        f"someone approves it.\n_Tulle Bot (automated)._")
+    if config.notify_mention(channel):             # OPS_NOTIFY_USER: one mention on the batch's first message, none on its cards
+        head = bot.slack.post_message(channel, head_text, sanitize=True, notify=True)
+    else:
+        head = bot.slack.post_message(channel, head_text, sanitize=True)
     thread = head.get("ts") if head.get("ok") else None
     posted = [p["id"] for p in props if post_proposal(bot.slack, bot.store, channel, p, thread_ts=thread).get("ok")]
     ok = len(posted)
