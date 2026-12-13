@@ -11,7 +11,7 @@ import requests
 
 # PDF files, vendors, extracted PDF data, venue pricing, floral quotes/items, venue PDF facts, service quotes/items
 TABLES = (10, 11, 36, 37, 84, 85, 87, 92, 93)
-COLUMNS = ("Vendor_ID", "VENDOR_ID", "PDF_ID")
+COLUMNS = ("Vendor_ID", "VENDOR_ID", "PDF_ID", "drive_md5")   # drive_md5 exists on table 10 only (upload check, UPLOAD_COMPARE_STORED_MD5)
 PER_PAGE = 250
 MAX_PAGES = 8              # 2,000 rows per table per check; more -> TooManyRows ("can't tell", never a partial compare)
 TIMEOUT = 10
@@ -26,6 +26,8 @@ def search(xano, table_id: int, column: str, values: list[str]) -> list[dict]:
     'unavailable'."""
     if table_id not in TABLES or column not in COLUMNS:
         raise PermissionError(f"xano_search: table {table_id!r} / column {column!r} is not allowed")
+    if column == "drive_md5" and table_id != 10:
+        raise PermissionError("xano_search: drive_md5 is a table-10 column")
     vals = [v for v in dict.fromkeys(str(x).strip() for x in values) if v]
     if not vals:
         return []

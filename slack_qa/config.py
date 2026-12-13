@@ -473,3 +473,24 @@ def dup_pdf_auto_hide_daily_cap() -> int:   # at most this many automatic hides 
 
 def pdf_hide_dry_run() -> bool:        # PDF_HIDE_DRY_RUN: stays on until a single-listing PDF-hide endpoint exists (see dup_pdf_proposals.py)
     return _dry("PDF_HIDE_DRY_RUN")
+
+
+# --- automatic PDF fingerprints for table 10 (fingerprint_fill.py, owner 2026-12-13) --------------------------------
+def pdf_fingerprint_fill() -> bool:    # PDF_FINGERPRINT_FILL=1 -> fill drive_md5 / drive_size / drive_file_id on table-10 rows that lack them. OFF by default.
+    return _flag("PDF_FINGERPRINT_FILL", False)
+
+
+def pdf_fingerprint_dry_run() -> bool:  # PDF_FINGERPRINT_DRY_RUN=0 -> really write. Fails closed: unset / a typo = read and log only.
+    return _dry("PDF_FINGERPRINT_DRY_RUN")
+
+
+def pdf_fingerprint_interval_h() -> float:   # hours between runs
+    return _f("PDF_FINGERPRINT_INTERVAL_H", 6.0)
+
+
+def pdf_fingerprint_max_per_run() -> int:    # rows read (and written) per run
+    return max(0, int(_f("PDF_FINGERPRINT_MAX_PER_RUN", 25)))
+
+
+def upload_compare_stored_md5() -> bool:     # UPLOAD_COMPARE_STORED_MD5=1 -> the upload check also looks the file's md5 up in table 10's stored fingerprints, all venues. OFF by default.
+    return _flag("UPLOAD_COMPARE_STORED_MD5", False)
