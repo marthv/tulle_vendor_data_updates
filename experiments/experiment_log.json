@@ -7813,6 +7813,16 @@
       ],
       "source": "WeWeb production publish (owner); Meta Ads change and Xano ep93 (owner yes)",
       "ref": "live /data/d9af3a12-....json (external_id), /data/4a9de110-....json (__ttCodeOk), wwElement-BzjOps96.js; tulletogether/.claude/ops_2026-12-01/DESIGN_PROGRAMME.md 12-13 entries"
+    },
+    {
+      "date": "2026-12-13",
+      "what": "AI Assistant V2 switched on for everyone ~04:16 UTC (rec-engine 3ab3031, REC_CORE_V2=1): answers the question first, compares only where data supports it, then proposes one next step; superlative, price-band and budget claims checked against the same reply's data; plan pitch never the last sentence; exact prices still withheld from free couples. Evidence before switch-on: blind check on 19 held-out questions (fails: today's 6, V2 phone 2, V2 desktop 3; 2 of 2 planted bad replies caught); suite 2567 passed. Live read-back: member and free test calls answered in 11 s, free reply had no price. NOT yet live: chat component 8bfac7a (props v2Finish, firstWords; pushed, needs owner activation + publish), so phones get the longer desktop-length reply until then; REC_FIRST_WORDS still off. Confounds every Assistant metric and the members-only and context-first tests from this time. Undo: REC_CORE_V2=0.",
+      "affects": [
+        "planner_engagement",
+        "payment_funnel"
+      ],
+      "source": "Railway variable (owner yes 2026-12-13)",
+      "ref": "tulletogether/.claude/ops_2026-12-01/DESIGN_PROGRAMME.md 12-13; decisions_2026-12-12/ASSISTANT_V2_FIX_ROUND_4.md"
     }
   ]
 }
