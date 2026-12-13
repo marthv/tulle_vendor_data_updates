@@ -1,0 +1,420 @@
+"""REC_ASSISTANT_FOREVER_ONLY (owner 2026-12-13): the AI Assistant for Forever + pre-cutoff short plans only.
+
+a. the rule (assistant_access.has_assistant) incl. the renewal, upgrade and no-payment edge cases
+b. every route: refuses a post-cutoff short-plan account, serves Forever / pre-cutoff / free accounts
+c. no paid price in any refusal
+d. every /rec route is either gated or listed as exempt (a new route must be decided on)
+e. switch off = every route's output identical to origin/main (golden file made from origin/main's own code)
+"""
+import datetime as dt
+import json
+import os
+import pathlib
+
+import pytest
+from fastapi.testclient import TestClient
+
+from test_cost_tools import CATS, MODIFIERS, STATE_ROWS, USER  # noqa: F401  (also sets up the anthropic stub)
+
+NOW = dt.datetime.now(dt.timezone.utc).replace(microsecond=0)
+CUT = NOW - dt.timedelta(days=5)
+
+
+def ms(d):
+    return int(d.timestamp() * 1000)
+
+
+def day(d):
+    return d.strftime("%Y-%m-%d")
+
+
+FOREVER = {"id": 1, "forever_access_purchased": True, "date_until_access": "3000-01-01", "created_at": ms(CUT - dt.timedelta(days=90))}
+# 4 weeks paid 20 days before the cutoff: runs to cutoff + 8 days = 3 days from now
+PRE_PAY = (CUT - dt.timedelta(days=20), "4 weeks")
+PRE = {"id": 2, "date_until_access": day(CUT + dt.timedelta(days=9)), "created_at": ms(CUT - dt.timedelta(days=60))}
+# 1 week paid the day after the cutoff
+POST_PAY = (CUT + dt.timedelta(days=1), "1 week")
+POST = {"id": 3, "date_until_access": day(CUT + dt.timedelta(days=9)), "created_at": ms(CUT - dt.timedelta(days=60))}
+FREE = {"id": 4, "date_until_access": None, "created_at": ms(CUT - dt.timedelta(days=60))}
+PAYMENTS = {1: [], 2: [PRE_PAY], 3: [POST_PAY], 4: []}
+
+
+@pytest.fixture
+def on(monkeypatch):
+    import assistant_access
+    import config
+    monkeypatch.setattr(config, "ASSISTANT_FOREVER_ONLY", True)
+    monkeypatch.setattr(config, "ASSISTANT_FOREVER_ONLY_FROM", CUT.isoformat())
+    monkeypatch.setattr(config, "ASSISTANT_UNPAID_ACCESS", "before_cutoff")
+    monkeypatch.setattr(config, "ASSISTANT_ALWAYS_USER_IDS", set())
+    monkeypatch.setattr(assistant_access, "payments_for", lambda uid: sorted(PAYMENTS.get(int(uid), [])))
+    assistant_access.clear_cache()
+    yield assistant_access
+    assistant_access.clear_cache()
+
+
+def has(aa, user, payments=None, now=None):
+    if payments is not None:
+        PAYMENTS[user["id"]] = payments
+    aa.clear_cache()
+    return aa.has_assistant(user, now=now)
+
+
+# ---------------------------------------------------------------- a. the rule
+
+def test_off_is_a_no_op_and_reads_nothing(monkeypatch):
+    import assistant_access
+    import config
+    monkeypatch.setattr(assistant_access, "payments_for", lambda uid: (_ for _ in ()).throw(AssertionError("read")))
+    for flag, frm in ((False, CUT.isoformat()), (True, ""), (True, "not a date")):
+        monkeypatch.setattr(config, "ASSISTANT_FOREVER_ONLY", flag)
+        monkeypatch.setattr(config, "ASSISTANT_FOREVER_ONLY_FROM", frm)
+        assert not assistant_access.active()
+        assert assistant_access.has_assistant(POST) is True
+        assert assistant_access.status_keys(POST) == {}
+
+
+def test_forever_free_and_pre_cutoff_yes_post_cutoff_no(on):
+    assert has(on, FOREVER) and has(on, FREE) and has(on, PRE, [PRE_PAY])
+    assert not has(on, POST, [POST_PAY])
+
+
+def test_forever_wins_even_with_post_cutoff_payments_the_upgrade_case(on):
+    up = dict(POST, id=5, forever_access_purchased=True)     # short plan after the cutoff, then upgraded
+    assert has(on, up, [POST_PAY, (CUT + dt.timedelta(days=2), "forever weeks")])
+    assert not has(on, POST, [POST_PAY])                      # before the upgrade: no
+
+
+def test_renewal_after_cutoff_keeps_pre_cutoff_time_only(on):
+    renew = {"id": 6, "date_until_access": day(NOW + dt.timedelta(days=31)), "created_at": ms(CUT - dt.timedelta(days=60))}
+    pays = [PRE_PAY, (CUT + dt.timedelta(days=2), "4 weeks")]
+    # paid time before the cutoff runs to about NOW + 4 days: still yes today
+    assert has(on, renew, pays, now=NOW)
+    # a naive "latest payment decides" rule would refuse this person today
+    assert pays[-1][0] >= CUT
+    # after the pre-cutoff time would have ended: no, though the renewal still runs
+    assert not has(on, renew, pays, now=NOW + dt.timedelta(days=10))
+
+
+def test_two_pre_cutoff_payments_stack(on):
+    u = {"id": 7, "date_until_access": day(NOW + dt.timedelta(days=60)), "created_at": ms(CUT - dt.timedelta(days=90))}
+    pays = [(CUT - dt.timedelta(days=20), "4 weeks"), (CUT - dt.timedelta(days=2), "4 weeks"),
+            (CUT + dt.timedelta(days=1), "4 weeks")]
+    assert has(on, u, pays, now=NOW + dt.timedelta(days=20))        # 4w + 4w stacked = to cutoff + 36 days
+    assert not has(on, u, pays, now=NOW + dt.timedelta(days=45))
+
+
+def test_pre_cutoff_time_never_runs_past_the_real_access_date(on):
+    u = {"id": 8, "date_until_access": day(NOW + dt.timedelta(days=2)), "created_at": ms(CUT - dt.timedelta(days=90))}
+    pays = [(CUT - dt.timedelta(days=20), "24 weeks"), (CUT + dt.timedelta(days=1), "1 week")]
+    assert not has(on, u, pays, now=NOW + dt.timedelta(days=10))    # capped at the access date
+
+
+def test_unknown_length_or_unreadable_log_fails_open(on, monkeypatch):
+    u = {"id": 9, "date_until_access": day(NOW + dt.timedelta(days=20)), "created_at": ms(CUT - dt.timedelta(days=90))}
+    assert has(on, u, [(CUT - dt.timedelta(days=3), "mystery"), (CUT + dt.timedelta(days=1), "1 week")], now=NOW + dt.timedelta(days=15))
+    monkeypatch.setattr(on, "payments_for", lambda uid: (_ for _ in ()).throw(RuntimeError("xano down")))
+    on.clear_cache()
+    assert on.has_assistant(POST)
+
+
+def test_other_products_in_the_payment_log_are_ignored(on):
+    u = {"id": 10, "date_until_access": day(CUT + dt.timedelta(days=9)), "created_at": ms(CUT - dt.timedelta(days=60))}
+    assert has(on, u, [PRE_PAY, (CUT + dt.timedelta(days=1), "roadmap"), (CUT + dt.timedelta(days=1), "database")])
+
+
+@pytest.mark.parametrize("mode,created_before,expect", [
+    ("before_cutoff", True, True), ("before_cutoff", False, False), ("keep", False, True), ("refuse", True, False)])
+def test_access_without_any_payment_both_settings(on, monkeypatch, mode, created_before, expect):
+    import config
+    monkeypatch.setattr(config, "ASSISTANT_UNPAID_ACCESS", mode)
+    made = CUT - dt.timedelta(days=30) if created_before else CUT + dt.timedelta(days=1)
+    u = {"id": 11, "date_until_access": day(NOW + dt.timedelta(days=30)), "created_at": ms(made)}
+    assert has(on, u, []) is expect
+
+
+def test_internal_accounts_unchanged(on, monkeypatch):
+    import config
+    monkeypatch.setattr(config, "ASSISTANT_ALWAYS_USER_IDS", {3})
+    assert has(on, POST, [POST_PAY])
+
+
+def test_ended_plan_is_a_free_couple_again(on):
+    gone = {"id": 12, "date_until_access": day(NOW - dt.timedelta(days=2)), "created_at": ms(CUT)}
+    assert has(on, gone, [POST_PAY])
+
+
+# ---------------------------------------------------------------- b. the routes
+
+USERS = {"forever": FOREVER, "pre": PRE, "post": POST, "free": FREE}
+PRICE_FREE_REASON = "assistant_forever_only"
+
+
+@pytest.fixture
+def env(monkeypatch, on):
+    import app
+    import config
+    import cost_tools
+    import mcp_server
+    import xano
+    st = {"logged": [], "tracked": []}
+    monkeypatch.setattr(config, "KILL_SWITCH", False)
+    monkeypatch.setattr(config, "COMPARE_DECIDE", False)
+    monkeypatch.setattr(app, "_auth", lambda a: ("tok", dict(USERS[(a or "").replace("Bearer ", "")])))
+    monkeypatch.setattr(xano, "log_usage", lambda row: st["logged"].append(row))
+    monkeypatch.setattr(xano, "mp_track", lambda *a, **k: st["tracked"].append(a))
+    monkeypatch.setattr(app, "_memory_row", lambda uid: {})
+    monkeypatch.setattr(app, "_opening", lambda *a, **k: {"served": "opening"})
+    monkeypatch.setattr(app, "_refine", lambda *a, **k: {"served": "refine"})
+    monkeypatch.setattr(app, "_show_more", lambda *a, **k: {"served": "more"})
+    monkeypatch.setattr(cost_tools, "run_tool", lambda *a, **k: {"widget": {"type": "budget_status"}})
+    monkeypatch.setattr(xano, "get_chat", lambda uid, cid: {"id": cid, "user_id": uid, "title": "t"})
+    monkeypatch.setattr(xano, "pdf_rows", lambda token, vid: [{"id": 2, "PDF_ID": "P2", "PDF_Link": "https://x/p", "Current_Assignment": "Primary", "Year_of_Pricing": "2026"}])
+    monkeypatch.setattr(xano, "plan_label", lambda u: "x")
+    monkeypatch.setattr(xano, "update_profile", lambda *a, **k: {})
+    monkeypatch.setattr(xano, "record_vendor_view", lambda *a, **k: None)
+    monkeypatch.setattr(xano, "user_usage", lambda uid: [])
+    monkeypatch.setattr(xano, "budget_categories", lambda tok: CATS)
+    monkeypatch.setattr(xano, "state_average_rows", lambda tok: STATE_ROWS)
+    monkeypatch.setattr(xano, "guest_modifier", lambda tok, n: MODIFIERS.get(n))
+    monkeypatch.setattr(xano, "user_packages", lambda tok, uid: [])
+    monkeypatch.setattr(app, "_feedback_given", lambda uid: True)
+    monkeypatch.setattr(app, "_memory_notes", lambda uid: [])
+    monkeypatch.setattr(app, "_pdf_lock", lambda uid: __import__("threading").Lock())
+    app._PDF_LEFT.clear()
+    return st
+
+
+def call(who, method, path, **kw):
+    c = TestClient(app_module().app, raise_server_exceptions=False)
+    return getattr(c, method)(path, headers={"Authorization": "Bearer " + who}, **kw)
+
+
+def app_module():
+    import app
+    return app
+
+
+# (name, method, path, json, refusal check) - a refused account must get exactly the shape named
+ROUTES = [
+    ("opening", "post", "/rec/opening", {}),
+    ("refine", "post", "/rec/refine", {"message": "hi"}),
+    ("more", "post", "/rec/more", {"chat_id": 5}),
+    ("compare_pick_post", "post", "/rec/compare/pick", {"vendor_id": "V1"}),
+    ("compare_pick_get", "get", "/rec/compare/pick", None),
+    ("attachment", "post", "/rec/attachment/read", {}),
+    ("ww_add", "post", "/rec/ww/add", {"chat_id": 5}),
+]
+
+
+@pytest.mark.parametrize("name,method,path,body", ROUTES)
+def test_each_402_route_refuses_post_cutoff_and_serves_the_rest(env, name, method, path, body):
+    kw = {} if body is None else {"json": body}
+    r = call("post", method, path, **kw)
+    assert r.status_code == 402, (name, r.status_code, r.text)
+    j = r.json()["detail"]
+    assert j["reason"] == j["status"] == PRICE_FREE_REASON and j["assistant_locked"] is True and j["upsell"] == "forever"
+    for who in ("forever", "pre", "free"):
+        r = call(who, method, path, **kw)
+        assert r.status_code != 402 and "assistant_locked" not in r.text, (name, who, r.status_code, r.text)
+    assert any(row.get("status") == PRICE_FREE_REASON for row in env["logged"])     # the refusal is counted
+
+
+def test_tool_answers_a_locked_card_not_an_error(env):
+    r = call("post", "post", "/rec/tool", json={"tool": "budget_status"})
+    assert r.status_code == 200
+    j = r.json()
+    assert j["assistant_locked"] and j["reason"] == PRICE_FREE_REASON and j["widgets"][0]["locked"] is True
+    assert j["widgets"][0]["type"] == "member_feature" and j["chips"] == [] and j["tool"] == "budget_status"
+    for who in ("forever", "pre", "free"):
+        j = call(who, "post", "/rec/tool", json={"tool": "budget_status"}).json()
+        assert "assistant_locked" not in j and j["widgets"][0]["type"] == "budget_status"
+
+
+def test_pdf_answers_blocked_mode_not_an_error(env):
+    j = call("post", "post", "/rec/pdf", json={"vendor_id": "V1"}).json()
+    assert j["url"] is None and j["mode"] == PRICE_FREE_REASON and j["assistant_locked"]
+    for who in ("forever", "pre"):
+        j = call(who, "post", "/rec/pdf", json={"vendor_id": "V1"}).json()
+        assert j["url"] == "https://x/p" and j["mode"] == "paid"
+    assert call("free", "post", "/rec/pdf", json={"vendor_id": "V1"}).json()["mode"] in ("free", "blocked")
+
+
+def test_prewarm_does_nothing_for_a_refused_account(env, monkeypatch):
+    import config
+    import app
+    monkeypatch.setattr(config, "PREWARM", True)
+    monkeypatch.setattr(config, "OPENING_REUSE", True)
+    monkeypatch.setattr(app, "_prewarm_claim", lambda uid: True)
+    started = []
+    monkeypatch.setattr(app._PREWARM_POOL, "submit", lambda fn, *a: started.append(a))
+    assert call("post", "post", "/rec/prewarm").json() == {"status": "off"} and not started
+    assert call("pre", "post", "/rec/prewarm").json() == {"status": "started"} and len(started) == 1
+
+
+def test_pickup_is_a_404_for_a_refused_account(env, monkeypatch):
+    import config
+    import pickup
+    monkeypatch.setattr(config, "PICKUP", True)
+    monkeypatch.setattr(pickup, "build", lambda *a, **k: {"ok": 1})
+    monkeypatch.setattr(app_module().xano, "list_chats", lambda uid: [])
+    assert call("post", "get", "/rec/pickup").status_code == 404
+    assert call("pre", "get", "/rec/pickup").json() == {"ok": 1}
+
+
+def test_ww_status_reads_as_not_assigned_for_a_refused_account(env, monkeypatch):
+    import whole_wedding
+    app = app_module()
+    monkeypatch.setattr(whole_wedding, "assigned", lambda uid: True)
+    monkeypatch.setattr(whole_wedding, "arm", lambda uid: "ww")
+    monkeypatch.setattr(whole_wedding, "strip", lambda v: {"s": 1})
+    monkeypatch.setattr(app, "_ww_view", lambda t, u: {})
+    assert call("post", "get", "/rec/ww/status").json() == {"whole_wedding": False, "wedding_status": None, "rows_added": {}}
+    assert call("pre", "get", "/rec/ww/status").json()["whole_wedding"] is True
+
+
+def test_status_names_the_lock_only_while_the_switch_is_on(env, monkeypatch):
+    j = call("post", "get", "/rec/status").json()
+    assert j["assistant_locked"] is True and j["assistant_access"] is False and j["assistant_refusal"]["reason"] == PRICE_FREE_REASON
+    j = call("pre", "get", "/rec/status").json()
+    assert j["assistant_access"] is True and j["assistant_locked"] is False and "assistant_refusal" not in j
+    import config
+    monkeypatch.setattr(config, "ASSISTANT_FOREVER_ONLY", False)
+    j = call("post", "get", "/rec/status").json()
+    assert not any(k.startswith("assistant_") for k in j)
+
+
+def test_the_claude_connector_path_uses_the_same_function(env):
+    import mcp_server
+    ran = []
+    out = mcp_server._run("get_my_profile", "Bearer x", lambda t, u, a, f: ran.append(1) or {"ok": 1}, who=("tok", dict(PRE)))
+    assert out == {"ok": 1} and ran
+    with pytest.raises(mcp_server.MCPDenied) as e:
+        mcp_server._run("get_my_profile", "Bearer x", lambda *a: ran.append(2), who=("tok", dict(POST)))
+    assert e.value.status == 402 and "Forever" in str(e.value) and ran == [1]
+
+
+# ---------------------------------------------------------------- c. no paid price in a refusal
+
+def test_no_price_in_any_refusal(env):
+    import free_mode
+    import assistant_access
+    bodies = [assistant_access.refusal(POST), assistant_access.refusal(None), assistant_access.locked_widget()]
+    for _, method, path, body in ROUTES:
+        kw = {} if body is None else {"json": body}
+        bodies.append(call("post", method, path, **kw).json())
+    bodies += [call("post", "post", "/rec/tool", json={"tool": "budget_status"}).json(),
+               call("post", "post", "/rec/pdf", json={"vendor_id": "V1"}).json(),
+               call("post", "get", "/rec/status").json().get("assistant_refusal")]
+    for b in bodies:
+        text = json.dumps(b)
+        assert "$" not in text and not any(ch.isdigit() for ch in assistant_access.HEADLINE + assistant_access.BODY)
+        for v in b.values() if isinstance(b, dict) else []:
+            if isinstance(v, str):
+                assert not free_mode.has_price_talk(v), v
+
+
+# ---------------------------------------------------------------- d. every route is decided
+
+GATED = {"/rec/opening", "/rec/prewarm", "/rec/refine", "/rec/more", "/rec/tool", "/rec/compare/pick", "/rec/pdf",
+         "/rec/attachment/read", "/rec/ww/add", "/rec/ww/status", "/rec/pickup", "/rec/status"}
+EXEMPT = {  # the couple's own data / bookkeeping: no Assistant output, no model call
+    "/rec/progress/{request_id}", "/rec/cancel/{request_id}", "/rec/chats", "/rec/chats/{chat_id}", "/rec/context",
+    "/rec/preferences", "/rec/notes/delete", "/rec/notes", "/rec/feedback", "/rec/profile", "/rec/pdf-counts",
+    "/rec/answer-feedback", "/rec/plan", "/rec/plan/add", "/rec/plan/remove", "/rec/wedding", "/rec/wedding/book",
+    "/rec/wedding/unbook", "/rec/wedding/item", "/rec/event"}
+
+
+def test_every_rec_route_is_gated_or_explicitly_exempt():
+    paths = {r.path for r in app_module().app.routes if getattr(r, "path", "").startswith("/rec")}
+    assert paths <= GATED | EXEMPT, sorted(paths - GATED - EXEMPT)
+    assert GATED <= paths
+
+
+# ---------------------------------------------------------------- e. switch off = origin/main's output
+
+GOLDEN = pathlib.Path(__file__).parent / "fixtures" / "assistant_forever_only_golden_off.json"
+
+
+def _golden_cases(monkeypatch):
+    """Requests with every external call stubbed. Runs unchanged on origin/main (it names no new setting)."""
+    import app
+    import config
+    import cost_tools
+    import xano
+    out = {}
+    user = dict(USER, id=7, forever_access_purchased=False, date_until_access=None)
+    monkeypatch.setattr(config, "KILL_SWITCH", False)
+    monkeypatch.setattr(config, "FOREVER_ONLY", False)
+    monkeypatch.setattr(config, "COMPARE_DECIDE", False)
+    monkeypatch.setattr(app, "_auth", lambda a: ("tok", dict(user)))
+    monkeypatch.setattr(app, "_memory_row", lambda uid: {})
+    monkeypatch.setattr(app, "_memory_notes", lambda uid: [])
+    monkeypatch.setattr(app, "_feedback_given", lambda uid: True)
+    monkeypatch.setattr(app, "_opening", lambda *a, **k: {"served": "opening"})
+    monkeypatch.setattr(app, "_refine", lambda *a, **k: {"served": "refine"})
+    monkeypatch.setattr(app, "_show_more", lambda *a, **k: {"served": "more"})
+    monkeypatch.setattr(xano, "today", lambda: "2026-12-13")
+    monkeypatch.setattr(xano, "log_usage", lambda row: None)
+    monkeypatch.setattr(xano, "mp_track", lambda *a, **k: None)
+    monkeypatch.setattr(xano, "user_usage", lambda uid: [])
+    monkeypatch.setattr(xano, "get_chat", lambda uid, cid: {"id": cid, "user_id": uid, "title": "t"})
+    monkeypatch.setattr(xano, "add_message", lambda *a: None)
+    monkeypatch.setattr(xano, "touch_chat", lambda c: None)
+    monkeypatch.setattr(xano, "budget_categories", lambda tok: CATS)
+    monkeypatch.setattr(xano, "state_average_rows", lambda tok: STATE_ROWS)
+    monkeypatch.setattr(xano, "guest_modifier", lambda tok, n: MODIFIERS.get(n))
+    monkeypatch.setattr(xano, "user_packages", lambda tok, uid: [])
+    monkeypatch.setattr(xano, "pdf_rows", lambda token, vid: [{"id": 2, "PDF_ID": "P2", "PDF_Link": "https://x/p", "Current_Assignment": "Primary", "Year_of_Pricing": "2026"}])
+    monkeypatch.setattr(xano, "plan_label", lambda u: "x")
+    monkeypatch.setattr(xano, "update_profile", lambda *a, **k: {})
+    monkeypatch.setattr(xano, "record_vendor_view", lambda *a, **k: None)
+    app._PDF_LEFT.clear()
+    c = TestClient(app.app, raise_server_exceptions=False)
+    h = {"Authorization": "Bearer t"}
+    cases = [("get", "/rec/status", None), ("post", "/rec/opening", {}), ("post", "/rec/refine", {"message": "hi"}),
+             ("post", "/rec/more", {"chat_id": 5}), ("post", "/rec/tool", {"tool": "budget_status"}),
+             ("post", "/rec/tool", {"tool": "estimate_cost"}), ("post", "/rec/pdf", {"vendor_id": "V1"}),
+             ("post", "/rec/prewarm", None), ("get", "/rec/compare/pick", None), ("post", "/rec/compare/pick", {"vendor_id": "V1"}),
+             ("post", "/rec/attachment/read", {}), ("get", "/rec/pickup", None), ("get", "/rec/ww/status", None),
+             ("post", "/rec/ww/add", {"chat_id": 5})]
+    for method, path, body in cases:
+        r = getattr(c, method)(path, headers=h, **({} if body is None else {"json": body}))
+        try:
+            payload = r.json()
+        except ValueError:
+            payload = r.text
+        out["%s %s %s" % (method, path, json.dumps(body, sort_keys=True))] = [r.status_code, payload]
+    return json.loads(json.dumps(out, sort_keys=True, default=str))
+
+
+def test_golden_write(monkeypatch):
+    """Only with ASSISTANT_GOLDEN_WRITE=<file>: records today's outputs (run it on origin/main's code)."""
+    target = os.environ.get("ASSISTANT_GOLDEN_WRITE")
+    if not target:
+        pytest.skip("golden writer")
+    pathlib.Path(target).write_text(json.dumps(_golden_cases(monkeypatch), indent=1, sort_keys=True), encoding="utf-8")
+
+
+def test_switch_off_every_route_is_identical_to_origin_main(monkeypatch):
+    import config
+    for k, v in (("ASSISTANT_FOREVER_ONLY", False), ("ASSISTANT_FOREVER_ONLY_FROM", "")):
+        monkeypatch.setattr(config, k, v)
+    now = _golden_cases(monkeypatch)
+    want = json.loads(GOLDEN.read_text(encoding="utf-8"))
+    assert now.keys() == want.keys()
+    for k in want:
+        assert now[k] == want[k], k
+    # the same with the switch on but no date: still today's behaviour
+    monkeypatch.setattr(config, "ASSISTANT_FOREVER_ONLY", True)
+    assert _golden_cases(monkeypatch) == want
+
+
+def test_canary_the_golden_comparison_can_fail(monkeypatch):
+    import config
+    monkeypatch.setattr(config, "ASSISTANT_FOREVER_ONLY", False)
+    now = _golden_cases(monkeypatch)
+    want = json.loads(GOLDEN.read_text(encoding="utf-8"))
+    mutated = json.loads(json.dumps(now))
+    mutated["post /rec/pdf " + json.dumps({"vendor_id": "V1"}, sort_keys=True)][1]["mode"] = "tampered"
+    assert mutated != want

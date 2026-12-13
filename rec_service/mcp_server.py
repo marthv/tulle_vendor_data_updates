@@ -92,6 +92,7 @@ from concurrent.futures import ThreadPoolExecutor
 
 from fastapi import HTTPException
 
+import assistant_access
 import config
 import cost_tools
 import lookup
@@ -158,6 +159,8 @@ def _run(tool, authorization, fn, who=None):
     """Auth + guards, then fn(token, user, access, full) with one usage row either way.
     who = (token, user) the gate already verified for this request; without it the same check runs here."""
     token, user = who or caller(authorization)
+    if not assistant_access.has_assistant(user):      # REC_ASSISTANT_FOREVER_ONLY (2026-12-13); always True while it is off
+        raise MCPDenied(assistant_access.HEADLINE + ". " + assistant_access.BODY, 402)
     access = xano.has_paid_access(user)     # any active plan
     full = xano.beta_member(user)           # full member: the chat's FULL detail
     base = {"user_id": user["id"], "kind": "mcp_" + tool, "chat_id": 0, "model": "none",

@@ -1,0 +1,204 @@
+{
+ "get /rec/compare/pick null": [
+  404,
+  {
+   "detail": {
+    "status": "off"
+   }
+  }
+ ],
+ "get /rec/pickup null": [
+  404,
+  {
+   "detail": "not found"
+  }
+ ],
+ "get /rec/status null": [
+  200,
+  {
+   "ab_plan": "control",
+   "attach_open": true,
+   "beta_feedback_after": 5,
+   "beta_questions_left": null,
+   "card_facts": false,
+   "card_totals": false,
+   "compare_arm": "off",
+   "compare_decide": false,
+   "compare_pick": null,
+   "cost_tools_in_chat": false,
+   "enabled": true,
+   "feedback_done": true,
+   "feedback_required": false,
+   "feedback_suggested": false,
+   "flags": {
+    "compare_whatif": false,
+    "free_budget_fit": false,
+    "package_totals": false,
+    "plan_ab_pct": 0,
+    "plan_next_step": false
+   },
+   "forever": false,
+   "forever_daily_limit": 40,
+   "forever_left_today": null,
+   "forever_only": false,
+   "free_daily_limit": null,
+   "free_daily_mode": false,
+   "free_feedback_bonus": 0,
+   "free_feedback_required": false,
+   "free_initial_limit": null,
+   "free_limit": 1,
+   "free_mode": true,
+   "free_phase": null,
+   "free_refines_left": 1,
+   "has_access": false,
+   "memory_notes": [],
+   "paid": false,
+   "paywall": false,
+   "photo_first_arm": "off",
+   "plan_enabled": false,
+   "prefs_asked": false,
+   "price_locked": true,
+   "questions_left": 1,
+   "railway_search_pct": 0,
+   "search_arm": "ep119",
+   "tier": "free",
+   "upsell": "forever",
+   "whole_wedding": false,
+   "ww_arm": "off"
+  }
+ ],
+ "get /rec/ww/status null": [
+  200,
+  {
+   "rows_added": {},
+   "wedding_status": null,
+   "whole_wedding": false
+  }
+ ],
+ "post /rec/attachment/read {}": [
+  400,
+  {
+   "detail": {
+    "status": "image_required"
+   }
+  }
+ ],
+ "post /rec/compare/pick {\"vendor_id\": \"V1\"}": [
+  404,
+  {
+   "detail": {
+    "status": "off"
+   }
+  }
+ ],
+ "post /rec/more {\"chat_id\": 5}": [
+  200,
+  {
+   "served": "more"
+  }
+ ],
+ "post /rec/opening {}": [
+  200,
+  {
+   "served": "opening"
+  }
+ ],
+ "post /rec/pdf {\"vendor_id\": \"V1\"}": [
+  200,
+  {
+   "last_free": false,
+   "mode": "blocked",
+   "url": null,
+   "views_left": 0
+  }
+ ],
+ "post /rec/prewarm null": [
+  200,
+  {
+   "status": "off"
+  }
+ ],
+ "post /rec/refine {\"message\": \"hi\"}": [
+  200,
+  {
+   "served": "refine"
+  }
+ ],
+ "post /rec/tool {\"tool\": \"budget_status\"}": [
+  200,
+  {
+   "chat_id": null,
+   "chips": [
+    "What's left for photography?",
+    "Compare my saved venues",
+    "Open my wedding"
+   ],
+   "price_locked": true,
+   "text": "Your budget has no items yet - add a vendor package and I'll keep track of it here.",
+   "tool": "budget_status",
+   "widgets": [
+    {
+     "added": 0,
+     "budget": 60000,
+     "by_category": [],
+     "examples_excluded": 0,
+     "item_count": 0,
+     "market_only": true,
+     "owed": 0,
+     "paid": 0,
+     "pct_of_budget": 0,
+     "remaining": 60000,
+     "type": "budget_status",
+     "v": 1
+    }
+   ]
+  }
+ ],
+ "post /rec/tool {\"tool\": \"estimate_cost\"}": [
+  200,
+  {
+   "chat_id": null,
+   "chips": [
+    "Split our budget by category",
+    "Compare my saved venues",
+    "Open Cost tools"
+   ],
+   "price_locked": true,
+   "text": "I couldn't calculate an estimate right now - please try again.",
+   "tool": "estimate_cost",
+   "widgets": [
+    {
+     "budget": 60000,
+     "gap_pct": null,
+     "guest_lookup": 120,
+     "guests": 120,
+     "major_city": false,
+     "market_only": true,
+     "missing": [
+      "guest_modifier"
+     ],
+     "note": null,
+     "peak_season": false,
+     "state": "Texas",
+     "state_options": [
+      "California",
+      "New York",
+      "Texas"
+     ],
+     "tiers": [],
+     "type": "cost_estimate",
+     "v": 1,
+     "verdict": null
+    }
+   ]
+  }
+ ],
+ "post /rec/ww/add {\"chat_id\": 5}": [
+  404,
+  {
+   "detail": {
+    "status": "off"
+   }
+  }
+ ]
+}

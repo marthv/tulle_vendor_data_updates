@@ -65,6 +65,7 @@ import core_v2b
 import anthropic
 from chips import (STARTER_CHIPS, STARTER_CHIPS_COST_TOOLS, CHIP_TOPUPS, dedupe_chips, ensure_chips,
                    guarantee_next_step, more_chips, place_action_chip, tool_chips)
+import assistant_access
 import compare
 import config
 import cost_tools
@@ -452,6 +453,7 @@ def read_attachment(body: AttachmentBody, authorization: str = Header(None)):
     """11-08 (owner): Forever couples paste a screenshot (or attach an image) in the Planner; this reads it into the same
     shape parse-vendor-pdf returns for PDFs, plus a summary. PDFs keep going through ep157. Counts no question."""
     _, user = _auth(authorization)
+    _assistant_guard(user, "attachment")
     if not _can_attach(user):
         raise HTTPException(403, {"status": "attachment_forever_only"})
     att = wedding.clean_attachment(body.file)
@@ -604,6 +606,29 @@ def _prefetch_props(usage):
             "card_cache_hits": int(pc.get("card_hits") or 0), "card_cache_misses": int(pc.get("card_misses") or 0)}
 
 
+def _assistant_refuse(user, kind, chat_id=0):
+    """REC_ASSISTANT_FOREVER_ONLY (owner 2026-12-13): the one place a route asks "does this account have the AI Assistant?"
+    (assistant_access.has_assistant). None = carry on exactly as before (always, with the switch off). Else the refusal
+    dict (assistant_access.refusal), after one usage row and one event so the team can count who was turned away."""
+    if assistant_access.has_assistant(user):
+        return None
+    try:
+        xano.log_usage({"user_id": user["id"], "kind": kind, "chat_id": int(chat_id or 0), "model": config.MODEL,
+                        "tier": "free", "status": assistant_access.REASON})
+        _POOL.submit(xano.mp_track, user["id"], "rec_server_request",
+                     {"kind": kind, "status": assistant_access.REASON, "forever": False, "source": "rec_service"})
+    except Exception as e:
+        print("assistant refusal log failed:", repr(e)[:160])
+    return assistant_access.refusal(user)
+
+
+def _assistant_guard(user, kind, chat_id=0):
+    """_assistant_refuse, raised as the 402 the free paywall uses (typed questions, Show 3 more, picks, uploads, MCP-free)."""
+    out = _assistant_refuse(user, kind, chat_id)
+    if out is not None:
+        raise HTTPException(402, out)
+
+
 LOOKUP_SOFT_BLOCKS = ("blocked_free_limit", "feedback_required", "blocked_user_cap", "blocked_monthly_cap")
 
 
@@ -614,6 +639,7 @@ def _gate(kind, user, chat_id=0, waive_free=False, row_kind=None, lookup_free=Fa
     free user's questions (or be refused for having none left). Paid caps, spend caps and the kill switch still apply.
     row_kind (2026-11-02): the usage-row / Mixpanel kind when it differs from the rule kind - a prewarm is gated as an
     opening (the same caps and kill switch) but logged as "prewarm" and never counted as a free question."""
+    _assistant_guard(user, row_kind or kind, chat_id)     # REC_ASSISTANT_FOREVER_ONLY: no-op while the switch is off
     # `paid` = full beta member: Forever, plus every active plan when REC_BETA_AUDIENCE=paid (2026-10-08).
     # `access` (exact prices from ep230) = any active plan.
     paid = xano.beta_member(user)
@@ -1680,6 +1706,7 @@ def _tracked(request_id, user, handler):
 @app.post("/rec/opening")
 def opening(background: BackgroundTasks, body: Optional[OpeningBody] = None, authorization: str = Header(None)):
     token, user = _auth(authorization)
+    _assistant_guard(user, "opening")
     return _tracked(body.request_id if body else "", user, lambda tr: _opening(token, user, background, tr))
 
 
@@ -1817,6 +1844,8 @@ def prewarm(authorization: str = Header(None)):
     token, user = _auth(authorization)
     if not (config.PREWARM and config.OPENING_REUSE):
         return {"status": "off"}
+    if not assistant_access.has_assistant(user):      # REC_ASSISTANT_FOREVER_ONLY: nothing is warmed for a refused account
+        return {"status": "off"}
     if not _prewarm_claim(user["id"]):
         return {"status": "limit"}
     _PREWARM_POOL.submit(_prewarm_job, token, user)
@@ -1938,6 +1967,7 @@ def _recent_chat(user_id):
 @app.post("/rec/refine")
 def refine(body: RefineBody, background: BackgroundTasks, authorization: str = Header(None)):
     token, user = _auth(authorization)
+    _assistant_guard(user, "refine", body.chat_id)
     if config.CORE_V2:      # 12-12: chip vs typed rides on the existing rec_server_request event (core_v2c.entry_props)
         core_v2c.set_entry(body.entry, body.chip_idx, body.chip_id)
     if body.quote is not None and not _can_attach(user):
@@ -2249,6 +2279,7 @@ def show_more(body: MoreBody, background: BackgroundTasks, authorization: str = 
     2026-10-07): same gate, same usage row (kind refine), same counters. No model call - the venues were
     found by that answer's own searches and stored with it."""
     token, user = _auth(authorization)
+    _assistant_guard(user, "refine", body.chat_id)
     return _tracked(body.request_id, user, lambda tr: _show_more(user, body, background, tr))
 
 
@@ -2326,6 +2357,10 @@ def run_tool(body: ToolBody, background: BackgroundTasks, authorization: str = H
     if config.KILL_SWITCH:
         raise HTTPException(503, {"status": "killed"})
     name = (body.tool or "").strip()
+    refused = _assistant_refuse(user, "tool_" + name, body.chat_id)    # REC_ASSISTANT_FOREVER_ONLY: a locked card, not an error
+    if refused is not None:
+        return dict(refused, tool=name, text=assistant_access.HEADLINE + ". " + assistant_access.BODY,
+                    widgets=[assistant_access.locked_widget()], chips=[], chat_id=None, price_locked=True)
     # The venue page's Compare (owner 11-28): compare_venues {pin, auto_pick} -> this venue side by side with the couple's latest
     # saved venue, else the nearest that seats them; with neither, the picker with this venue pinned.
     auto = None
@@ -2525,6 +2560,7 @@ def compare_pick_get(category: str = "", authorization: str = Header(None)):
     """What is stored: the page asks after a save it can't be sure of. ?category= (REC_COMPARE_ANY_CATEGORY only): that
     category's pick; ignored when the switch is off."""
     _, user = _auth(authorization)
+    _assistant_guard(user, "compare_pick")
     if not (config.COMPARE_DECIDE and compare.arm(user.get("id")) == "compare"):
         raise HTTPException(404, {"status": "off"})
     if config.COMPARE_ANY_CATEGORY and category.strip():
@@ -2544,6 +2580,7 @@ def compare_pick(body: PickBody, authorization: str = Header(None)):
     _, user = _auth(authorization)
     if config.KILL_SWITCH:
         raise HTTPException(503, {"status": "killed"})
+    _assistant_guard(user, "compare_pick", body.chat_id)
     if not (config.COMPARE_DECIDE and compare.arm(user.get("id")) == "compare"):
         raise HTTPException(404, {"status": "off"})
     if body.vendor_id is None or (body.vendor_id and not body.vendor_id.strip()):
@@ -2848,6 +2885,9 @@ def open_pdf(body: PdfBody, authorization: str = Header(None)):
     viewed_vendor_page + viewed_vendor_pdf (or pdf_limit_popup_triggered) with source "planner". Returns {url, mode,
     views_left, last_free}; 404 no_pdf when the vendor has no PDF link (the card then opens the vendor page)."""
     token, user = _auth(authorization)
+    refused = _assistant_refuse(user, "pdf", body.chat_id)    # REC_ASSISTANT_FOREVER_ONLY: nothing opened, nothing counted
+    if refused is not None:
+        return dict(refused, url=None, mode=assistant_access.REASON, views_left=0, last_free=False)
     vid = (body.vendor_id or "").strip()
     if config.DEAD_END_FIXES:
         vid = dead_ends.real_id(vid) or ""      # the page can send the literal "undefined" when its variable is unset
@@ -3669,6 +3709,7 @@ def ww_add(body: WwAddBody, authorization: str = Header(None)):
     My wedding screen reads. The rows come from the proposal the SERVER holds for this chat, never from the page. No
     model call, never counted (like POST /rec/tool); respects the kill switch."""
     token, user = _auth(authorization)
+    _assistant_guard(user, "ww_add", body.chat_id)
     _ww_assigned(user)
     if config.KILL_SWITCH:
         raise HTTPException(503, {"status": "killed"})
@@ -3723,7 +3764,7 @@ def ww_status(chat_id: int = 0, authorization: str = Header(None)):
     """The My wedding strip for a chat that shows a proposal (the page calls it when it reopens one): the screen's own
     numbers, and which of the proposal's rows are already in My wedding. Counts nothing."""
     token, user = _auth(authorization)
-    if not whole_wedding.assigned(user.get("id")):
+    if not whole_wedding.assigned(user.get("id")) or not assistant_access.has_assistant(user):
         return {"whole_wedding": False, "wedding_status": None, "rows_added": {}}
     view = _ww_view(token, user)
     widget = _ww_chat_proposal(user, chat_id) if chat_id else None
@@ -3794,7 +3835,9 @@ def status(authorization: str = Header(None)):
             # Photo-first 50/50 (2026-11-27): this account's arm, 'photo_first' | 'control' | 'off' (switch off or pct 0).
             "photo_first_arm": photo_first.arm(user.get("id")),
             **({"compare_any_category": True, "saved_by_category": _saved_by_category(user)}
-               if config.COMPARE_ANY_CATEGORY and compare.arm(user.get("id")) == "compare" else {})}
+               if config.COMPARE_ANY_CATEGORY and compare.arm(user.get("id")) == "compare" else {}),
+            # REC_ASSISTANT_FOREVER_ONLY (2026-12-13): keys present only while the switch is on; the page reads assistant_locked.
+            **assistant_access.status_keys(user)}
 
 
 def _saved_by_category(user):
@@ -3812,7 +3855,7 @@ def pickup_state(authorization: str = Header(None)):
     if not config.PICKUP:
         raise HTTPException(404, "not found")
     _, user = _auth(authorization)
-    if not xano.has_paid_access(user):
+    if not xano.has_paid_access(user) or not assistant_access.has_assistant(user):
         raise HTTPException(404, "not found")
     try:
         return pickup.build(user, xano, _memory_row(user["id"]).get("notes") or [], xano.list_chats(user["id"]))

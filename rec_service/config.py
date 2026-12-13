@@ -266,6 +266,19 @@ FOREVER_ONLY = os.environ.get("REC_FOREVER_ONLY", "1") == "1"
 # "paid" = every buyer with active access (1 week / 4 weeks too), same experience as Forever. "forever" =
 # the 10-03 rule. Free users stay refused while FOREVER_ONLY is on.
 BETA_AUDIENCE = os.environ.get("REC_BETA_AUDIENCE", "forever").strip().lower()
+# AI Assistant on the Forever plan only, for NEW buyers (owner 2026-12-13; assistant_access.py). NOT the same as
+# REC_FOREVER_ONLY above (the 10-03 beta rule for people with no plan). REC_ASSISTANT_FOREVER_ONLY=1 AND a valid
+# REC_ASSISTANT_FOREVER_ONLY_FROM (ISO time, naive = UTC; the owner's switch date, not before 2027-01-04) turn it on.
+# Either one missing = off = today's behaviour exactly. Forever holders always keep the Assistant; a 1 / 4 week plan
+# paid for BEFORE the cutoff keeps it until that paid time ends; a short plan gained at or after the cutoff does not.
+ASSISTANT_FOREVER_ONLY = os.environ.get("REC_ASSISTANT_FOREVER_ONLY", "0") == "1"
+ASSISTANT_FOREVER_ONLY_FROM = os.environ.get("REC_ASSISTANT_FOREVER_ONLY_FROM", "").strip()
+# Active access with NO purchase on file (the ~1,309 accounts created 2025-12 whose date runs to 2025-12-31 / 2026-12-31,
+# free weeks for submitting a PDF). "before_cutoff" (default) = like a short plan gained before the cutoff when the
+# account was created before it, otherwise no; "keep" = always yes; "refuse" = always no. THE OWNER HAS NOT RULED ON THIS.
+ASSISTANT_UNPAID_ACCESS = os.environ.get("REC_ASSISTANT_UNPAID_ACCESS", "before_cutoff").strip().lower()
+# Accounts that always keep the Assistant (internal / test accounts), comma-separated Xano user ids.
+ASSISTANT_ALWAYS_USER_IDS = _int_set(os.environ.get("REC_ASSISTANT_ALWAYS_USER_IDS", ""))
 # Who can upload a quote / contract / screenshot and ask about it. Owner 2026-11-14: open to EVERYONE for now to
 # drive adoption ("later we can move to forever only") - set REC_QUOTE_AUDIENCE=forever to put the 11-08 rule back.
 # A free couple's quote question still spends a free question like any other.
