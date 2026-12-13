@@ -140,7 +140,7 @@ def test_chips_v2_keeps_ids_aligned(monkeypatch):
 def test_width_class_and_notes():
     assert c.width_class("phone") == "phone" and c.width_class("390") == "phone" and c.width_class("1280") == "desktop" and c.width_class("") == ""
     assert "PHONE" in c.width_note("phone") and "DESKTOP" in c.width_note("desktop") and c.width_note("") == ""
-    assert len(c.width_note("desktop")) > 0 and "150 words" in c.width_note("desktop") and "60 words" in c.width_note("phone")
+    assert len(c.width_note("desktop")) > 0 and "150 words" in c.width_note("desktop") and "70 words" in c.width_note("phone")
 
 
 LONG = ("First sentence here. Second sentence here. Third sentence here. Fourth sentence here. Fifth sentence here. "

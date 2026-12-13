@@ -160,6 +160,8 @@ def _finish(inp, lines, rental, ceremony, food, g, asked):
            "note": "Same formula as this venue's page. Gratuity (often 15-20%) is not included."}
     if g != asked:
         out["priced_at_guest_minimum"] = "This space's minimum is %d guests, so it is priced at %d." % (g, g)
+        if config.CORE_V2:
+            out["asked_guests"] = asked      # 12-12 round 4: the couple's own count, so a label can say "for 100 guests", not the venue's 110
     tax = inp.get("tax_pct")
     if tax:
         out["tax"] = {"pct": tax, "amount": round(total * tax / 100.0), "source": "this venue's PDF"}
@@ -232,6 +234,11 @@ def label(e, budget=0):
     if not e:
         return None
     s = "About %s for %d guests before tax and gratuity" % (_money(e["total_before_tax_and_gratuity"]), e["guests"])
+    if config.CORE_V2 and e.get("asked_guests") and e["asked_guests"] != e["guests"]:
+        # 12-12 round 4 (Parque Ridley Creek: "for 110 guests" to a couple with 100): the count shown is the couple's own; the venue's minimum is said
+        # as such, because the total really is priced at it.
+        s = "About %s for %d guests before tax and gratuity (priced at this venue's %d-guest minimum)" % (
+            _money(e["total_before_tax_and_gratuity"]), e["asked_guests"], e["guests"])
     if any(l.get("minimum_only") for l in e.get("lines") or []):
         s += ", with food at its minimum spend (it may cost more)"
     if budget:

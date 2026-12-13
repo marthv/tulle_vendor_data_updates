@@ -21,7 +21,7 @@ LEAKY = ("Here are three picks near you. Light-detail bands show rental only, no
 
 
 def _text(monkeypatch, user, detail, access):
-    res, ctx, called = _drive_run(monkeypatch, True, {"message": LEAKY}, detail=detail, user=user, access=access, ask="Show me venues in Texas",
+    res, ctx, called = _drive_run(monkeypatch, True, {"message": LEAKY, "chips": ["Yes, only barns"]}, detail=detail, user=user, access=access, ask="Show me venues in Texas",
                                   run_kw={"price_question": False})
     return res["text"]
 

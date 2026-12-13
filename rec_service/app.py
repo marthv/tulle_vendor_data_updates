@@ -60,6 +60,7 @@ import agent
 import core_v2
 import core_v2c
 import core_v2f
+import core_v2g
 import core_v2b
 import anthropic
 from chips import (STARTER_CHIPS, STARTER_CHIPS_COST_TOOLS, CHIP_TOPUPS, dedupe_chips, ensure_chips,
@@ -902,6 +903,8 @@ def _run_guarded(kind, token, user, messages, chat_id=0, prior_ids=(), active_fi
         # Free couple with no free PDF views left: the upgrade card on the first answer of every chat (owner
         # 2026-10-26, "forcing upgrades"). Card only - the text already says exact figures need a plan.
         result["upsell_prompt"] = upsell.wall_prompt()
+    if config.CORE_V2 and "chip_ids" in result:
+        result = core_v2g.finalize(result)     # round 4: the Forever line never ends the reply; no question without chips; no orphan "Yes" chips
     if saved_lines:
         result["notes_saved"] = list(saved_lines) + list(result.get("notes_saved") or [])
     if reuse_fp is not None and not (tracker and tracker.cancelled()):

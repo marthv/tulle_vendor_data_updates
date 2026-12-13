@@ -51,36 +51,43 @@ def drop_sentences(text, pred):
 
 
 # ------------------------------------------------------------------------------------------------ the thumbs-down box is not a contact route
-def drop_feedback_route(text):
+def drop_feedback_route(text, names=()):
     """12-12 round 3: drops only a sentence that BOTH mentions the feedback box / thumbs AND promises a reply ("Send us feedback with the form and
     someone will reply within a day"). The thumbs-down box is one-way: nobody answers it. A sentence that merely says "couples give the venue a
     thumbs up in reviews" makes no promise and stays."""
-    return drop_sentences(text, c2.is_feedback_promise)
+    return drop_sentences(text, lambda s: c2.is_feedback_promise(s, names))
 
 
 # ------------------------------------------------------------------------------------------------ internal terms never reach a couple
 _INTERNAL = re.compile(
-    r"\b(?:light|full|free)[- ]detail\b|\bdetail[- ](?:level|mode)\b|\bin (?:light|free|full) mode\b|\b(?:light|free|full)[- ]mode\b"
-    r"|\bat the (?:forever|light|free|full) (?:level|detail)\b|\b(?:forever|light|full) level\b"
-    r"|\bprice_band\b|\bvendor_ids?\b|\bestimated_lines\b|\bnext_steps?\b|\bsearch_venues\b|\bestimate_cost\b|\bvenue_pricing\b"
-    r"|\bpresent_recommendations\b|\bsystem prompt\b|\bmy instructions\b|\btool (?:result|output|call)s?\b|\bDETAIL:\s*(?:LIGHT|FULL|FREE)\b", re.I)
+    r"\b(?:light|free)[- ]detail\b|\bdetail[- ](?:level|mode)\b|\bforever (?:level|detail)\b"
+    r"|\bprice_band\b|\bvenue_fee_range\b|\bestimate_(?:label|guests|total)\b|\bmax_capacity_seated\b|\bvendor_ids?\b|\bestimated_lines\b|\bnext_steps?\b|\bsearch_venues\b|\bestimate_cost\b|\bvenue_pricing\b"
+    r"|\bpresent_recommendations\b|\bsystem prompt\b|\bmy instructions\b|\btool (?:result|output|call)s?\b", re.I)
+# case-sensitive on purpose: the context's own marker "DETAIL: LIGHT" (not the ordinary word "detail")
+_INTERNAL_MARK = re.compile(r"\bDETAIL:\s*(?:LIGHT|FULL|FREE)\b")
+# "mode" / "level" are ordinary words ("a light mode for the ceremony", "a full level below the parking area"); they are the assistant's plumbing only
+# when it is speaking about ITSELF: a first-person "I" in the same sentence ("I'm in light mode so I can't show it", "At the light level I show bands").
+_INTERNAL_SELF = re.compile(r"\b(?:light|free|full)[- ](?:mode|level)\b", re.I)
+_FIRST_PERSON = re.compile(r"\bI(?:'m|'ll|'d|'ve| am| can| cannot| can't| don't| won't| show| only| only)?\b|\bmy (?:light|free|full)\b")
 
 
 def drop_internal_terms(text):
     """Drops a sentence that names the assistant's own plumbing ("Light-detail bands show rental only", "At the Forever level I can't show
-    exact totals", a tool or field name). The couple only ever hears about plans in plan words."""
-    return drop_sentences(text, lambda s: bool(_INTERNAL.search(s)))
+    exact totals", a tool or field name). The couple only ever hears about plans in plan words. Round 4: only terms nothing else in English uses.
+    "full level", "light mode", "free mode" and "full-detail" were removed (a reviewer's true sentences "The barn sits a full level below the
+    parking area" and "The planner sends a full-detail itinerary card" were dropped by them)."""
+    return drop_sentences(text, lambda s: bool(_INTERNAL.search(s) or _INTERNAL_MARK.search(s) or (_INTERNAL_SELF.search(s) and _FIRST_PERSON.search(s))))
 
 
 # ------------------------------------------------------------------------------------------------ a couple with no plan is not told their plan includes anything
 _PLAN_CLAIM = re.compile(
-    r"\b(?:your|their)\s+(?:current\s+|free\s+)?(?:plan|membership|subscription|access)\b[^.?!]{0,40}\b(?:includes?|covers?|lets|opens?|unlocks?|gives|already)\b"
-    r"|\b(?:included|covered)\s+(?:in|with|by)\s+(?:your|their)\s+(?:plan|membership|subscription|access)\b"
-    r"|\b(?:your|their)\s+(?:plan|membership|subscription)\s+(?:has|includes)\b", re.I)
+    r"\byour\s+(?:current\s+)?(?:plan|membership|subscription)\b[^.?!]{0,40}\b(?:includes?|covers?|lets|opens?|unlocks?|gives|already|has)\b"
+    r"|\b(?:included|covered)\s+(?:in|with|by)\s+your\s+(?:plan|membership|subscription)\b", re.I)
 
 
 def drop_plan_claims(text):
-    """For a couple with NO active plan: drops a sentence that says their plan includes / opens / covers something."""
+    """For a couple with NO active plan (the data: no paid access): drops a sentence that says YOUR plan / membership / subscription includes /
+    opens / covers something. Round 4: "their ..." (a venue's or other couples') and "your access ..." ("your access road") no longer match."""
     return drop_sentences(text, lambda s: bool(_PLAN_CLAIM.search(s)))
 
 
@@ -94,7 +101,7 @@ _STATE_NEG = re.compile(r"\b(?:(?:is|are|was|were)\s+)?(?:not|never)\s+(?:been\s
                         r"|\b(?:so|is|are|was|were|been|be|and)\s+(?:excluded|left out|omitted)\b", re.I)
 _VERB_NEG = re.compile(r"\b(?:excludes?|excluded|doesn'?t include|does not include|do not include|don'?t include|leaves?\s+(?:\w+\s+){0,3}out|"
                        r"left\s+(?:\w+\s+){0,3}out|omits?|omitted)\b", re.I)
-_ABOUT_TOTAL = re.compile(r"\b(?:total|estimate|estimates|figure|number|price|all-in|sum)\b|^\W*(?:this|that|it|i)\b", re.I)
+_TOTAL_WORD = re.compile(r"\b(?:total|estimate|estimates|figure|all-in|sum)\b|\bthe (?:number|price)\b|^\W*(?:this|that|it)\b", re.I)
 _INCLUDED_IN_OTHER = re.compile(r"\b(?:included|counted|covered|part of)\s+in\s+(?:the|its|their|your|this|that|these)\s+(?!total\b|estimate\b|figure\b|number\b|price\b|cost\b)", re.I)
 _SAYS_ESTIMATED = re.compile(r"\bmarket estimate\b|\bestimated\b|\ban estimate\b|\bestimate for\b|\bincludes? (?:a|an|the) estimate|\bare estimates?\b|\bis an estimate\b")
 _FROM_PACKAGE = re.compile(r"\bfrom\s+(?:its|their|the|this)\s+(?:package|packages|price|prices|rate|rates|pricing|menu|quote|contract)\b", re.I)
@@ -120,7 +127,8 @@ def drop_false_not_included(text, estimated_lines):
 
     def pred(s):
         low = s.lower()
-        if not any(re.search(r"\b" + re.escape(k), low) for k in keys):
+        hit = [k for k in keys if re.search(r"\b" + re.escape(k), low)]
+        if not hit:
             return False
         if _SAYS_ESTIMATED.search(low):
             return False                                                   # already says the line is an estimate
@@ -130,9 +138,12 @@ def drop_false_not_included(text, estimated_lines):
         m = st or vb
         if _INCLUDED_IN_OTHER.search(s[m.start():m.end() + 25]) or _FROM_PACKAGE.search(s):
             return False                                                   # "not included in the food minimum" / "excludes X from its package": other claims
-        if st:
-            return True
-        return bool(_ABOUT_TOTAL.search(s))
+        if _TOTAL_WORD.search(s):
+            return True                                                    # "the total does not include the ceremony fee": about the total
+        # round 4: without a word that says it is about the TOTAL, the line itself must be the grammatical subject ("The ceremony fee isn't
+        # included"). "Ceremony chairs are not included", "Tips for the bartenders are not included in any package" are about something else.
+        return bool(st) and any(re.search(r"\b" + re.escape(k) + r"s?(?:\s+(?:on site|fee|fees|line|cost|costs|charge|charges|amount|portion|part|price))?\s+"
+                                          r"(?:is|are|was|were|isn'?t|aren'?t|wasn'?t|weren'?t|has|have|not|never)\b", low) for k in hit)
     return drop_sentences(text, pred)
 
 
@@ -142,39 +153,97 @@ _FIT_VERB = re.compile(r"\b(?:fits?|fit in|seats?|accommodates?|holds?|handles?|
 _NEG_FIT = re.compile(r"\b(?:not|n'?t|no|never|cannot|too (?:small|few|many)|exceed\w*|beyond|short of|over capacity|instead of|rather than|only (?:seats?|holds?|fits?) \d|up to)\b", re.I)
 
 
+_CLAUSE_SPLIT = re.compile(r"[,;:\u2014]|\s-\s|\s+(?:but|while|whereas|though)\s+")
+
+
 def drop_capacity_contradictions(text, venues):
     """venues = [(name, max seated capacity)] from the tool data. A sentence that puts N guests in a venue it names, where N is more than that
     venue's capacity, is dropped (12-12 turn 5406: "Your 500 guests only fit 26 Bridge and Industry City" - Industry City seats 400). A
-    sentence that says it does NOT fit (or quotes the capacity itself) stays."""
+    sentence that says it does NOT fit (or quotes the capacity itself) stays.
+    Round 4: the guest number and the venue must sit in the SAME clause (commas, semicolons, colons and "but" end a clause), and when a clause
+    carries several guest numbers each venue takes the NEAREST one. "Industry City works for your 300 guests, and 26 Bridge holds 500 people"
+    pairs 300 with Industry City and 500 with 26 Bridge: nothing is contradicted."""
     vs = [(str(n), int(cap)) for n, cap in venues or [] if n and isinstance(cap, (int, float)) and cap > 0]
     if not vs:
         return text, []
 
-    def pred(s):
-        ns = [int(x.replace(",", "")) for x in _GUESTS_N.findall(s)]
-        if not ns or not _FIT_VERB.search(s):
+    def clause_bad(cl, carried=None):
+        nums = [(m.start(), int(m.group(1).replace(",", ""))) for m in _GUESTS_N.finditer(cl)]
+        if not nums and carried:
+            nums = [(0, carried)]           # "For 500 guests, Industry City works": the one count of the sentence belongs to the clause with the verb
+        if not nums or not _FIT_VERB.search(cl) or _NEG_FIT.search(cl):
             return False
-        # sentences that quote capacity ("seats up to 400") or say it does not fit are fine
-        if _NEG_FIT.search(s):
-            return False
-        n = max(ns)
-        low = " " + " ".join(c2._norm(s)) + " "
+        low = " " + " ".join(c2._norm(cl)) + " "
         for name, cap in vs:
             nn = " ".join(c2._norm(name))
-            if nn and (" " + nn + " ") in low and n > cap and not re.search(r"\b%d\b" % cap, s.replace(",", "")):
-                return True                                                # (a sentence that quotes the venue's real capacity is informed: kept)
+            if not nn or (" " + nn + " ") not in low:
+                continue
+            at = cl.lower().find(name.lower())
+            pos = at if at >= 0 else 0
+            n = min(nums, key=lambda t: abs(t[0] - pos))[1]
+            if n > cap and not re.search(r"\b%d\b" % cap, cl.replace(",", "")):
+                return True
         return False
+
+    def pred(s):
+        if not _GUESTS_N.search(s):
+            return False
+        counts = {int(x.replace(",", "")) for x in _GUESTS_N.findall(s)}
+        carried = next(iter(counts)) if len(counts) == 1 else None
+        return any(clause_bad(cl, carried) for cl in _CLAUSE_SPLIT.split(s))
     return drop_sentences(text, pred)
 
 
 # ------------------------------------------------------------------------------------------------ a made-up dollar figure is not shown
+_DOLLAR_TOKEN = re.compile(r"\$\s?(\d{1,3}(?:,\d{3})+|\d+)(\.\d+)?\s?([kK]\b)?")
+
+
+def _fig_value(tok):
+    m = _DOLLAR_TOKEN.search(str(tok or ""))
+    if not m:
+        return None
+    v = float(m.group(1).replace(",", "") + (m.group(2) or ""))
+    return v * 1000 if m.group(3) else v
+
+
 def drop_unsupported_figures(text, figures):
     """`figures` = the dollar figures the guard found in no tool result (agent.unsupported_figures). The guard bounced the model once; if the
-    second draft still carries one, the sentence is dropped rather than shown."""
-    figs = [str(f) for f in figures or [] if f]
-    if not figs:
+    second draft still carries one, the sentence is dropped rather than shown. Round 4: compared as PARSED NUMBERS, never as text - "$20" must not
+    match inside "$20,000" (a reviewer's true sentence "Your $20,000 budget..." was dropped when only "$20" was unsupported)."""
+    bad = [v for v in (_fig_value(f) for f in figures or []) if v is not None]
+    if not bad:
         return text, []
-    return drop_sentences(text, lambda s: any(f in s for f in figs))
+
+    def pred(s):
+        return any(v == b for v in (_fig_value(m.group(0)) for m in _DOLLAR_TOKEN.finditer(s)) for b in bad)
+    return drop_sentences(text, pred)
+
+
+# ------------------------------------------------------------------------------------------------ a trailing "anything else?" with nothing in it
+_FILLER_TAIL = re.compile(r"\b(?:anything else|let me know|feel free|happy to help|is there anything|any other questions|don'?t hesitate)\b", re.I)
+_FILLER_WORDS = set("""a an the and or of to for on in at by with from your you our we us i me my is are be it its this that these those do does
+did can could would will shall should may might if when any anything else other more further let know feel free happy help glad ask asks asking
+questions question hesitate reach out need needs like want wants have has there here so just also please thanks thank back again soon time
+tell say share send over touch contact get need about whatever else's more""".split())
+
+
+def drop_generic_tail(text):
+    """(text, dropped). Drops the LAST sentence when it is a "let me know / anything else / feel free" closer that carries nothing: once the closer
+    phrase and filler words are taken out, at most one word is left. "Feel free to bring your own caterer at Bramble Barn, which waives its
+    kitchen fee." keeps its caterer and its kitchen fee, so it stays (round 4; the old check dropped it)."""
+    ss = c2._sentences((text or "").strip().replace("\n", " "))
+    if len(ss) < 2:
+        return text, []
+    last = ss[-1].strip()
+    if last.endswith("?") or not _FILLER_TAIL.search(last):
+        return text, []
+    left = [w for w in re.findall(r"[a-z']+", _FILLER_TAIL.sub(" ", last.lower())) if w not in _FILLER_WORDS]
+    if len(left) > 1 or re.search(r"\d|\$", last):
+        return text, []
+    i = text.rstrip().rfind(last)
+    if i <= 0 or len(text[:i].strip()) < 40:
+        return text, []
+    return text[:i].rstrip(), [last]
 
 
 # ------------------------------------------------------------------------------------------------ a card's range is checked, not rewritten (log only)

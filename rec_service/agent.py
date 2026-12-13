@@ -34,6 +34,7 @@ import core_v2b
 import core_v2c
 import core_v2e
 import core_v2f
+import core_v2g
 import cost_tools
 import dead_ends
 import estimate
@@ -493,6 +494,26 @@ def _band_edges(n):
 
 def _band_k(n):
     return "$%dK" % (n // 1000) if n >= 1000 else "$%d" % n
+
+
+def _profile_budget(profile):
+    try:
+        return int((profile or {}).get("Wedding_Budget") or 0)
+    except (TypeError, ValueError):
+        return 0
+
+
+_GUEST_KEYS = re.compile(r'"(?:guest_minimum|guest_floor|guests|max_capacity_seated|capacity)": (\d{2,4})\b')
+_GUEST_TXT = re.compile(r"\b(\d{2,4})\s+(?:guests?|people)\b", re.I)
+
+
+def _guest_numbers_in(evidence):
+    """The guest counts this turn's tool data itself carries (a venue's guest minimum, its capacity, a break-even count in a line's text)."""
+    out = set()
+    for blob in evidence or []:
+        out.update(int(x) for x in _GUEST_KEYS.findall(blob))
+        out.update(int(x) for x in _GUEST_TXT.findall(blob))
+    return out
 
 
 def price_band(v):
@@ -2700,6 +2721,10 @@ def run(token, user, paid, messages, profile_override=None, memory_notes=None, o
         context += core_v2c.width_note()                 # 12-12: phone shorter, desktop fuller (a small instruction difference + the post-checks)
         context += core_v2c.site_help_note(config.SUPPORT_CONTACT)    # 12-12 round 2: the MODEL decides (site_help on its answer); no keyword match
         context += core_v2c.PLAIN_WORDS_NOTE
+        if _profile_budget(profile) and not free:       # round 4: one budget, the couple's own
+            context += ("\nTHE COUPLE'S BUDGET: $%s in total for the wedding (their profile%s). Any other budget figure in an earlier answer of this "
+                        "chat was wrong: never repeat it, and work any share of the budget from this one."
+                        % (format(_profile_budget(profile), ","), "; this chat's own maximum is $%s" % format(stated_b, ",") if stated_b and not light else ""))
         if core_v2c.asks_about_document(last_user):
             context += core_v2c.INTL_NOTE
     t_prefetch_end = time.time()   # prefetch_ms stays the benchmark + saved-card prefetch alone; the pre-search has its own ms
@@ -3001,18 +3026,21 @@ def run(token, user, paid, messages, profile_override=None, memory_notes=None, o
     if config.CORE_V2:
         # 12-12 round 3: the model's own text, trailing filler off and a pipe table turned into lines (a format change, no answer is removed).
         # hedge_absence, drop_day_prices and drop_seen_filler were DELETED (phrase-match removers); the prompt carries those rules.
-        text = core_v2b.phone_format(core_v2.strip_generic_tail(text))
+        text = core_v2b.phone_format(text)
         _base_text = text
         if not flags.get("core_steps") and not core_v2c.closing_question(text):   # no real next step and no question asked: no chips (rule 4)
             chips_out = []
-        # Every check below only DROPS a whole sentence (core_v2e / core_v2f), each on a DATA check, and logs what it dropped. Then
-        # core_v2f.guard makes sure no reply lost its first sentence, more than a third of its sentences, or the venue it was about.
+        # Every check below only DROPS a whole sentence (core_v2e / core_v2f / core_v2g), each on a DATA check, and logs what it dropped. Then
+        # core_v2f.guard makes sure no reply lost its first sentence, more than a third of its sentences, or the venue it was about. Round 4: the
+        # hard rules (internal terms, a figure in no tool result) are inside that guard too, and so is the generic-closer check.
         _drops = {}
 
         def _dropped(name, res):
             _drops[name] = list(res[1])
             return res[0]
-        text = _dropped("feedback_promise", core_v2e.drop_feedback_route(text))
+        _names = [str(c.get("name")) for c in list(cards) + list(seen.values()) if isinstance(c, dict) and c.get("name")]
+        text = _dropped("generic_tail", core_v2e.drop_generic_tail(text))
+        text = _dropped("feedback_promise", core_v2e.drop_feedback_route(text, _names))
         text = _dropped("internal_terms", core_v2e.drop_internal_terms(text))
         if not xano.has_paid_access(user):
             text = _dropped("plan_claim_no_access", core_v2e.drop_plan_claims(text))
@@ -3024,12 +3052,22 @@ def run(token, user, paid, messages, profile_override=None, memory_notes=None, o
         text = _dropped("unsupported_figure", core_v2e.drop_unsupported_figures(text, guard.get("unsupported")))
         if flags.get("budget_position"):
             text = _dropped("false_tier_claim", core_v2f.drop_false_tier_claim(text, flags["budget_position"]))
+        # round 4: claims checked against the data of THIS turn (core_v2g)
+        text = _dropped("false_superlative", core_v2g.drop_false_superlatives(text, evidence, cards))
+        text = _dropped("false_band", core_v2g.drop_false_bands(text, evidence, cards))
+        _prof_budget = _profile_budget(profile)
+        text = _dropped("false_budget", core_v2g.drop_false_budget(text, core_v2g.allowed_budgets(_prof_budget, stated_b, messages)))
         _hard = lambda t: core_v2e.drop_unsupported_figures(core_v2e.drop_internal_terms(t)[0], guard.get("unsupported"))[0]
-        _names = [str(c.get("name")) for c in list(cards) + list(seen.values()) if isinstance(c, dict) and c.get("name")]
         text, _fb = core_v2f.guard(_base_text, text, _hard, _names)
         if _fb:
             _drops = {}                       # the reply is back to what the model wrote (minus the hard rules): nothing else was removed
             usage["v2_fallback"] = _fb
+        _bad_reasons = core_v2g.blank_false_reasons(cards, evidence) if cards else []
+        if _bad_reasons:
+            for c in cards:
+                if c.get("name") in _bad_reasons:
+                    c["reason"] = ""          # a whole reason is one sentence: a false "lowest" / band in it removes it, nothing is rewritten
+            _drops["card_reason_claim"] = list(_bad_reasons)
         _rm = [m for c in cards for m in core_v2e.card_range_mismatches(c.get("reason"), c.get("price_band") or c.get("estimate_band"))]
         if _rm:
             usage["card_range_mismatch"] = _rm                  # logged, never rewritten
@@ -3041,7 +3079,17 @@ def run(token, user, paid, messages, profile_override=None, memory_notes=None, o
         # the venues THIS turn is about (named in the message, else in the reply), not every venue the chat ever showed
         _sv = core_v2c.scope_venues(last_user, text, _vn)
         _scope = [s for v in _sv for s in str(v[1]).split(",")]
-        text = core_v2c.add_intl_line(text, last_user, _scope, core_v2c.restated_for(evidence, [v[2] for v in _sv]))
+        _restated = core_v2c.restated_for(evidence, [v[2] for v in _sv])
+        if _restated is None and core_v2c.asks_about_document(last_user) and core_v2c.intl_in_scope(_scope):
+            # round 4 (restated_flag/server_use_PROPOSED.patch): the rows of this venue's own pricing documents, read only on this rare question,
+            # at most 3 international venues. ep93 does not return `restated` yet: then every row lacks it and the answer stays None (hedged line).
+            try:
+                _vids = [v[2] for v in _sv if v[2] and "international" in str(v[1]).lower()][:3]
+                _restated = core_v2c.restated_from_rows([xano.pdf_rows(token, v) for v in _vids]) if _vids else None
+            except Exception as e:
+                print("restated lookup failed:", repr(e)[:120])
+                _restated = None
+        text = core_v2c.add_intl_line(text, last_user, _scope, _restated)
         _site = core_v2e.site_help_applies(final.get("site_help"), final.get("vendor_ids"), timing["calls"])
         if final.get("site_help") is True and not _site:
             usage["site_help_ignored"] = True                   # the model flagged a turn that searched or named a venue: treated as an ordinary answer
@@ -3060,7 +3108,8 @@ def run(token, user, paid, messages, profile_override=None, memory_notes=None, o
             text = core_v2f.upsell_after_answer(text)
             _known_names = [c.get("name") for c in cards if c.get("name")] + [t.get("content") for t in messages if isinstance(t, dict) and isinstance(t.get("content"), str)]
             text, _cq = core_v2f.drop_bad_closing_question(
-                text, _known_names, stated_g or stated_carry, [v.get("name") for v in seen.values() if isinstance(v, dict) and v.get("name")])
+                text, _known_names, stated_g or stated_carry, [v.get("name") for v in seen.values() if isinstance(v, dict) and v.get("name")],
+                data_numbers=_guest_numbers_in(evidence))
             if _cq:
                 usage["v2_closing_dropped"] = _cq
             text = core_v2c.shape_paragraphs(text, core_v2c.WIDTH.get())
@@ -3075,6 +3124,9 @@ def run(token, user, paid, messages, profile_override=None, memory_notes=None, o
                 profile_guests=int(profile.get("Wedding_Guest_Count") or 0) if isinstance(profile, dict) else 0,
                 area_labels=[o["label"] for o in profile_questions_mod.area_options(
                     [s for s in states if s in profile_questions_mod.CITIES_BY_STATE][:2])] if states else [], covered=_cov, known=_known, places=_places)
+            text, _nq = core_v2g.drop_question_without_chips(text, chips_out)      # round 4: no valid chip, no closing question
+            if _nq:
+                usage["v2_closing_dropped"] = "no_chips"
         if any(_drops.values()):
             usage["dropped_sentences"] = {k: v for k, v in _drops.items() if v}
         usage["v2_diag"] = core_v2f.diag(

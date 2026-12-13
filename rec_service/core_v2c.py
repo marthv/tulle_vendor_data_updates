@@ -25,12 +25,13 @@ def width_class(v):
 
 
 WIDTH_NOTES = {
-    "phone": ("\nSCREEN: PHONE (narrow). Keep it short: the first sentence is the figure or the answer; about 60 words for a fact or "
-              "a what-if, up to about 90 for a planning question; paragraphs of one to three sentences; no table, no more than three "
-              "list lines."),
-    "desktop": ("\nSCREEN: DESKTOP (wide). The couple has room: you may be fuller than on a phone, up to about 150 words for a planning, "
-                "budget or compare question, paragraphs of up to four sentences, and up to five short list lines for a breakdown. "
-                "Still answer in the first sentence, still no markdown table, and add nothing that does not answer them."),
+    "phone": ("\nSCREEN: PHONE (narrow). This answer must be SHORTER than the one you would write for a desktop screen for the same question: "
+              "at most 70 words in all (about 50 for a fact or a what-if). The first sentence is the figure or the answer; paragraphs of one "
+              "to three sentences; no table, no more than three list lines. Over 70 words: cut the least useful sentence."),
+    "desktop": ("\nSCREEN: DESKTOP (wide). The couple has room, so this answer is FULLER than the one you would write for a phone: for a planning, "
+                "budget or compare question about 90 to 150 words, with the reasoning a phone answer would leave out; paragraphs of up to four "
+                "sentences; up to five short list lines for a breakdown. Never fewer words than the phone version would have. Still answer in the "
+                "first sentence, still no markdown table, and add nothing that does not answer them."),
 }
 
 
@@ -572,7 +573,12 @@ PLAIN_WORDS_NOTE = ("\nPLAIN WORDS: talk to the couple in their own words. Never
                    "nobody reads those as messages. A rule of thumb you state yourself (for example that venue plus food and drink is usually 40-50% of "
                    "a wedding budget) must be called a common rule of thumb, not a Tulle figure or a quote. Your closing question may only name a "
                    "venue you have already named or shown in this chat, and may only offer the guest count the couple gave (or say plainly that it is a "
-                   "what-if: \"What if we invite 130?\").")
+                   "what-if: \"What if we invite 130?\"). "
+                   "Say \"lowest\" or \"cheapest\" only after you have compared the same figure for EVERY venue in this turn's results (sort them): if a venue "
+                   "you did not pick has a lower figure, say so or leave the word out. Quote a price band exactly as the data gives it for THAT venue "
+                   "(price_band label), never another venue's. Use only the filters the couple asked for; if a filter you added leaves nothing under "
+                   "their number, say which one. The couple's budget is the figure on their profile (or the one they typed this chat): never repeat a "
+                   "different budget from an earlier answer in this chat, and work any share of the budget from that figure.")
 
 
 def site_help_note(configured=""):
@@ -584,16 +590,31 @@ def site_help_note(configured=""):
             % (SITE_FACTS, contact_route(configured), SITE_QUESTION))
 
 
-FB_MENTION = re.compile(r"\b(?:feedback|thumbs?[- ]?(?:up|down)|rate (?:this|the|my) (?:answer|reply|response)|leave (?:us )?a (?:note|comment|message))\b", re.I)
+# Round 4: what makes a sentence a promise about OUR feedback box is that it points the couple at the box (the form, the thumbs-down, "feedback
+# under / below this answer") AND says someone will reply. "Couples' feedback on Wythe Hotel says the staff respond within a day" and "Reviews give
+# the caterer a thumbs up, and they reply within 24 hours" are about a venue and point at no box. A sentence that names a venue of the turn, or that
+# says nobody replies ("nobody will reply, so use Contact Us"), is true and stays.
+FB_MENTION = re.compile(
+    r"\bfeedback (?:form|box|button)\b"
+    r"|\b(?:feedback|note|comment|message|rating|rate)\b[^.?!]{0,40}\b(?:under|below|beneath|on|for|with|using|through|via|in)\s+(?:this|the|my|each)\s+(?:answer|reply|response|message|form|box)\b"
+    r"|\b(?:send|give|leave|share|submit)\s+us\s+(?:some\s+|your\s+)?(?:feedback|a note|a comment|a message)\b"
+    r"|\bthumbs?[- ]?down\b|\bthumbs?[- ]?up (?:or|/)\s*(?:thumbs?[- ]?)?down\b"
+    r"|\brate (?:this|the|my) (?:answer|reply|response)\b", re.I)
 REPLY_PROMISE = re.compile(
     r"\b(?:repl(?:y|ies|ied)|respond(?:s|ed)?|get(?:s)? back to you|follow(?:s|ed)? up|someone (?:will|from)|(?:our|the|a) (?:team|support|staff)\b[^.?!]{0,30}\b(?:will|would|can)\b"
     r"|we(?:'ll| will) (?:read|see|review|answer|write|reach|be in touch)|within (?:a|one|1|24|48) (?:day|hour)s?|be in touch)\b", re.I)
+_NO_REPLY = re.compile(r"\b(?:nobody|no one|no-one|not monitored|isn'?t read|aren'?t read|won'?t (?:be )?(?:read|answered|reply)|will not (?:be )?(?:read|answered|reply)|"
+                       r"doesn'?t reach|does not reach|one[- ]way|can'?t reply|cannot reply)\b", re.I)
 
 
-def is_feedback_promise(sentence):
-    """12-12 round 3: ONE sentence that both mentions the feedback box / thumbs AND promises someone will reply. Narrow on purpose: a sentence
-    that only mentions "a thumbs up in reviews" makes no promise and is kept."""
-    return bool(FB_MENTION.search(sentence or "") and REPLY_PROMISE.search(sentence or ""))
+def is_feedback_promise(sentence, names=()):
+    """12-12 round 3, narrowed in round 4: ONE sentence that points at our feedback box AND promises someone will reply, that names no venue of the
+    turn, and that does not say nobody replies."""
+    s = sentence or ""
+    if not (FB_MENTION.search(s) and REPLY_PROMISE.search(s)) or _NO_REPLY.search(s):
+        return False
+    low = " " + " ".join(_norm(s)) + " "
+    return not any(len(" ".join(_norm(n))) >= 4 and (" " + " ".join(_norm(n)) + " ") in low for n in names or [])
 
 
 FEEDBACK_ROUTE = FB_MENTION     # kept name: finish_site_help below tests a sentence with is_feedback_promise
@@ -633,7 +654,7 @@ INTL_LINE_RESTATED = ("This document is a restated version of a PDF a couple rea
                       "to meet privacy law (GDPR).")
 INTL_LINE_NOT_RESTATED = ("Pricing documents for venues outside the US are sometimes restated copies of a PDF a couple really submitted, re-made to "
                           "meet privacy law (GDPR). My data says this particular one has not been restated.")
-INTL_NOTE = ("\nINTERNATIONAL PDFs: no field in the data says which international document has been restated (measured 12-12: 831 of the "
+INTL_NOTE = ("\nINTERNATIONAL PDFs: unless a pricing-document row in your data says restated true or false (then say exactly that), no field in the data says which international document has been restated (measured 12-12: 831 of the "
              "1,075 pricing documents on international venues, 77%, were re-made to meet privacy law (GDPR); the other 23% were not). ONLY when "
              "the couple asks about, or doubts, the source of the document of a venue whose state is \"International\", say plainly: the source "
              "is a real document a couple submitted; international documents are typically restated to meet privacy law; you cannot tell from "
@@ -691,7 +712,31 @@ def restated_for(evidence, vendor_ids):
         except Exception:
             continue
     mine = [r for v, r in seen if v in want]
-    return None if not mine else any(mine)
+    return _agree(mine)
+
+
+def _agree(flags):
+    """True when every flag says restated, False when none does, None when there is nothing to judge or the documents differ (mixed: we cannot say
+    which one the couple means, so the hedged line stays)."""
+    if not flags:
+        return None
+    return True if all(flags) else (False if not any(flags) else None)
+
+
+def restated_from_rows(rows_by_vendor):
+    """round 4 (the restated_flag patch, folded in): `rows_by_vendor` = [rows of ep93 for each international venue the reply is about]. A row counts
+    when it has a PDF_Link and is not hidden (Show_PDF is not False), as xano.pdf_summary counts them. True / False only when EVERY counted row of
+    EVERY venue carries the `restated` field and they all agree; a missing field on any counted row (ep93 does not return it yet), no counted row,
+    or a mix gives None, and the hedged line stays."""
+    flags = []
+    for rows in rows_by_vendor or []:
+        for r in rows or []:
+            if not isinstance(r, dict) or not r.get("PDF_Link") or r.get("Show_PDF") is False:
+                continue
+            if not isinstance(r.get("restated"), bool):
+                return None
+            flags.append(r["restated"])
+    return _agree(flags)
 
 
 def add_intl_line(text, last_user, states, restated=None):
@@ -818,6 +863,12 @@ _CAVEAT = re.compile(r"\d|\$|\b(?:estimate[ds]?|not included|excluded|unless|exc
                      r"usually|roughly|about|approximately|before tax|peak|off-peak|minimum)\b", re.I)
 
 
+# round 4: a refusal is dropped only when it is the SHORT bare refusal ("I can't give exact prices.", "I can't give cost numbers here."), nine words or
+# fewer and carrying no figure or caveat. "I can't price a Sunday because our sheets list Saturday prices only" is true and useful and stays.
+def _is_bare_refusal(sentence):
+    return len(re.findall(r"[A-Za-z']+", sentence or "")) <= 9
+
+
 def _carries_fact(sentence):
     """A sentence with a number or a caveat is never dropped as a "refusal" (12-12 QA: apply_text_v2 deleted any sentence matching _REFUSAL)."""
     return bool(_CAVEAT.search(sentence or ""))
@@ -832,7 +883,7 @@ def apply_text_v2(text):
     pars, pars_all = [], []
     for par in re.split(r"\n\s*\n", (text or "").strip()):
         parts = _sentences(par)                           # never cuts at "St." / "Mt." / "a.m."
-        kept = [p for p in parts if p and not (upsell._REFUSAL.search(p) and not _carries_fact(p))]
+        kept = [p for p in parts if p and not (upsell._REFUSAL.search(p) and _is_bare_refusal(p) and not _carries_fact(p))]
         if kept:
             pars.append(" ".join(kept))
         if parts:
@@ -842,12 +893,12 @@ def apply_text_v2(text):
         pars, out = pars_all, "\n\n".join(pars_all) or (text or "").strip()
     if upsell._HAS_NUDGE.search(out):
         return core_v2f.upsell_after_answer(out)
-    if pars and pars[-1].rstrip().endswith("?"):
-        q = pars[-1]
-        m = re.search(r"^(.*?[.!?])\s+([^.!?]*\?)$", q, re.S)
-        if m:
-            pars[-1:] = [m.group(1) + " " + upsell.NUDGE, m.group(2)]
-        else:
-            pars[-1:] = [upsell.NUDGE, q]
-        return core_v2f.upsell_after_answer("\n\n".join(pars))
+    # round 4: the Forever line goes before the closing question (and before whatever short sentence follows it), never last. With no question it goes
+    # before the last sentence; a one-sentence reply keeps no nudge line (the upsell card still draws), because the line would have to open or end it.
+    body, q = core_v2f.split_closing(out)
+    if q and body.strip():
+        return core_v2f.upsell_after_answer(body.rstrip() + "\n\n" + upsell.NUDGE + "\n\n" + q)
+    ss = [x for x in _sentences(out.replace("\n", " ")) if x.strip()]
+    if len(ss) < 2:
+        return out
     return core_v2f.upsell_after_answer((out + "\n\n" + upsell.NUDGE).strip())

@@ -239,6 +239,15 @@ _REQUEST_START = re.compile(r"^(?:please\s+)?(?:i'?m|im|i am|i'?d|we'?re|we are|
 _QUESTION_START = re.compile(r"^(?:is|are|do|does|did|can|could|how|what|what's|which|who|why|when|where|will|would|should)\b", re.I)
 
 
+# 12-12 round 4: a PLACE PHRASE is never a venue name. "closer to philadelphia" (7-lookup 6794) was answered "We don't have Closer To Philadelphia
+# yet". Only phrases that no venue is called: a comparative or a distance ("closer to X", "further from X", "20 minutes from X", "within 30 miles of X").
+_PLACE_PHRASE = re.compile(
+    r"^(?:a\s+(?:bit|little)\s+|much\s+|even\s+)?(?:closer|nearer|further|farther|closest|nearest)\s+(?:to|from)\b"
+    r"|^(?:within\s+)?(?:about\s+|around\s+|roughly\s+|under\s+|less than\s+)?\d+\s*(?:miles?|mi|minutes?|mins?|hours?|hrs?|km|kilometers?)\s+(?:away\s+)?(?:from|of|to|drive)\b"
+    r"|^within\s+(?:a\s+|an\s+)?(?:short\s+)?(?:\d+\s*)?(?:miles?|minutes?|hours?|drive|distance|reach)\b"
+    r"|^(?:far|away)\s+from\b|^(?:not\s+)?too\s+far\s+from\b", re.I)
+
+
 def not_a_name(text):
     """A message that is a constraint, a question or a non-venue vendor request is never a venue name: no canned "We don't have X"
     (found in the 12-10 sample: "In Tuscany only" and "Le Force DJ in dallas texas" both got "We don't have ... yet")."""
@@ -246,6 +255,8 @@ def not_a_name(text):
     if not t:
         return False
     if core_v2c.is_description(t):     # 12-12: "Water front venue" is a wish, not a venue name
+        return True
+    if _PLACE_PHRASE.search(t):        # 12-12 round 4: "closer to philadelphia" is where, not which
         return True
     return bool(_CONSTRAINT.search(t) or _VENDOR_IN_PLACE.search(t) or t.endswith("?") or _QUESTION_START.match(t) or _REQUEST_START.match(t))
 

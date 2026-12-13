@@ -44,31 +44,38 @@ def _names_in(text, names):
     return hit
 
 
-def guard(base, processed, hard=None, names=()):
-    """(text, code). `base` = the model's text; `processed` = what the drop checks left; `hard(base)` = base minus only hard-rule violations.
-    Returns `processed` and "" when it is acceptable, else `hard(base)` and a code:
-      empty        - processed has no sentence
-      first        - the first sentence (after hard-rule removal) is gone
-      over_third   - more than a third of the sentences are gone
-      venue_name   - the base named a venue (from `names`) and the processed text names none of them
-    Sentences that the hard rules themselves removed never count against the processors."""
-    hard = hard or (lambda t: t)
-    hb = hard(base or "")
-    hs, ps = sentence_list(hb), sentence_list(processed)
+def _violation(hs, ps, base_text, processed_text, names):
+    """"" when `processed` keeps the first sentence of the base, loses at most a third of its sentences and still names the venue; else a code."""
     if not hs:
-        return processed, ""                                  # nothing to protect
+        return ""
     if not ps:
-        return hb, "empty"
+        return "empty"
     pset = set(ps)
     if hs[0] not in pset:
-        return hb, "first"
+        return "first"
     gone = [s for s in hs if s not in pset]
     if len(gone) * 3 > len(hs):
-        return hb, "over_third"
-    named = _names_in(hb, names)
-    if named and not _names_in(processed, named):
-        return hb, "venue_name"
-    return processed, ""
+        return "over_third"
+    named = _names_in(base_text, names)
+    if named and not _names_in(processed_text, named):
+        return "venue_name"
+    return ""
+
+
+def guard(base, processed, hard=None, names=()):
+    """(text, code). `base` = the model's text; `processed` = what ALL the checks left (the drop checks and the hard rules together);
+    `hard(base)` = base minus only hard-rule violations (an internal term, a dollar figure found in no tool result). Returns `processed` and ""
+    when it keeps the first sentence, loses at most a third of the sentences and still names the venue it was about; else a code
+    (empty / first / over_third / venue_name) and the model's own reply with only the hard-rule violations taken out.
+    Round 4: the hard rules are part of what the guard judges (they run in the same chain, and the fallback is the same text with only them applied),
+    but a sentence a hard rule removes never counts against the processors: those two rules are the owner's standing rules (no internal wording, no
+    figure the data does not hold, so no exact vendor price for a lower tier), and a reply whose FIRST sentence is such a violation must not get it
+    back. What changed is that they are now precise (parsed numbers, whole identifiers) so that they no longer remove true sentences."""
+    hard = hard or (lambda t: t)
+    hb = hard(base or "")
+    hs, ps = sentence_list(hb), sentence_list(processed or "")
+    code = _violation(hs, ps, hb, processed, names)
+    return (processed, "") if not code else (hb, code)
 
 
 # ------------------------------------------------------------------------------------------------ venue cards
@@ -95,9 +102,10 @@ def drop_feedback_promise(text):
 
 
 # ------------------------------------------------------------------------------------------------ a budget tier claim the data contradicts
-_TIER_WORDS = r"(?:leanest|minimalist|minimum|lowest|cheapest|bare[- ]bones|basic)"
+_TIER_WORDS = r"(?:leanest|minimalist)\s+(?:tier|level|wedding|estimate|option|version|budget)|\bleanest\b"
 _COVERS = r"(?:covers?|fits?|works? for|is enough for|affords?|gets? you|buys?|pays? for|only covers?)"
 _NEGATED = re.compile(r"\b(?:not|never|no|cannot|can'?t|doesn'?t|don'?t|isn'?t|won'?t|falls? short|short of|below|under|less than|short)\b", re.I)
+_GUEST_MENTION = re.compile(r"\b\d[\d,]*\s+(?:guests?|people)\b", re.I)
 
 
 def drop_false_tier_claim(text, position):
@@ -114,10 +122,12 @@ def drop_false_tier_claim(text, position):
         if n and n % 1000 == 0:
             kk = r"|\$%dk" % (n // 1000)
     subj = re.compile(r"(?:\bbudget\b|%s%s)" % (amount, kk), re.I)
-    covers, tier = re.compile(r"\b%s\b" % _COVERS, re.I), re.compile(r"\b%s\b" % _TIER_WORDS, re.I)
+    covers, tier = re.compile(r"\b%s\b" % _COVERS, re.I), re.compile(_TIER_WORDS, re.I)
 
     def pred(s):
-        return bool(subj.search(s) and covers.search(s) and tier.search(s) and not _NEGATED.search(s))
+        # round 4: the tier must be named as a tier ("the minimalist tier", "the leanest option"), and a sentence about another guest count is a
+        # what-if the position (worked out at the couple's own count) says nothing about
+        return bool(subj.search(s) and covers.search(s) and tier.search(s) and not _NEGATED.search(s) and not _GUEST_MENTION.search(s))
     return e2.drop_sentences(text, pred)
 
 
@@ -153,10 +163,10 @@ def question_names_unseen_venue(q, candidates, known_names, body=""):
 
 
 _Q_GUESTS = re.compile(r"\b(\d{2,4}(?:,\d{3})?)\s*(?:guests?|people|attendees)\b", re.I)
-_WHAT_IF = re.compile(r"\b(?:what if|what would|would (?:it|that)|instead|different|another|if (?:you|we)|compare|other guest|more guests|fewer guests|bigger|smaller|larger)\b", re.I)
+_WHAT_IF = re.compile(r"\b(?:what if|what would|would (?:it|that)|instead|different|another|if (?:you|we)|compare|other guest|more guests|fewer guests|bigger|smaller|larger|would cost|would it cost|would that cost|could|might)\b", re.I)
 
 
-def question_offers_other_guest_count(q, guests):
+def question_offers_other_guest_count(q, guests, data_numbers=()):
     """DATA check: the couple's guest count is `guests`; the closing question offers venues / costs for a DIFFERENT count without saying it
     is a what-if (7820: asked about 100 guests, offered "Florida venues for 150 guests"). A what-if offer ("What if we invite 130?") stays."""
     try:
@@ -166,10 +176,12 @@ def question_offers_other_guest_count(q, guests):
     if g <= 0:
         return False
     ns = [int(x.replace(",", "")) for x in _Q_GUESTS.findall(q or "")]
+    if any(n in set(data_numbers or ()) for n in ns):
+        return False                           # round 4: a count the tool data itself carries (a venue's guest minimum, a break-even count) is not invented
     return bool(ns) and all(n != g for n in ns) and not _WHAT_IF.search(q or "")
 
 
-def drop_bad_closing_question(text, known_names, guests, candidates=(), step_chips=()):
+def drop_bad_closing_question(text, known_names, guests, candidates=(), step_chips=(), data_numbers=()):
     """Drops the closing question when it names a venue never shown or offers a different guest count. Never empties the reply (the body must
     remain). A question that is the server's own next step is left alone (it is built from data). Returns (text, reason or "")."""
     body, q = split_closing(text)
@@ -179,7 +191,7 @@ def drop_bad_closing_question(text, known_names, guests, candidates=(), step_chi
         return text, ""
     if question_names_unseen_venue(q, candidates, known_names, body):
         return body, "unseen_venue"
-    if question_offers_other_guest_count(q, guests):
+    if question_offers_other_guest_count(q, guests, data_numbers):
         return body, "guest_count"
     return text, ""
 
@@ -189,6 +201,12 @@ _FOREVER = re.compile(r"\bforever\b", re.I)
 
 
 def upsell_after_answer(text):
+    """The Forever line never opens the reply (`_upsell_not_first`) and never ends it (core_v2g.forever_not_last). Reorder only."""
+    import core_v2g
+    return core_v2g.forever_not_last(_upsell_not_first(text))
+
+
+def _upsell_not_first(text):
     """REORDER only (no sentence is removed or changed): when the FIRST sentence is the Forever upsell and answer sentences follow it, it moves
     to just before the closing question (or to the end when there is none). (6414: "Forever unlocks the exact prices..." opened the reply.)"""
     paras = [p for p in re.split(r"\n\s*\n", (text or "").strip()) if p.strip()]
