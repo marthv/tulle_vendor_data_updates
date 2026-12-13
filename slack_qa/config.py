@@ -336,8 +336,13 @@ def merge_auto() -> bool:              # MERGE_AUTO=1: a pair found by the sched
     return _flag("MERGE_AUTO", False)  # "ok" (no alert) and a clean PDF check is applied without a click, through the same checked queue.
 
 
+def dedupe_sweep() -> bool:            # DEDUPE_SWEEP=1 (default OFF): "@Tulle Bot sweep duplicates" exists (dedupe_sweep.py). Off = the command is unknown.
+    return _flag("DEDUPE_SWEEP", False)
+
+
 def merge_auto_max_price_pct() -> float:   # owner 2026-11-29: also auto-merge when every headline price change for couples is under this % (default 10)
-    return max(0.0, float(_f("MERGE_AUTO_MAX_PRICE_PCT", 10)))
+    v = _f("MERGE_AUTO_MAX_PRICE_PCT", 10)          # owner QA 2026-12-13 (M4): never above 10 in code; NaN -> 10
+    return 10.0 if v != v else max(0.0, min(10.0, float(v)))
 
 
 def merge_auto_daily_cap() -> int:     # at most this many auto-merges per UTC day (default 10); 0 = none

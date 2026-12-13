@@ -468,6 +468,13 @@ class Interactions:
             self._refresh(p2)
             self._ephemeral(chan, user, why or "That card is from before the current checks. Ask for a fresh one.", thread)
             return "void"
+        if queued is not None and user == cards.AUTO_USER and p.get("kind") == "merge":
+            off = self._auto_switched_off(p)                          # owner QA 2026-12-13 (M3): a queued automatic merge never outlives its switch
+            if off:
+                self._release(p)
+                q = self.store.set_queue_note(p["id"], f"Not merged: {off} It is back as an ordinary card for a person to approve.")
+                self._refresh(q)
+                return "skipped:auto-off"
         live = p.get("kind") == "merge" and was in ("pending", "dry_run", "partial") and not default_dry_run("merge") \
             and not (was == "pending" and p.get("dry_run", True))
         if live and queued is None:
@@ -593,6 +600,36 @@ class Interactions:
                 self._release(p)
         return f"approved:{to}"
 
+    def _auto_switched_off(self, p) -> str:
+        """'' = an automatic approval may still run; else why not (MERGE_AUTO re-read now; a sweep item also needs DEDUPE_SWEEP)."""
+        if not config.merge_auto():
+            return "automatic merging (MERGE_AUTO) was switched off after this was queued."
+        if p.get("id") in (self.store.meta("dedupe_sweep_pids") or []) and not config.dedupe_sweep():
+            return "the duplicate sweep (DEDUPE_SWEEP) was switched off after this was queued."
+        return ""
+
+    def _undo_confirmed(self, p) -> tuple[bool, str]:
+        """Read the rows back after an undo (owner QA 2026-12-13, D1): (True, '') only when the live rows show it. A merge undo: every loser
+        is back (present, merged_into blank). A PDF-hide undo: every hidden PDF row is visible again (Show_PDF not false)."""
+        import xano_search
+        try:
+            if p.get("kind") == "pdf_hide":
+                ids = [str(i) for i in ((p.get("result") or {}).get("hide_pdf_ids") or
+                                        [h.get("pdf_id") for h in ((p.get("payload") or {}).get("hide") or [])]) if i]
+                if not ids:
+                    return False, "no PDF ids to read back"
+                rows = {str(r.get("PDF_ID")): r for r in xano_search.search(self.xano, 10, "PDF_ID", ids)}
+                bad = [i for i in ids if i not in rows or rows[i].get("Show_PDF") is False]
+            else:
+                ids = [str(v) for v in ((p.get("payload") or {}).get("losers") or []) if v]
+                if not ids:
+                    return False, "no listings to read back"
+                rows = {str(r.get("Vendor_ID")): r for r in xano_search.search(self.xano, 11, "Vendor_ID", ids)}
+                bad = [i for i in ids if i not in rows or str(rows[i].get("merged_into") or "").strip()]
+        except Exception as e:  # noqa: BLE001 - a read that fails is "not confirmed", never "undone"
+            return False, f"the read-back failed ({type(e).__name__})"
+        return (not bad), (f"still not back: {', '.join(bad)}" if bad else "")
+
     def _undo(self, p, user, chan, thread) -> str:
         if p.get("kind") not in ("merge", "pdf_hide"):
             return "ignored:undo-not-merge"
@@ -609,9 +646,16 @@ class Interactions:
         self._refresh(p)
         t0 = time.monotonic()
         res = self._run(self.apply_fns[p["kind"]], p, user, mode="undo")
+        conf = self._undo_confirmed(p) if res.get("ok") and not res.get("dry_run") and not res.get("unknown") else (True, "")
         if res.get("unknown"):
             p, _ = self.store.transition(p["id"], {"undoing"}, "unknown", user, result_text=res["text"],
                                          unknown_from="undoing")
+        elif res.get("ok") and not res.get("dry_run") and not conf[0]:
+            why = conf[1]
+            p, _ = self.store.transition(p["id"], {"undoing"}, was if was in ("applied", "partial", "undone") else "applied", user,
+                                         result_text=(p.get("result_text") or "") + f" (Undo: Xano said it was undone, but I could not confirm it by "
+                                         f"reading the rows back ({why}). Press Undo again or check the listings.)")
+            res = dict(res, ok=False, unconfirmed=True)
         elif res.get("ok") and not res.get("dry_run"):
             p, _ = self.store.transition(p["id"], {"undoing"}, "undone", user, result_text=_took(res["text"], t0),
                                          result=res.get("result") or {})

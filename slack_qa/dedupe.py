@@ -561,6 +561,39 @@ def pair_conflict(a: dict, b: dict) -> str | None:
     return None
 
 
+def _same_or_inside(a: str, b: str) -> bool:
+    """Same normalised name, or one name wholly inside the other (no fuzzy spelling match at all)."""
+    fa, fb = _fold(a), _fold(b)
+    if not fa or not fb:
+        return False
+    ta, tb = set(_words(fa)), set(_words(fb))
+    ca, cb = "".join(fa.split()), "".join(fb.split())
+    return fa == fb or bool(ta and tb and (ta <= tb or tb <= ta)) or ca in cb or cb in ca
+
+
+def strict_identity(members: list[dict]) -> str:
+    """'' = every pair of these RAW listing rows passes the identity bar for an AUTOMATIC merge (owner QA 2026-12-13, M1): the same
+    normalised name or one name wholly inside the other, AND the same street address (house number + street, same city when both
+    have one) or the same Place_ID. A close-spelling-only match ("St. Mary's" / "St. Mark's") is never enough: it stays a card for a
+    person. This is stricter than pair_conflict/name_conflict and is used ONLY by merge_auto (and the sweep's DEFINITE bucket); what a
+    person may approve by click is unchanged."""
+    rows = [m for m in members if isinstance(m, dict)]
+    if len(rows) < 2:
+        return "the pair has no records to compare"
+    for i, a in enumerate(rows):
+        for b in rows[i + 1:]:
+            if not _same_or_inside(a.get("Name"), b.get("Name")):
+                return "the names are not the same (or one inside the other); a close spelling is not enough for an automatic merge"
+            pa, pb = place_id(a), place_id(b)
+            sa, sb = street(str(a.get("Address") or "")), street(str(b.get("Address") or ""))
+            same_pid = bool(pa and pb and pa == pb)
+            ca, cb = city(str(a.get("Address") or "")), city(str(b.get("Address") or ""))
+            same_street = bool(sa and sa == sb and (not ca or not cb or ca == cb))
+            if not (same_pid or same_street):
+                return "the two listings share neither a Place_ID nor a street address"
+    return ""
+
+
 def is_hidden(r: dict) -> bool:
     """Not visible to couples: their search only shows Validated_Data "1"."""
     return str(r.get(VISIBILITY_COL) or "").strip() != VISIBLE

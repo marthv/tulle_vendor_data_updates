@@ -45,8 +45,10 @@ def pdf_clean(pl: dict) -> str:
         return "the PDF check found possible duplicate PDFs for a person to decide"
     if int(c.get("cant") or 0) > 0:
         return "the PDF check could not tell some pairs apart"
-    if any(c.get(k, "none") not in ("checked", "none") for k in ("files", "text", "prices")):
-        return "the PDF check was not complete (some files, text or prices were not read)"
+    if c.get("files") != "checked" or c.get("text") != "checked":      # owner QA 2026-12-13 (M2): "none" = no files were read; not clean for an automatic merge
+        return "the PDF check did not read the files and their text"
+    if c.get("prices", "none") not in ("checked", "none"):
+        return "the PDF check was not complete (some prices were not read)"
     return ""
 
 
@@ -74,7 +76,11 @@ def price_ok(priced: str, p: dict) -> str:
         return "the price check shows an alert but no headline numbers"     # QA 11-29 fix 1: an empty list must never pass
     lim = config.merge_auto_max_price_pct()
     for h in head:
-        if h is None or abs(float(h)) >= lim:
+        try:
+            ok = h is not None and abs(float(h)) < lim          # NaN compares false: held (M4)
+        except (TypeError, ValueError):
+            ok = False
+        if not ok:
             return f"the headline price changes by {lim:g}% or more for couples (or from nothing)"
     return ""
 
@@ -89,6 +95,10 @@ def hold(priced: str, p: dict) -> str:
         return "it was not found by the bot's own scan"
     if not pl.get("snapshots"):
         return "the card has no records to check"
+    import dedupe
+    r = dedupe.strict_identity(list((pl.get("snapshots") or {}).values()))
+    if r:                                          # owner QA 2026-12-13 (M1)
+        return r
     r = price_ok(priced, p)
     if r:
         return r

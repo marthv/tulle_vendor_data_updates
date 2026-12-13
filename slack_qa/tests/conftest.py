@@ -34,3 +34,17 @@ def _merge_queue_env(monkeypatch):
     monkeypatch.delenv("MERGE_HOLD", raising=False)
     monkeypatch.setenv("MERGE_QUEUE", "1")           # the queue is off by default now; its tests switch it on
     monkeypatch.setenv("MERGE_QUEUE_VERIFY", "0")    # no real checker subprocess; test_merge_queue_verify.py turns it on with a fake
+
+
+@pytest.fixture(autouse=True)
+def _undo_readback_stub(request, monkeypatch):
+    """The undo read-back (owner QA 2026-12-13, D1) reads live Xano rows; the older suites have no rows to read, so it confirms here.
+    Tests of the read-back itself carry @pytest.mark.real_readback and run the real one."""
+    if request.node.get_closest_marker("real_readback"):
+        return
+    import interactions
+    monkeypatch.setattr(interactions.Interactions, "_undo_confirmed", lambda self, p: (True, ""))
+
+
+def pytest_configure(config):
+    config.addinivalue_line("markers", "real_readback: run the real undo read-back instead of the default stub")

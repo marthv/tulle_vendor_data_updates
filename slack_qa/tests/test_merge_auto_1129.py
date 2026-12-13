@@ -17,6 +17,7 @@ import merge_checks
 import pdf_dupes
 from test_v2 import OWNER
 
+SAME = {"V1": {"Vendor_ID": "V1", "Name": "Venue", "Address": "1 Main St, Austin, TX"}, "V2": {"Vendor_ID": "V2", "Name": "Venue", "Address": "1 Main St, Austin, TX"}}
 CLEAN_PDF = {"status": "ok", "n": 2, "visible": 2, "flags": [], "notes": [], "cant": 0, "files": "checked", "text": "checked", "prices": "checked"}
 
 
@@ -25,7 +26,7 @@ def make_cards(w, n=3, start=1, **over):
     out = []
     for i in range(start, start + n):
         sv, ls = f"V{i}0", [f"V{i}1"]
-        pl = {"survivor": sv, "losers": ls, "counts": {}, "origin": "suggested", "snapshots": {v: {"Vendor_ID": v} for v in [sv] + ls},
+        pl = {"survivor": sv, "losers": ls, "counts": {}, "origin": "suggested", "snapshots": {v: {"Vendor_ID": v, "Name": f"Venue {i}", "Address": f"{i} Main St, Austin, TX", "Place_ID": f"ChIJ{i}"} for v in [sv] + ls},
               "pdf_check": copy.deepcopy(CLEAN_PDF)}
         pl.update(over)
         p = w.store.create("merge", f"Venue {i} listed 2 times", "w", "why", "n", pl, key=f"auto{i}",
@@ -200,7 +201,7 @@ def test_on_request_what_needs_a_person(L, monkeypatch):                        
 def test_flags_to_decide_make_the_pdf_check_not_clean():
     flagged = dict(CLEAN_PDF, flags=[{"type": "EXACT", "choice": "hide"}])
     assert ma.pdf_clean({"pdf_check": CLEAN_PDF}) == "" and "duplicate PDFs" in ma.pdf_clean({"pdf_check": flagged})
-    card = {"kind": "merge", "status": "pending", "payload": {"origin": "suggested", "snapshots": {"V1": {}}, "pdf_check": flagged,
+    card = {"kind": "merge", "status": "pending", "payload": {"origin": "suggested", "snapshots": SAME, "pdf_check": flagged,
                                                                 "price": {"status": "ok", "alert": False}}}
     assert ma.hold("price:ok", card) and ma.hold("price:ok", dict(card, payload=dict(card["payload"], pdf_check=CLEAN_PDF))) == ""
     assert ma.hold("price:alert", dict(card, payload=dict(card["payload"], pdf_check=CLEAN_PDF)))
