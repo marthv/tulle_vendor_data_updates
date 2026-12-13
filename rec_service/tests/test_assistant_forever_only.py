@@ -74,7 +74,7 @@ def test_off_is_a_no_op_and_reads_nothing(monkeypatch):
         monkeypatch.setattr(config, "ASSISTANT_FOREVER_ONLY_FROM", frm)
         assert not assistant_access.active()
         assert assistant_access.has_assistant(POST) is True
-        assert assistant_access.status_keys(POST) == {}
+        assert assistant_access.status_keys(POST) == ({"assistant_switches": assistant_access.state()} if frm else {})
 
 
 def test_forever_free_and_pre_cutoff_yes_post_cutoff_no(on):
@@ -346,7 +346,10 @@ def test_status_names_the_lock_only_while_the_switch_is_on(env, monkeypatch):
     import config
     monkeypatch.setattr(config, "ASSISTANT_FOREVER_ONLY", False)
     j = call("post", "get", "/rec/status").json()
-    assert not any(k.startswith("assistant_") for k in j)
+    assert set(k for k in j if k.startswith("assistant_")) == {"assistant_switches"}
+    assert j["assistant_switches"]["forever_only_switch"] is False
+    monkeypatch.setattr(config, "ASSISTANT_FOREVER_ONLY_FROM", "")
+    assert not any(k.startswith("assistant_") for k in call("post", "get", "/rec/status").json())
 
 
 def test_the_claude_connector_path_uses_the_same_function(env):
@@ -423,7 +426,13 @@ def test_members_only_free_couple_refused_on_every_gated_route_and_unchanged_off
     assert call("free", "post", "/rec/prewarm").json() == {"status": "off"}
     assert call("free", "get", "/rec/pickup").status_code == 404
     assert call("free", "get", "/rec/status").json()["assistant_refusal"]["reason"] == "assistant_members_only"
-    assert "Tulle Assistant comes with Forever" in json.dumps(on_["opening"]) and "AI Assistant" not in json.dumps(on_)
+    assert "comes with a plan" in json.dumps(on_["opening"]) and "Forever" not in on_["opening"]["detail"]["headline"] + on_["opening"]["detail"]["body"]
+    assert "AI Assistant" not in json.dumps(on_)
+    monkeypatch.setattr(config, "ASSISTANT_FOREVER_ONLY", True)         # both on: the Forever wording
+    monkeypatch.setattr(config, "ASSISTANT_FOREVER_ONLY_FROM", CUT.isoformat())
+    assert call("free", "post", "/rec/opening", json={}).json()["detail"]["headline"] == "Tulle Assistant comes with Forever"
+    monkeypatch.setattr(config, "ASSISTANT_FOREVER_ONLY", False)
+    monkeypatch.setattr(config, "ASSISTANT_FOREVER_ONLY_FROM", "")
     monkeypatch.setattr(config, "ASSISTANT_MEMBERS_ONLY", False)       # off: the free couple is served as today
     for name, method, path, body in ROUTES:
         kw = {} if body is None else {"json": body}
@@ -538,3 +547,44 @@ def test_canary_the_golden_comparison_can_fail(monkeypatch):
     mutated = json.loads(json.dumps(now))
     mutated["post /rec/pdf " + json.dumps({"vendor_id": "V1"}, sort_keys=True)][1]["mode"] = "tampered"
     assert mutated != want
+
+
+# ---------------------------------------------------------------- round 2
+
+@pytest.mark.parametrize("lengths,days", [(["1 week"], 8), (["1 week", "1 week"], 16), (["1 week"] * 3, 24),
+                                          (["1 week", "4 weeks"], 8 + 29), (["4 weeks", "1 week", "2 weeks"], 29 + 8 + 15)])
+def test_stacked_pre_cutoff_purchases_add_a_day_each(on, lengths, days):
+    t0 = CUT - dt.timedelta(days=100)
+    pre = [(t0 + dt.timedelta(hours=i), ty) for i, ty in enumerate(lengths)]      # each bought while the last still runs
+    assert abs((on.pre_end(pre) - (t0 + dt.timedelta(days=days))).total_seconds()) <= len(lengths) * 3600
+
+
+def test_stacked_renewals_decide_correctly_at_the_edge(on):
+    t0 = CUT - dt.timedelta(days=17)
+    pre = [(t0, "1 week"), (t0 + dt.timedelta(days=1), "1 week")]                    # runs 16 days: to CUT - 1 day... plus
+    u = {"id": 31, "date_until_access": day(NOW + dt.timedelta(days=40)), "created_at": ms(t0)}
+    pays = pre + [(CUT + dt.timedelta(days=1), "4 weeks")]
+    end = on.pre_end(pre)
+    assert has(on, u, pays, now=end - dt.timedelta(hours=1)) and not has(on, u, pays, now=end + dt.timedelta(hours=1))
+
+
+def test_log_read_uses_a_short_timeout(on, monkeypatch):
+    seen = []
+    monkeypatch.setattr(on, "payments_for", lambda uid: seen.append(on.xano.TIMEOUT_OVERRIDE.get()) or (_ for _ in ()).throw(RuntimeError("x")))
+    on.clear_cache()
+    assert on.verdict(POST) == (False, "assistant_recheck")
+    assert seen == [on.LOG_TIMEOUT_S] * 2 and on.LOG_TIMEOUT_S <= 5 and on.xano.TIMEOUT_OVERRIDE.get() is None
+
+
+def test_state_and_startup_line_and_status(on, monkeypatch):
+    import config
+    st = on.state()
+    assert st["forever_only_active"] and st["cutoff_status"] == "ok" and st["cutoff"].endswith("+00:00")
+    line = on.startup_line()
+    assert "members_only=False" in line and "forever_only_active=True" in line and "cutoff=" in line
+    monkeypatch.setattr(config, "ASSISTANT_FOREVER_ONLY_FROM", "2027-01-05")
+    assert on.state()["cutoff"] is None and "no UTC offset" in on.state()["cutoff_status"]
+    assert "rejected" in on.startup_line()
+    monkeypatch.setattr(config, "ASSISTANT_FOREVER_ONLY", False)
+    assert on.state()["cutoff_status"].startswith("switch off")
+    assert "assistant_switches" in on.status_keys(POST)

@@ -35,6 +35,8 @@ MEMBERS_ONLY = "assistant_members_only"    # a free couple (no active access) wh
 RECHECK = "assistant_recheck"              # the payment log could not be read twice: not let in, asked to sign in again
 HEADLINE = "Tulle Assistant comes with Forever"
 BODY = "Tulle Assistant is part of the Forever plan. See the plans to add it."
+HEADLINE_ANY_PLAN = "Tulle Assistant comes with a plan"       # members-only on, Forever-only off
+BODY_ANY_PLAN = "Tulle Assistant is included with any plan. See the plans to unlock it."
 CTA = "See plans"
 RECHECK_TEXT = "Please sign out and sign back in to open the Assistant."
 
@@ -46,29 +48,51 @@ _WEEKS = re.compile(r"^(\d{1,3})\s*weeks?$", re.I)
 PLAN_WEEKS = (1, 2, 4, 6, 12, 24)
 _FOREVER_TYPES = ("forever", "forever weeks", "gift_forever")
 _OTHER_PRODUCTS = ("database", "roadmap")
-GRACE = dt.timedelta(days=1)                 # measured 2026-12-13: date_until_access = payment day + length + 1 day
+GRACE = dt.timedelta(days=1)                 # added once PER PURCHASE (every purchase = length + 1 day, a renewal extends the stored date)
+LOG_TIMEOUT_S = 4                            # per payment-log read (the default Xano timeout is 20 s)                 # measured 2026-12-13: date_until_access = payment day + length + 1 day
 
 _CACHE = {}                                  # (user id, access date) -> (decided at, answer)
 _LOCK = threading.Lock()
 CACHE_S = 30
 
 
-def cutoff():
-    """The switch date as an aware datetime, or None (setting off, no date, or not a date = feature inactive)."""
-    if not config.ASSISTANT_FOREVER_ONLY:
-        return None
+def _parse():
+    """(cutoff aware datetime or None, status text)."""
     raw = (config.ASSISTANT_FOREVER_ONLY_FROM or "").strip()
+    if not config.ASSISTANT_FOREVER_ONLY:
+        return None, ("switch off" + (", date set but ignored" if raw else ""))
     if not raw:
-        return None
+        return None, "rejected: REC_ASSISTANT_FOREVER_ONLY_FROM not set"
     try:
         d = dt.datetime.fromisoformat(raw.replace("Z", "+00:00"))
     except ValueError:
-        print("assistant_access: REC_ASSISTANT_FOREVER_ONLY_FROM is not an ISO time, feature stays off:", raw[:40])
-        return None
+        return None, "rejected: not an ISO date-time"
     if d.tzinfo is None:
-        print("assistant_access: REC_ASSISTANT_FOREVER_ONLY_FROM has no UTC offset (use e.g. 2027-01-05T00:00:00-05:00 or ...Z), feature stays off:", raw[:40])
-        return None
+        return None, "rejected: no UTC offset (use e.g. 2027-01-05T00:00:00-05:00 or ...Z)"
+    return d, "ok"
+
+
+def cutoff():
+    """The switch date as an aware datetime, or None (switch off, no date, a bare date, or not a date = Forever-only off)."""
+    d, why = _parse()
+    if d is None and why.startswith("rejected"):
+        print("assistant_access: Forever-only stays off (%s): %r" % (why, (config.ASSISTANT_FOREVER_ONLY_FROM or "")[:40]))
     return d
+
+
+def state():
+    """The live state of both switches, for the start-up log line and /rec/status. No secrets."""
+    d, why = _parse()
+    return {"forever_only_switch": bool(config.ASSISTANT_FOREVER_ONLY), "members_only_switch": members_only(),
+            "forever_only_active": d is not None, "cutoff": d.isoformat() if d else None, "cutoff_status": why,
+            "unpaid_access": config.ASSISTANT_UNPAID_ACCESS, "always_user_ids": len(config.ASSISTANT_ALWAYS_USER_IDS)}
+
+
+def startup_line():
+    st = state()
+    return ("assistant_access: members_only=%s forever_only_switch=%s forever_only_active=%s cutoff=%s (%s) unpaid_access=%s"
+            % (st["members_only_switch"], st["forever_only_switch"], st["forever_only_active"], st["cutoff"],
+               st["cutoff_status"], st["unpaid_access"]))
 
 
 def members_only():
@@ -112,11 +136,24 @@ def _plan_payments(rows):
 
 def _log(user):
     """The payment log, read twice at most. Raises when both reads fail."""
+    tok = xano.TIMEOUT_OVERRIDE.set(LOG_TIMEOUT_S)     # at most about 2 x 4 s, not 2 x 20 s
     try:
+        try:
+            return payments_for(user.get("id"))
+        except Exception as e:
+            print("assistant_access: payment log read failed, retrying once:", repr(e)[:160])
         return payments_for(user.get("id"))
-    except Exception as e:
-        print("assistant_access: payment log read failed, retrying once:", repr(e)[:160])
-    return payments_for(user.get("id"))
+    finally:
+        xano.TIMEOUT_OVERRIDE.reset(tok)
+
+
+def pre_end(pre):
+    """When the time paid for before the cutoff ends: every purchase adds its length PLUS one day, and a renewal
+    extends from the stored access date, so purchases stack end to end (one extra day each, not one in total)."""
+    end = None
+    for t, ty in sorted(pre):
+        end = (max(t, end) if end else t) + _weeks(ty) + GRACE
+    return end
 
 
 def _decide(user, cut, now):
@@ -147,10 +184,7 @@ def _decide(user, cut, now):
         return True, ""
     if not pre:
         return False, REASON
-    end = None
-    for t, ty in pre:                                # pre-cutoff time, stacked end to end
-        end = (max(t, end) if end else t) + _weeks(ty)
-    end = end + GRACE
+    end = pre_end(pre)
     if until is not None and end > until:
         end = until
     return (end > now), ("" if end > now else REASON)
@@ -187,7 +221,8 @@ def has_assistant(user, now=None):
 
 
 def message(code):
-    return RECHECK_TEXT if code == RECHECK else HEADLINE + ". " + BODY
+    r = refusal(None, code)
+    return r["headline"] if code == RECHECK else r["headline"] + ". " + r["body"]
 
 
 def refusal(user=None, code=REASON):
@@ -196,8 +231,11 @@ def refusal(user=None, code=REASON):
     if code == RECHECK:
         return {"status": code, "reason": code, "assistant_locked": True, "paywall": False, "headline": RECHECK_TEXT,
                 "body": RECHECK_TEXT, "cta": "", "forever": False, "has_access": bool(user and xano.has_paid_access(user))}
+    head, body = HEADLINE, BODY
+    if code == MEMBERS_ONLY and cutoff() is None:      # any plan unlocks it in that state: never say Forever is required
+        head, body = HEADLINE_ANY_PLAN, BODY_ANY_PLAN
     return {"status": code, "reason": code, "assistant_locked": True, "paywall": True, "upsell": "forever",
-            "plan": "forever", "headline": HEADLINE, "body": BODY, "cta": CTA, "cta_target": "plans",
+            "plan": "forever", "headline": head, "body": body, "cta": CTA, "cta_target": "plans",
             "forever": False, "has_access": bool(user and xano.has_paid_access(user))}
 
 
@@ -210,10 +248,13 @@ def locked_widget(code=REASON):
 
 def status_keys(user):
     """Extra /rec/status keys, only while a switch is on (absent otherwise, so the off response is unchanged)."""
-    if not active():
+    if not active() and not (config.ASSISTANT_FOREVER_ONLY_FROM or "").strip():
         return {}
+    st = {"assistant_switches": state()}
+    if not active():
+        return st
     ok, code = verdict(user)
-    return {"assistant_access": ok, "assistant_locked": not ok, **({"assistant_refusal": refusal(user, code)} if not ok else {})}
+    return {**st, "assistant_access": ok, "assistant_locked": not ok, **({"assistant_refusal": refusal(user, code)} if not ok else {})}
 
 
 def clear_cache():

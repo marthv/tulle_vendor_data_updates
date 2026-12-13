@@ -105,6 +105,12 @@ def _start_pricing_warm():
 
 
 @app.on_event("startup")
+def _log_assistant_access():
+    """One clear line with the state of both Assistant switches and the parsed cutoff (or why it was rejected)."""
+    print(assistant_access.startup_line())
+
+
+@app.on_event("startup")
 def _start_service_prices_warm():
     """Load catering / hair & makeup / planner prices once in the background (service_prices.py; no-op when off)."""
     service_prices.warm()
