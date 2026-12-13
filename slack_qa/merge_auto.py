@@ -124,6 +124,10 @@ class AutoMerger:
         st.setdefault("msgs", [])
         return st
 
+    def cap(self) -> int:
+        """The daily limit this pass works to (the sweep overrides it; the nightly pass reads MERGE_AUTO_DAILY_CAP)."""
+        return config.merge_auto_daily_cap()
+
     def _update(self, fn):
         """read -> change -> write of the day record, atomically (the cap can never be passed, whoever else is writing)."""
         with _DAY_LOCK:
@@ -166,7 +170,7 @@ class AutoMerger:
         why = self.ready()
         if why:
             return f"auto:{why}"
-        cap = config.merge_auto_daily_cap()
+        cap = self.cap()
         done, held = 0, 0
         for pid in pids:
             if len(self.today()["items"]) >= cap:
@@ -245,7 +249,7 @@ class AutoMerger:
                     link = pm.card_link(self.it.store.with_thread(p), name) if p else "(card not found)"
                     state = {"applied": "merged", "queued": "waiting in the queue", "applying": "merging now"}.get(p.get("status"), f"status: {p.get('status')}")
                     lines.append(f"{n}. {name} ({i.get('survivor')} with {', '.join(i.get('losers') or [])}): {state}. {link}")
-                head = (f"*Automatic merges, {st['day']} (UTC): {len(items)}* (limit {config.merge_auto_daily_cap()} a day). Each passed every rule, "
+                head = (f"*Automatic merges, {st['day']} (UTC): {len(items)}* (limit {self.cap()} a day). Each passed every rule, "
                         "a clean price check (or a headline price change under "
                         f"{config.merge_auto_max_price_pct():g}%) and a clean PDF check, and was checked before and after like any merge. Undo is on each.\n"
                         if idx == 0 else f"*Automatic merges, {st['day']} (UTC), continued*\n")

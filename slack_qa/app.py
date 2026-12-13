@@ -90,6 +90,12 @@ async def lifespan(_app):
             stop_sweep.wait(60)
     if os.environ.get("QA_SWEEP_ON_START", "1").strip().lower() not in ("0", "false", "no", "off"):
         get_bot()                                  # one store per process: built here, not in a race
+        if config.dedupe_sweep():                  # DEDUPE_SWEEP=1: "@Tulle Bot sweep duplicates" starts the sweep in its own thread (it takes minutes)
+            def _sweep_start(chan, thread, user):
+                import dedupe_sweep
+                b = get_bot()
+                threading.Thread(target=lambda: dedupe_sweep.run(b, get_interactions(), chan, thread, user), name="dedupe-sweep", daemon=True).start()
+            get_bot().sweep_start = _sweep_start
         threading.Thread(target=sweeper, name="sweep", daemon=True).start()
         if config.merge_lists():
             get_interactions().lists.booted = False       # the sweeper's kick waits for the start-up resume below

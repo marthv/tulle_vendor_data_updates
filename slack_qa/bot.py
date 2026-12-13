@@ -1043,6 +1043,11 @@ class Bot:
         import engine as eng
         channel = ev["channel"]
         reply_ts = ev.get("thread_ts") or ev.get("ts")
+        if config.dedupe_sweep():                  # DEDUPE_SWEEP=1 (default off): "sweep duplicates" (dedupe_sweep.py); off = the command does not exist
+            import dedupe_sweep
+            out = dedupe_sweep.command(self, question, ev)
+            if out:
+                return out
         # owner 2026-11-28: "can you give me a duplicate pair that you think i can merge" fell through to the Q&A, which
         # refused it as an owner decision. Asking FOR suggestions (give / show / suggest / any / what can I merge) now
         # reaches the scan too, and posts cards instead of only counting.

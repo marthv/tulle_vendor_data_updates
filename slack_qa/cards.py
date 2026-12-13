@@ -35,6 +35,7 @@ ACTION_ALLOW = "tb_allow"                                      # value = "<propo
 ACTION_PRICE_RECHECK, ACTION_SWAP = "tb_price_recheck", "tb_swap"          # swap value = "<proposal id>|<duplicate n>"
 ACTION_QUEUE_RESUME = "tb_queue_resume"                       # an approver restarts a queue that paused after a failed check
 ACTION_LIST_APPROVE = "tb_list_approve"                     # value = the merge list name (an approver approves a whole reviewed list)
+ACTION_SWEEP_ALL, ACTION_SWEEP_ONE, ACTION_SWEEP_DISMISS = "tb_sweep_all", "tb_sweep_one", "tb_sweep_dismiss"   # duplicate sweep review list (dedupe_sweep.py)
 ACTION_QUEUE_CANCEL = "tb_queue_cancel"                        # take an approved merge out of the approval queue
 
 

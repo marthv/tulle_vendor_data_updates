@@ -24,7 +24,8 @@ from proposals import Store
 log = logging.getLogger("slack_qa.interactions")
 ACTIONS = (cards.ACTION_APPROVE, cards.ACTION_REJECT, cards.ACTION_UNDO, cards.ACTION_RECHECK, cards.ACTION_DETAILS,
            cards.ACTION_PDF_HIDE, cards.ACTION_PDF_KEEP, cards.ACTION_PDF_RECHECK, cards.ACTION_PRICE_RECHECK,
-           cards.ACTION_SWAP, cards.ACTION_ALLOW, cards.ACTION_QUEUE_CANCEL, cards.ACTION_QUEUE_RESUME, cards.ACTION_LIST_APPROVE)
+           cards.ACTION_SWAP, cards.ACTION_ALLOW, cards.ACTION_QUEUE_CANCEL, cards.ACTION_QUEUE_RESUME, cards.ACTION_LIST_APPROVE,
+           cards.ACTION_SWEEP_ALL, cards.ACTION_SWEEP_ONE, cards.ACTION_SWEEP_DISMISS)
 
 
 def _took(text, t0: float) -> str:
@@ -168,6 +169,9 @@ class Interactions:
             return self._resume(user, chan, thread)
         if aid == cards.ACTION_LIST_APPROVE:
             return self._list_approve(pid, user, chan, msg_ts, thread)
+        if aid in (cards.ACTION_SWEEP_ALL, cards.ACTION_SWEEP_ONE, cards.ACTION_SWEEP_DISMISS):
+            import dedupe_sweep
+            return dedupe_sweep.handle(self, aid, pid, flag_n, user, chan, msg_ts, thread)
         p = self.store.get(pid)
         if not p:
             self._ephemeral(chan, user, "I can't find that proposal any more.", thread)

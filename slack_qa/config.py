@@ -340,6 +340,17 @@ def dedupe_sweep() -> bool:            # DEDUPE_SWEEP=1 (default OFF): "@Tulle B
     return _flag("DEDUPE_SWEEP", False)
 
 
+def dedupe_sweep_max() -> int:         # DEDUPE_SWEEP_MAX: automatic merges a sweep may make per UTC day. 0 / unset / junk = dry run (list only)
+    try:
+        return max(0, int(_s("DEDUPE_SWEEP_MAX", "0")))
+    except ValueError:
+        return 0
+
+
+def dedupe_sweep_scan_max() -> int:    # DEDUPE_SWEEP_SCAN_MAX: most groups one sweep builds cards for (default 2000)
+    return max(1, int(_f("DEDUPE_SWEEP_SCAN_MAX", 2000)))
+
+
 def merge_auto_max_price_pct() -> float:   # owner 2026-11-29: also auto-merge when every headline price change for couples is under this % (default 10)
     v = _f("MERGE_AUTO_MAX_PRICE_PCT", 10)          # owner QA 2026-12-13 (M4): never above 10 in code; NaN -> 10
     return 10.0 if v != v else max(0.0, min(10.0, float(v)))
