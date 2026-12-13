@@ -268,15 +268,17 @@ FOREVER_ONLY = os.environ.get("REC_FOREVER_ONLY", "1") == "1"
 BETA_AUDIENCE = os.environ.get("REC_BETA_AUDIENCE", "forever").strip().lower()
 # AI Assistant on the Forever plan only, for NEW buyers (owner 2026-12-13; assistant_access.py). NOT the same as
 # REC_FOREVER_ONLY above (the 10-03 beta rule for people with no plan). REC_ASSISTANT_FOREVER_ONLY=1 AND a valid
-# REC_ASSISTANT_FOREVER_ONLY_FROM (ISO time, naive = UTC; the owner's switch date, not before 2027-01-04) turn it on.
+# REC_ASSISTANT_FOREVER_ONLY_FROM (ISO time, MUST carry an offset, e.g. 2027-01-05T00:00:00-05:00 or ...Z; a bare date is rejected = off; the owner's switch date, not before 2027-01-04) turn it on.
 # Either one missing = off = today's behaviour exactly. Forever holders always keep the Assistant; a 1 / 4 week plan
 # paid for BEFORE the cutoff keeps it until that paid time ends; a short plan gained at or after the cutoff does not.
 ASSISTANT_FOREVER_ONLY = os.environ.get("REC_ASSISTANT_FOREVER_ONLY", "0") == "1"
 ASSISTANT_FOREVER_ONLY_FROM = os.environ.get("REC_ASSISTANT_FOREVER_ONLY_FROM", "").strip()
-# Active access with NO purchase on file (the ~1,309 accounts created 2025-12 whose date runs to 2025-12-31 / 2026-12-31,
-# free weeks for submitting a PDF). "before_cutoff" (default) = like a short plan gained before the cutoff when the
-# account was created before it, otherwise no; "keep" = always yes; "refuse" = always no. THE OWNER HAS NOT RULED ON THIS.
-ASSISTANT_UNPAID_ACCESS = os.environ.get("REC_ASSISTANT_UNPAID_ACCESS", "before_cutoff").strip().lower()
+# Active access with NO purchase on file (legacy / December 2025 accounts, free weeks for submitting a PDF): owner
+# 2026-12-13: "refuse" (default) = no Assistant once the Forever-only switch is on, whatever the creation date; "keep" reverses it.
+ASSISTANT_UNPAID_ACCESS = os.environ.get("REC_ASSISTANT_UNPAID_ACCESS", "refuse").strip().lower()
+# Second, independent switch (owner 2026-12-13): a couple with no active access gets NOTHING from the Assistant (a locked
+# card, reason assistant_members_only). Needs no cutoff. Default 0 = today's free limited Assistant (its code stays).
+ASSISTANT_MEMBERS_ONLY = os.environ.get("REC_ASSISTANT_MEMBERS_ONLY", "0") == "1"
 # Accounts that always keep the Assistant (internal / test accounts), comma-separated Xano user ids.
 ASSISTANT_ALWAYS_USER_IDS = _int_set(os.environ.get("REC_ASSISTANT_ALWAYS_USER_IDS", ""))
 # Who can upload a quote / contract / screenshot and ask about it. Owner 2026-11-14: open to EVERYONE for now to

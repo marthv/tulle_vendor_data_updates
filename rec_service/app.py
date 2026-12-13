@@ -610,16 +610,17 @@ def _assistant_refuse(user, kind, chat_id=0):
     """REC_ASSISTANT_FOREVER_ONLY (owner 2026-12-13): the one place a route asks "does this account have the AI Assistant?"
     (assistant_access.has_assistant). None = carry on exactly as before (always, with the switch off). Else the refusal
     dict (assistant_access.refusal), after one usage row and one event so the team can count who was turned away."""
-    if assistant_access.has_assistant(user):
+    ok, code = assistant_access.verdict(user)
+    if ok:
         return None
     try:
         xano.log_usage({"user_id": user["id"], "kind": kind, "chat_id": int(chat_id or 0), "model": config.MODEL,
-                        "tier": "free", "status": assistant_access.REASON})
+                        "tier": "free", "status": code})
         _POOL.submit(xano.mp_track, user["id"], "rec_server_request",
-                     {"kind": kind, "status": assistant_access.REASON, "forever": False, "source": "rec_service"})
+                     {"kind": kind, "status": code, "forever": False, "source": "rec_service"})
     except Exception as e:
         print("assistant refusal log failed:", repr(e)[:160])
-    return assistant_access.refusal(user)
+    return assistant_access.refusal(user, code)
 
 
 def _assistant_guard(user, kind, chat_id=0):
@@ -2168,6 +2169,7 @@ def chats(authorization: str = Header(None)):
 @app.get("/rec/chats/{chat_id}")
 def chat_detail(chat_id: int, authorization: str = Header(None)):
     _, user = _auth(authorization)
+    _assistant_guard(user, "chat_detail", chat_id)    # past answers carry the Assistant's prices: a refused account gets none
     chat = xano.get_chat(user["id"], chat_id)
     if not chat:
         raise HTTPException(404, "conversation not found")
@@ -2359,8 +2361,8 @@ def run_tool(body: ToolBody, background: BackgroundTasks, authorization: str = H
     name = (body.tool or "").strip()
     refused = _assistant_refuse(user, "tool_" + name, body.chat_id)    # REC_ASSISTANT_FOREVER_ONLY: a locked card, not an error
     if refused is not None:
-        return dict(refused, tool=name, text=assistant_access.HEADLINE + ". " + assistant_access.BODY,
-                    widgets=[assistant_access.locked_widget()], chips=[], chat_id=None, price_locked=True)
+        return dict(refused, tool=name, text=assistant_access.message(refused["reason"]),
+                    widgets=[assistant_access.locked_widget(refused["reason"])], chips=[], chat_id=None, price_locked=True)
     # The venue page's Compare (owner 11-28): compare_venues {pin, auto_pick} -> this venue side by side with the couple's latest
     # saved venue, else the nearest that seats them; with neither, the picker with this venue pinned.
     auto = None
@@ -2887,7 +2889,7 @@ def open_pdf(body: PdfBody, authorization: str = Header(None)):
     token, user = _auth(authorization)
     refused = _assistant_refuse(user, "pdf", body.chat_id)    # REC_ASSISTANT_FOREVER_ONLY: nothing opened, nothing counted
     if refused is not None:
-        return dict(refused, url=None, mode=assistant_access.REASON, views_left=0, last_free=False)
+        return dict(refused, url=None, mode=refused["reason"], views_left=0, last_free=False)
     vid = (body.vendor_id or "").strip()
     if config.DEAD_END_FIXES:
         vid = dead_ends.real_id(vid) or ""      # the page can send the literal "undefined" when its variable is unset

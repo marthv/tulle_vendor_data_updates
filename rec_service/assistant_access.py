@@ -1,26 +1,26 @@
-"""Who has the AI Assistant once it is Forever-only for new buyers (owner decision 2026-12-13).
+"""Who has Tulle Assistant once it is Forever-only for new buyers (owner decisions 2026-12-13).
 
-ONE function answers it for every route: has_assistant(user). It returns True (carry on with the route's own rules,
-exactly as before) or False (the route answers with refusal()). With the switch off - REC_ASSISTANT_FOREVER_ONLY unset
-or 0, or REC_ASSISTANT_FOREVER_ONLY_FROM missing / not a date - it returns True at once, reads nothing and changes
-nothing, so today's behaviour is byte-for-byte unchanged.
+verdict(user) -> (allowed, reason code) is the ONE answer every route uses (has_assistant = its first part). With both
+switches off it returns (True, "") at once, reads nothing, changes nothing: today's behaviour byte for byte.
 
-The rule when on (cutoff = REC_ASSISTANT_FOREVER_ONLY_FROM):
-  1. an account in REC_ASSISTANT_ALWAYS_USER_IDS (internal / test)        -> yes
-  2. forever_access_purchased                                             -> yes (an upgrade is yes the moment it lands)
-  3. no active plan (a free couple, or a plan that ended)                 -> yes: the route's existing free rules apply
-  4. an active 1 / 4 week (or other timed) plan, from the payment log (Xano table 16: Time_of_Payment, Type):
-       - no payment at or after the cutoff              -> yes (everything still running was paid for before it)
-       - payments at or after the cutoff, none before   -> no
-       - both                                           -> yes until the time paid for BEFORE the cutoff would have
-                                                           ended (pre-cutoff payments stacked end to end, capped at the
-                                                           real access date). A renewal after the cutoff therefore
-                                                           never cuts off time already paid for.
-       - a pre-cutoff payment whose length cannot be read, or the log cannot be read -> yes (fail open: a paying couple
-         is never cut off by a data problem)
-  5. active access and NO payment on file (free weeks, the December 2025 accounts): REC_ASSISTANT_UNPAID_ACCESS.
-The server only ever sees the account row from auth/me (access date, Forever flag, total_amount_paid, created_at ...)
-plus table 16; there is no "last payment" field on the account, which is why table 16 is read.
+Switches: REC_ASSISTANT_MEMBERS_ONLY (no cutoff needed) and REC_ASSISTANT_FOREVER_ONLY + REC_ASSISTANT_FOREVER_ONLY_FROM
+(ISO time WITH a UTC offset; a bare date or time is rejected = Forever-only stays off, with a log line).
+Order of the rule:
+  1. REC_ASSISTANT_ALWAYS_USER_IDS (internal / test)                      -> yes
+  2. forever_access_purchased (checked first, never cached, never reads the log) -> yes at once (an upgrade included)
+  3. no active access (a free couple, or a plan that ended)               -> refused (assistant_members_only) only when
+     the members-only switch is on; otherwise yes (the route's own free rules apply)
+  4. active access, Forever-only switch on: read the payment log (Xano table 16), retried once; unreadable twice ->
+     refused with assistant_recheck (never cached). Only timed plans of 1, 2, 4, 6, 12, 24 weeks count; Forever rows
+     ("forever", "forever weeks", "gift_forever") are judged by the flag, other types ("database", "roadmap", anything
+     new) neither grant nor remove access (unknown ones are logged).
+       - no plan payment at or after the cutoff            -> yes (what is running was paid for before it)
+       - plan payments after the cutoff and none before    -> refused (assistant_forever_only)
+       - both                                              -> yes until the time paid for BEFORE the cutoff would have
+         ended (stacked end to end, capped at the real access date): a renewal never cuts off time already paid for.
+  5. active access, no plan payment on file (legacy accounts, the free week for a PDF) -> REC_ASSISTANT_UNPAID_ACCESS,
+     default "refuse"; "keep" reverses it.
+The account row from auth/me has no last-payment field, which is why table 16 is read.
 """
 import datetime as dt
 import re
@@ -30,13 +30,22 @@ import time
 import config
 import xano
 
-REASON = "assistant_forever_only"
-HEADLINE = "The AI Assistant comes with Forever"
-BODY = "The AI Assistant is part of the Forever plan. See the plans to add it."
+REASON = "assistant_forever_only"          # a short plan gained at or after the cutoff, or access with no purchase
+MEMBERS_ONLY = "assistant_members_only"    # a free couple (no active access) while REC_ASSISTANT_MEMBERS_ONLY is on
+RECHECK = "assistant_recheck"              # the payment log could not be read twice: not let in, asked to sign in again
+HEADLINE = "Tulle Assistant comes with Forever"
+BODY = "Tulle Assistant is part of the Forever plan. See the plans to add it."
 CTA = "See plans"
+RECHECK_TEXT = "Please sign out and sign back in to open the Assistant."
 
 _WEEKS = re.compile(r"^(\d{1,3})\s*weeks?$", re.I)
-_NOT_ACCESS = ("database", "roadmap")        # other products in the same log: they never gave Assistant access
+# Timed plans seen in the live payment log (read 2026-12-13, 1,694 rows): 1, 2, 4, 6, 12, 24 weeks. Only these grant or
+# remove short-plan time. Forever purchases (types "forever", "forever weeks", "gift_forever") are judged by the Forever
+# flag on the receiving account, never by the log row. Everything else ("database", "roadmap", anything new) neither
+# grants nor removes access, and an unknown one is logged.
+PLAN_WEEKS = (1, 2, 4, 6, 12, 24)
+_FOREVER_TYPES = ("forever", "forever weeks", "gift_forever")
+_OTHER_PRODUCTS = ("database", "roadmap")
 GRACE = dt.timedelta(days=1)                 # measured 2026-12-13: date_until_access = payment day + length + 1 day
 
 _CACHE = {}                                  # (user id, access date) -> (decided at, answer)
@@ -56,11 +65,18 @@ def cutoff():
     except ValueError:
         print("assistant_access: REC_ASSISTANT_FOREVER_ONLY_FROM is not an ISO time, feature stays off:", raw[:40])
         return None
-    return d if d.tzinfo else d.replace(tzinfo=dt.timezone.utc)
+    if d.tzinfo is None:
+        print("assistant_access: REC_ASSISTANT_FOREVER_ONLY_FROM has no UTC offset (use e.g. 2027-01-05T00:00:00-05:00 or ...Z), feature stays off:", raw[:40])
+        return None
+    return d
+
+
+def members_only():
+    return bool(config.ASSISTANT_MEMBERS_ONLY)
 
 
 def active():
-    return cutoff() is not None
+    return cutoff() is not None or members_only()
 
 
 def payments_for(user_id):
@@ -79,96 +95,125 @@ def payments_for(user_id):
 
 def _weeks(typ):
     m = _WEEKS.match((typ or "").strip())
-    return dt.timedelta(weeks=int(m.group(1))) if m else None
+    return dt.timedelta(weeks=int(m.group(1))) if m and int(m.group(1)) in PLAN_WEEKS else None
+
+
+def _plan_payments(rows):
+    """Only rows of a timed plan with a known length."""
+    out = []
+    for t, ty in rows:
+        low = (ty or "").strip().lower()
+        if _weeks(ty) is not None:
+            out.append((t, ty))
+        elif low not in _FOREVER_TYPES and low not in _OTHER_PRODUCTS:
+            print("assistant_access: payment type %r ignored (neither grants nor removes access)" % ty[:40])
+    return out
+
+
+def _log(user):
+    """The payment log, read twice at most. Raises when both reads fail."""
+    try:
+        return payments_for(user.get("id"))
+    except Exception as e:
+        print("assistant_access: payment log read failed, retrying once:", repr(e)[:160])
+    return payments_for(user.get("id"))
 
 
 def _decide(user, cut, now):
-    """(answer, why)."""
-    if xano._as_dt(user.get("date_until_access")) is None and not user.get("forever_access_purchased"):
-        return True, "no_plan"
+    """(answer, code). code is "" when yes, else the reason code the refusal carries."""
     try:
         uid = int(user.get("id"))
     except (TypeError, ValueError):
         uid = None
     if uid is not None and uid in config.ASSISTANT_ALWAYS_USER_IDS:
-        return True, "always_user"
-    if xano.has_forever(user):
-        return True, "forever"
-    if not xano.has_paid_access(user):
-        return True, "no_active_plan"
+        return True, ""
+    if xano.has_forever(user):                       # Forever never depends on the payment log
+        return True, ""
+    if not xano.has_paid_access(user):               # a free couple, or a plan that ended
+        return (not members_only()), (MEMBERS_ONLY if members_only() else "")
+    if cut is None:                                  # only the members-only switch is on
+        return True, ""
     until = xano._as_dt(user.get("date_until_access"))
     try:
-        pays = [(t, ty) for t, ty in payments_for(user.get("id")) if ty.lower() not in _NOT_ACCESS]
+        pays = _plan_payments(_log(user))
     except Exception as e:
-        print("assistant_access: payment log not readable, keeping access:", repr(e)[:160])
-        return True, "log_unreadable"
-    if not pays:
-        mode = config.ASSISTANT_UNPAID_ACCESS
-        if mode == "keep":
-            return True, "unpaid_keep"
-        if mode == "refuse":
-            return False, "unpaid_refuse"
-        made = xano._as_dt(user.get("created_at"))
-        return (made is None or made < cut), "unpaid_before_cutoff" if (made is None or made < cut) else "unpaid_after_cutoff"
+        print("assistant_access: payment log unreadable twice, refusing:", repr(e)[:160])
+        return False, RECHECK
+    if not pays:                                     # access with no purchase on file (free weeks, legacy accounts)
+        return (config.ASSISTANT_UNPAID_ACCESS == "keep"), ("" if config.ASSISTANT_UNPAID_ACCESS == "keep" else REASON)
     pre = [(t, ty) for t, ty in pays if t < cut]
     post = [(t, ty) for t, ty in pays if t >= cut]
     if not post:
-        return True, "paid_before_cutoff"
+        return True, ""
     if not pre:
-        return False, "paid_after_cutoff"
+        return False, REASON
     end = None
-    for t, ty in pre:                                   # pre-cutoff time, stacked end to end
-        d = _weeks(ty)
-        if d is None:
-            return True, "pre_cutoff_length_unknown"
-        end = (max(t, end) if end else t) + d
+    for t, ty in pre:                                # pre-cutoff time, stacked end to end
+        end = (max(t, end) if end else t) + _weeks(ty)
     end = end + GRACE
     if until is not None and end > until:
         end = until
-    return (end > now), "pre_cutoff_time_left" if end > now else "pre_cutoff_time_over"
+    return (end > now), ("" if end > now else REASON)
 
 
-def has_assistant(user, now=None):
-    """True = the route carries on with its own rules; False = answer with refusal(). Always True with the switch off."""
+def verdict(user, now=None):
+    """(allowed, code). Always (True, "") with both switches off."""
+    if not active():
+        return True, ""
+    if xano.has_forever(user):                        # never cached, never waits on the log: a Forever purchase counts at once
+        return True, ""
     cut = cutoff()
-    if cut is None:
-        return True
     now = now or dt.datetime.now(dt.timezone.utc)
-    key = (user.get("id"), str(user.get("date_until_access")), bool(user.get("forever_access_purchased")))
+    key = (user.get("id"), str(user.get("date_until_access")), bool(user.get("forever_access_purchased")),
+           cut is not None, members_only())
     t0 = time.time()
     with _LOCK:
         hit = _CACHE.get(key)
     if hit and t0 - hit[0] < CACHE_S:
-        return hit[1]
-    ans, why = _decide(user, cut, now)
-    with _LOCK:
-        if len(_CACHE) > 5000:
-            _CACHE.clear()
-        _CACHE[key] = (t0, ans)
+        return hit[1], hit[2]
+    ans, code = _decide(user, cut, now)
+    if code != RECHECK:                              # a failed read is never remembered
+        with _LOCK:
+            if len(_CACHE) > 5000:
+                _CACHE.clear()
+            _CACHE[key] = (t0, ans, code)
     if not ans:
-        print("assistant_access: refused user %s (%s)" % (user.get("id"), why))
-    return ans
+        print("assistant_access: refused user %s (%s)" % (user.get("id"), code))
+    return ans, code
 
 
-def refusal(user=None):
-    """The one refusal every route uses (or wraps). No prices, no figures: it is built from fixed text."""
-    return {"status": REASON, "reason": REASON, "assistant_locked": True, "paywall": True, "upsell": "forever",
+def has_assistant(user, now=None):
+    return verdict(user, now)[0]
+
+
+def message(code):
+    return RECHECK_TEXT if code == RECHECK else HEADLINE + ". " + BODY
+
+
+def refusal(user=None, code=REASON):
+    """The one refusal every route uses (or wraps). Fixed text: no prices, no figures."""
+    code = code or REASON
+    if code == RECHECK:
+        return {"status": code, "reason": code, "assistant_locked": True, "paywall": False, "headline": RECHECK_TEXT,
+                "body": RECHECK_TEXT, "cta": "", "forever": False, "has_access": bool(user and xano.has_paid_access(user))}
+    return {"status": code, "reason": code, "assistant_locked": True, "paywall": True, "upsell": "forever",
             "plan": "forever", "headline": HEADLINE, "body": BODY, "cta": CTA, "cta_target": "plans",
             "forever": False, "has_access": bool(user and xano.has_paid_access(user))}
 
 
-def locked_widget():
+def locked_widget(code=REASON):
     """The same refusal as a widget, for routes that answer with widgets (/rec/tool)."""
-    return {"type": "member_feature", "locked": True, "reason": REASON, "headline": HEADLINE, "body": BODY, "cta": CTA,
-            "cta_target": "plans"}
+    r = refusal(None, code)
+    return {"type": "member_feature", "locked": True, "reason": r["reason"], "headline": r["headline"], "body": r["body"],
+            "cta": r["cta"], "cta_target": r.get("cta_target", "")}
 
 
 def status_keys(user):
-    """Extra /rec/status keys, only while the switch is on (absent otherwise, so the off response is unchanged)."""
+    """Extra /rec/status keys, only while a switch is on (absent otherwise, so the off response is unchanged)."""
     if not active():
         return {}
-    ok = has_assistant(user)
-    return {"assistant_access": ok, "assistant_locked": not ok, **({"assistant_refusal": refusal(user)} if not ok else {})}
+    ok, code = verdict(user)
+    return {"assistant_access": ok, "assistant_locked": not ok, **({"assistant_refusal": refusal(user, code)} if not ok else {})}
 
 
 def clear_cache():
