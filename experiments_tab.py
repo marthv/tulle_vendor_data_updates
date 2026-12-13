@@ -374,14 +374,29 @@ def _short(text, limit):
     return t if len(t) <= limit else t[:limit].rsplit(" ", 1)[0] + "..."
 
 
+def _pending(notes, synced_through):
+    """A recorded call not yet filed in the registry, for ANY test (the engine's own decision_pending ignores tests whose
+    status is "running")."""
+    n = __import__("experiments_brief").recorded_call(notes, synced_through)
+    return {"call": n.get("call"), "author": n.get("author"), "ts": n.get("ts")} if n else None
+
+
+def _fresh_notes(exp_id):
+    """The engine's notes for one test, uncached, or None when they cannot be read."""
+    import requests
+    from urllib.parse import quote
+    try:
+        r = requests.get(f"{ENGINE_URL}/experiments/{quote(str(exp_id), safe='')}/notes", headers={"X-Exp-Key": ENGINE_KEY}, timeout=6)
+        return r.json().get("notes") or [] if r.status_code == 200 else None
+    except Exception:  # noqa: BLE001
+        return None
+
+
 def calls_due(registry, snapshot=None, today=None):
     """Running tests whose review date has passed, most overdue first. Each: id, name, days_over, bar, latest, pending.
     `pending` is the engine's recorded-but-not-yet-in-the-registry decision for that test, if any."""
     today = today or dt.date.today()
-    pending = {}
-    for r in ((snapshot or {}).get("experiments") or []):
-        if isinstance(r, dict) and r.get("id") and r.get("decision_pending"):
-            pending[str(r["id"])] = r["decision_pending"]
+    notes_by_id = (snapshot or {}).get("notes_by_id") or {}
     out = []
     for e in (registry or {}).get("experiments", []):
         if str(e.get("status") or "").lower() not in ("live", "running"):
@@ -394,7 +409,7 @@ def calls_due(registry, snapshot=None, today=None):
         out.append({"id": e.get("id"), "name": e.get("name") or e.get("id"), "days_over": (today - rv).days,
                     "bar": (e.get("goal") or "").strip() or "No success bar written down.",
                     "latest": (f"{last.get('date', '')}: {last.get('note', '')}".strip(": ") if last else "No reading recorded yet."),
-                    "pending": pending.get(str(e.get("id")))})
+                    "pending": _pending(notes_by_id.get(e.get("id")), e.get("notes_synced_through"))})
     out.sort(key=lambda x: -x["days_over"])
     return out
 
@@ -452,6 +467,14 @@ def render_calls_due(registry, snapshot, can_write, author):
                     if err:
                         st.error(err)
                     else:
+                        # a second, different call must not be saved while one is waiting: look again, fresh, just before saving
+                        fresh = _fresh_notes(key)
+                        if fresh is None:
+                            st.error("Could not check for an earlier call, so nothing was saved. Try again.")
+                            continue
+                        if _pending(fresh, next((e.get("notes_synced_through") for e in (registry or {}).get("experiments", []) if str(e.get("id")) == key), None)):
+                            _engine_snapshot.clear()
+                            st.rerun()
                         ok, error = _post_note(key, body)
                         if ok:
                             st.rerun()

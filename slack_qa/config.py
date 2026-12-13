@@ -553,5 +553,10 @@ def meta_ads_token() -> str:           # META_ADS_TOKEN: a read-only (ads_read) 
     return _s("META_ADS_TOKEN")
 
 
+def meta_api_version() -> str:         # META_API_VERSION. Default v25.0 = the latest Marketing API version in Meta's own version table
+    return _s("META_API_VERSION", "v25.0")    # (developers.facebook.com/docs/graph-api/changelog/versions, read 2026-12-13; that page also lists Graph API v26.0
+                                              # and a docs example uses v27.0, so check it again before relying on this)
+
+
 def meta_ad_account_id() -> str:       # META_AD_ACCOUNT_ID: digits only or act_<digits>
     return _s("META_AD_ACCOUNT_ID")

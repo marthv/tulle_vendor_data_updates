@@ -298,7 +298,11 @@ def compose_compact(token, health_text, now_ms=None):
         import experiments_brief
         if os.environ.get("DAILY_EXPERIMENTS_SHORT", "").strip().lower() in ("1", "true", "yes", "on"):
             # owner 2026-12-13: the long block and the calls list are replaced by <= 6 lines. OFF = today's block.
-            out += ["", experiments_brief.short_block(now_ms)]
+            import json as _json
+            with open(experiments_brief.REGISTRY, encoding="utf-8") as _f:
+                _reg = _json.load(_f)
+            _ids = [x[2] for x in experiments_brief.due_calls(_reg, experiments_brief._day(now_ms))]
+            out += ["", experiments_brief.short_block(now_ms, registry=_reg, recorded=experiments_brief.engine_recorded(_ids, _reg))]
         else:
             out += ["", experiments_brief.block(token, now_ms)]
     except Exception as e:

@@ -312,3 +312,71 @@ def test_a_sweep_started_by_another_approver_goes_to_the_ops_chat_and_they_get_o
     said.clear()
     ds.command(bot, "sweep duplicates", {"channel": DM, "user": OWNER, "ts": "1"})
     assert "this chat" in said[0][1]
+
+
+# ---- review fixes: whole-day windows, Meta version, honest failure messages, cost range -------------------------------------
+def test_windows_are_seven_whole_utc_days_that_never_share_a_day():
+    this, prev = funnels.windows(NOW_MS)                    # Monday 14:00 UTC
+    assert this[1] - this[0] == 7 * DAY and prev[1] - prev[0] == 7 * DAY and prev[1] == this[0]
+    assert this[1] % DAY == 0 and this[1] <= NOW_MS         # ends at midnight: today is not in it
+    assert funnels._day(this[0]) == "2026-12-07" and funnels._day(this[1] - 1) == "2026-12-13"
+    assert funnels._day(prev[0]) == "2026-11-30" and funnels._day(prev[1] - 1) == "2026-12-06"
+
+
+def test_meta_and_brevo_are_asked_for_exactly_seven_inclusive_days_and_the_two_calls_do_not_overlap():
+    seen = []
+
+    class H:
+        def get(self, url, **k):
+            seen.append((url, k["params"]))
+            return types.SimpleNamespace(status_code=200, json=lambda: {"data": []})
+    this, prev = funnels.windows(NOW_MS)
+    funnels.fetch_meta("T", "123", this, http=H())
+    funnels.fetch_meta("T", "123", prev, http=H())
+    import json as _j
+    r = [_j.loads(p["time_range"]) for _, p in seen]
+    assert r == [{"since": "2026-12-07", "until": "2026-12-13"}, {"since": "2026-11-30", "until": "2026-12-06"}]
+    funnels.fetch_brevo("K", this, http=type("B", (), {"get": lambda s, u, **k: seen.append((u, k["params"])) or types.SimpleNamespace(status_code=200, json=lambda: {})})())
+    assert seen[-1][1] == {"startDate": "2026-12-07", "endDate": "2026-12-13"}
+
+
+def test_meta_version_is_a_setting_with_a_documented_default(monkeypatch):
+    monkeypatch.delenv("META_API_VERSION", raising=False)
+    assert config.meta_api_version() == "v25.0"
+    seen = {}
+
+    class H:
+        def get(self, url, **k):
+            seen["url"] = url
+            return types.SimpleNamespace(status_code=200, json=lambda: {"data": []})
+    this, _ = funnels.windows(NOW_MS)
+    funnels.fetch_meta("T", "123", this, http=H())
+    assert "/v25.0/act_123/insights" in seen["url"]
+    monkeypatch.setenv("META_API_VERSION", "v26.0")
+    funnels.fetch_meta("T", "123", this, http=H())
+    assert "/v26.0/" in seen["url"]
+
+
+def test_cost_per_sign_up_is_never_one_firm_number_when_the_low_end_is_zero():
+    users = [user(1, 2, landing_page="https://x/lp/ny/"), user(2, 2, landing_page="https://x/lp/ny/")]     # no tag at all: low 0, high 2
+    t = funnels.build_ads(users, [], NOW_MS, meta=({"spend": 300.0, "link_clicks": 9}, {"spend": 0.0, "link_clicks": 0}))
+    assert "Sign-ups from ads: 0 to 2" in t and "Cost per sign-up: at least $150.00" in t and "$150.00 to" not in t
+    t0 = funnels.build_ads([], [], NOW_MS, meta=({"spend": 300.0, "link_clicks": 9}, None))
+    assert "no sign-ups matched to ads" in t0
+
+
+def test_a_failed_call_says_could_not_reach_not_key_missing(monkeypatch):
+    monkeypatch.setenv("WEEKLY_AD_FUNNEL", "1")
+    monkeypatch.setenv("WEEKLY_EMAIL_FUNNEL", "1")
+    monkeypatch.setenv("WEEKLY_FUNNEL_CHANNEL", TEAM)
+    for k, v in (("AD_FUNNEL_META", "1"), ("META_ADS_TOKEN", "T"), ("META_AD_ACCOUNT_ID", "123"), ("EMAIL_FUNNEL_BREVO", "1"), ("BREVO_API_KEY", "K")):
+        monkeypatch.setenv(k, v)
+
+    class Down:
+        def get(self, *a, **k):
+            raise RuntimeError("down")
+    bot = FunnelBot()
+    assert funnels.run_ads(bot, NOW_MS, http=Down()) == "ads:ok" and funnels.run_email(bot, NOW_MS, http=Down()) == "email:ok"
+    assert "could not reach Meta" in bot.posts[0][1] and "missing" not in bot.posts[0][1].split("_How")[0]
+    assert "could not reach Brevo" in bot.posts[1][1] and "key is missing" not in bot.posts[1][1]
+    assert "UTC" in bot.posts[0][1] and "UTC" in bot.posts[1][1]

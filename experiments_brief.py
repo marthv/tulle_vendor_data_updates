@@ -365,7 +365,7 @@ def short_name(name, limit=48):
 
 
 def due_calls(registry, today):
-    """[(days_overdue, short name)] for every running test whose review date has passed, most overdue first."""
+    """[(days_overdue, short name, id)] for every running test whose review date has passed, most overdue first."""
     t = dt.datetime.strptime(today, "%Y-%m-%d")
     out = []
     for e in registry.get("experiments", []):
@@ -373,23 +373,58 @@ def due_calls(registry, today):
             continue
         review = (e.get("review_date") or "")[:10]
         if review and review <= today:
-            out.append(((t - dt.datetime.strptime(review, "%Y-%m-%d")).days, short_name(e.get("name") or e.get("id"))))
+            out.append(((t - dt.datetime.strptime(review, "%Y-%m-%d")).days, short_name(e.get("name") or e.get("id")), e.get("id")))
     out.sort(key=lambda x: -x[0])
     return out
 
 
-def short_block(now_ms, registry=None, dash_url=None):
-    """At most 6 lines: tests running, calls due, the 3 most overdue (one short line each), one link."""
+def recorded_call(notes, synced_through=None):
+    """The latest decision note newer than the registry's notes_synced_through (a call recorded in the tab but not yet
+    written into the registry), or None. Any lifecycle: a test whose status is "running" counts too."""
+    sync = str(synced_through or "")[:10]
+    for n in reversed(notes or []):
+        if n.get("kind") != "decision" or not n.get("call"):
+            continue
+        if sync and str(n.get("ts") or "")[:10] <= sync:
+            return None
+        return n
+    return None
+
+
+def engine_recorded(ids, registry, http=None):
+    """Set of experiment ids that already have a recorded, unfiled call, read from the engine's notes endpoint. Best effort:
+    no engine settings or any failure -> None (the caller then counts every overdue test as due)."""
+    url, key = (os.environ.get("EXP_ENGINE_URL") or "").rstrip("/"), os.environ.get("EXP_API_KEY") or ""
+    if not url or not key:
+        return None
+    http = http or requests
+    sync = {e.get("id"): e.get("notes_synced_through") for e in registry.get("experiments", [])}
+    out = set()
+    try:
+        for i in ids:
+            r = http.get("%s/experiments/%s/notes" % (url, requests.utils.quote(str(i), safe="")), headers={"X-Exp-Key": key}, timeout=6)
+            if r.status_code != 200:
+                return None
+            if recorded_call(r.json().get("notes"), sync.get(i)):
+                out.add(i)
+    except Exception:
+        return None
+    return out
+
+
+def short_block(now_ms, registry=None, dash_url=None, recorded=None):
+    """At most 6 lines: tests running, calls due, the 3 most overdue (one short line each), one link.
+    recorded = ids whose call is already recorded in the tab: they are not counted as due."""
     if registry is None:
         import json
         with open(REGISTRY, encoding="utf-8") as f:
             registry = json.load(f)
     running = sum(1 for e in registry.get("experiments", []) if (e.get("status") or "").lower() in LIVE_STATUSES)
-    due = due_calls(registry, _day(now_ms))
+    due = [d for d in due_calls(registry, _day(now_ms)) if d[2] not in (recorded or ())]
     url = (dash_url or os.environ.get("DASH_URL") or DASH_DEFAULT).rstrip("/")
     plural = lambda n, w: "%d %s%s" % (n, w, "" if n == 1 else "s")
     lines = ["*Experiments*", "\u2022 %s running. %s." % (plural(running, "test"), ("%s due" % plural(len(due), "call")) if due else "No calls due")]
-    for days, name in due[:3]:
+    for days, name, _id in due[:3]:
         lines.append("\u2022 %s (%s overdue)" % (name, plural(days, "day")) if days > 0 else "\u2022 %s (due today)" % name)
     lines.append("<%s|Make the calls in the Experiments tab>" % url)
     return "\n".join(lines)

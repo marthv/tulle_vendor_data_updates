@@ -32,13 +32,16 @@ USER_TABLE, PAY_TABLE = 1, 16
 AD_SOURCES = {"meta", "ig", "fb", "facebook", "instagram"}
 AD_MEDIUMS = {"paid_social", "paid-social", "paid", "cpc"}
 BREVO_URL = "https://api.brevo.com/v3/smtp/statistics/aggregatedReport"
-META_URL = "https://graph.facebook.com/v21.0/act_{acct}/insights"
+META_URL = "https://graph.facebook.com/{version}/act_{acct}/insights"
+FAILED = "failed"           # a key is set but the call did not work: the message says "could not reach", not "key missing"
 
 
 # ---- windows and small formatting helpers -------------------------------------------------------------------------------
 def windows(now_ms: int) -> tuple[tuple[int, int], tuple[int, int]]:
-    """(this week, the week before): the last 7 x 24 h and the 7 x 24 h before that."""
-    return (now_ms - 7 * DAY, now_ms), (now_ms - 14 * DAY, now_ms - 7 * DAY)
+    """(this week, the week before): 7 whole UTC days each, ending at the last midnight (today is not counted), and the 7
+    whole days before that. Half-open [start, end): the two never share a day."""
+    today = now_ms - now_ms % DAY
+    return (today - 7 * DAY, today), (today - 14 * DAY, today - 7 * DAY)
 
 
 def _day(ms: int) -> str:
@@ -131,9 +134,9 @@ def fetch_meta(token: str, account: str, win: tuple[int, int], http=None) -> dic
     acct = str(account).replace("act_", "").strip()
     if not token or not acct.isdigit():
         return None
-    since, until = _day(win[0]), _day(win[1] - 1)
+    since, until = _day(win[0]), _day(win[1] - 1)       # inclusive dates: 7 whole days
     try:
-        r = http.get(META_URL.format(acct=acct), timeout=30, headers={"Authorization": f"Bearer {token}"},
+        r = http.get(META_URL.format(acct=acct, version=config.meta_api_version()), timeout=30, headers={"Authorization": f"Bearer {token}"},
                      params={"fields": "spend,inline_link_clicks", "time_range": f'{{"since":"{since}","until":"{until}"}}', "level": "account"})
         if r.status_code != 200:
             log.warning("meta insights -> HTTP %s", r.status_code)
@@ -150,20 +153,24 @@ def build_ads(users, pays, now_ms: int, meta=None) -> str:
     """meta = (this week, week before) dicts from fetch_meta, or None when Meta is not connected."""
     this, prev = windows(now_ms)
     a, b = ad_numbers(users, pays, this), ad_numbers(users, pays, prev)
-    lines = [f"*Ads: last 7 days* ({_label(this)}), against the week before"]
-    cur_m, prev_m = (meta or (None, None))
+    lines = [f"*Ads: last 7 days* ({_label(this)}, whole days), against the week before"]
+    cur_m, prev_m = (meta if isinstance(meta, tuple) else (None, None))
     if cur_m is not None:
         lines.append(f"• Spent: {money(cur_m['spend'])} {vs(cur_m['spend'], None if prev_m is None else prev_m['spend'], money)}")
         lines.append(f"• Link clicks: {cur_m['link_clicks']:,} {vs(cur_m['link_clicks'], None if prev_m is None else prev_m['link_clicks'], lambda v: f'{v:,}')}")
+    elif meta == FAILED:
+        lines.append("• Spent and link clicks: could not reach Meta this time (the token is set, the call failed)")
     else:
         lines.append("• Spent and link clicks: not connected yet (the Meta ads token is missing)")
     lines.append(f"• Sign-ups from ads: {rng(*a['signups'])} {vs_range(*b['signups'])}")
     if cur_m is not None and cur_m["spend"] > 0:
-        lo_hi = [cur_m["spend"] / n for n in a["signups"] if n]
-        if lo_hi:
-            lines.append(f"• Cost per sign-up: {rng(min(lo_hi), max(lo_hi), money2) if len(lo_hi) > 1 else money2(lo_hi[0])}")
-        else:
+        lo, hi = a["signups"]
+        if hi == 0:
             lines.append("• Cost per sign-up: no sign-ups matched to ads")
+        elif lo == 0:                       # the low end has no sign-ups, so there is no upper limit on the cost
+            lines.append(f"• Cost per sign-up: at least {money2(cur_m['spend'] / hi)} (no sign-up has an ad tag yet, so the top is unknown)")
+        else:
+            lines.append(f"• Cost per sign-up: {rng(cur_m['spend'] / hi, cur_m['spend'] / lo, money2)}")
     else:
         lines.append("• Cost per sign-up: needs the spend figure")
     lines.append(f"• People who paid: {rng(*a['payers'])} {vs_range(*b['payers'])}")
@@ -176,7 +183,8 @@ def build_ads(users, pays, now_ms: int, meta=None) -> str:
     lines.append("_How to read it: sign-ups and payers are matched by the ad tag saved on the account, so the low end counts "
                  "tagged accounts only and the high end adds people who came through an ad page without a tag. The payment log "
                  "has no Stripe session id, so a payer is matched to an account, not to one checkout; payers may have signed up "
-                 "earlier. Team accounts are left out. Tulle Bot (automated, read-only)._")
+                 "earlier. Days are UTC for sign-ups and payments; Meta's numbers use the ad account's own time zone. Team "
+                 "accounts are left out. Tulle Bot (automated, read-only)._")
     return "\n".join(lines)
 
 
@@ -215,8 +223,8 @@ def paid_this_week(users, pays, win) -> tuple[int, float]:
 def build_email(users, pays, now_ms: int, brevo=None) -> str:
     """brevo = (this week, week before) dicts from fetch_brevo, or None when Brevo is not connected."""
     this, prev = windows(now_ms)
-    cur, old = (brevo or (None, None))
-    lines = [f"*Email: last 7 days* ({_label(this)}), against the week before"]
+    cur, old = (brevo if isinstance(brevo, tuple) else (None, None))
+    lines = [f"*Email: last 7 days* ({_label(this)}, whole days), against the week before"]
     if cur is not None:
         def row(label, k, extra=""):
             o = None if old is None else old[k]
@@ -225,6 +233,8 @@ def build_email(users, pays, now_ms: int, brevo=None) -> str:
         lines += [row("Sent", "sent"), row("Delivered", "delivered"),
                   row("Opened", "opened", pct(cur["opened"], cur["delivered"])),
                   row("Clicked", "clicked", pct(cur["clicked"], cur["delivered"]))]
+    elif brevo == FAILED:
+        lines += ["• Sent, delivered, opened, clicked: could not reach Brevo this time (the key is set, the call failed)"]
     else:
         lines += ["• Sent, delivered, opened, clicked: not connected yet (the Brevo key is missing)"]
     n, rev = paid_this_week(users, pays, this)
@@ -232,7 +242,7 @@ def build_email(users, pays, now_ms: int, brevo=None) -> str:
     lines.append(f"• People who paid this week, from any source: {n} ({money(rev)}) {vs(n, n0)}")
     lines.append("• Paid because of an email: cannot be matched (nothing records which email led to a payment)")
     lines.append("_How to read it: opens and clicks count people, not events. Brevo's report covers the emails sent as "
-                 "transactional mail; campaigns and automations built inside Brevo are not included yet. Team accounts are left "
+                 "transactional mail; campaigns and automations built inside Brevo are not included yet. Days are UTC. Team accounts are left "
                  "out of the paid numbers. Tulle Bot (automated, read-only)._")
     return "\n".join(lines)
 
@@ -258,7 +268,7 @@ def run_ads(bot, now_ms: int, http=None) -> str:
         this, prev = windows(now_ms)
         m = (fetch_meta(config.meta_ads_token(), config.meta_ad_account_id(), this, http),
              fetch_meta(config.meta_ads_token(), config.meta_ad_account_id(), prev, http))
-        meta = m if m[0] is not None else None
+        meta = m if m[0] is not None else FAILED
     res = bot.slack.post_message(chan, build_ads(users, pays, now_ms, meta), sanitize=True)
     return "ads:ok" if res.get("ok") else f"ads:{res.get('error')}"
 
@@ -276,6 +286,6 @@ def run_email(bot, now_ms: int, http=None) -> str:
     if config.email_funnel_brevo() and config.brevo_api_key():
         this, prev = windows(now_ms)
         m = (fetch_brevo(config.brevo_api_key(), this, http), fetch_brevo(config.brevo_api_key(), prev, http))
-        brevo = m if m[0] is not None else None
+        brevo = m if m[0] is not None else FAILED
     res = bot.slack.post_message(chan, build_email(users, pays, now_ms, brevo), sanitize=True)
     return "email:ok" if res.get("ok") else f"email:{res.get('error')}"

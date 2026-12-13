@@ -52,7 +52,7 @@ def test_short_block_with_nothing_due():
 def test_daily_brief_uses_the_short_block_only_when_the_setting_is_on(monkeypatch):
     monkeypatch.setattr(daily_brief, "_get", lambda *a, **k: (_ for _ in ()).throw(RuntimeError("no network")))
     monkeypatch.setattr(eb, "block", lambda token, now_ms=None: "*Experiments*\nLONG BLOCK")
-    monkeypatch.setattr(eb, "short_block", lambda now_ms: "*Experiments*\nSHORT BLOCK")
+    monkeypatch.setattr(eb, "short_block", lambda now_ms, **k: "*Experiments*\nSHORT BLOCK")
     monkeypatch.delenv("DAILY_EXPERIMENTS_SHORT", raising=False)
     off = daily_brief.compose_compact("tok", "", NOW_MS)
     assert "LONG BLOCK" in off and "SHORT BLOCK" not in off
@@ -70,7 +70,7 @@ def test_calls_due_lists_only_running_tests_past_review_most_overdue_first_with_
 
 
 def test_a_recorded_decision_shows_as_pending_not_as_a_form():
-    snap = {"experiments": [{"id": "EXP-3", "decision_pending": {"call": "ship", "author": "Vivek"}}]}
+    snap = {"notes_by_id": {"EXP-3": [{"kind": "decision", "call": "ship", "author": "Vivek", "ts": "2026-12-13T10:00:00Z"}]}}
     items = {i["id"]: i for i in et.calls_due(REG, snap, today=TODAY)}
     assert items["EXP-3"]["pending"]["call"] == "ship" and items["EXP-1"]["pending"] is None
 
@@ -101,3 +101,35 @@ def test_the_body_passes_the_engines_own_validation():
         body, err = et.call_note(choice, "why", dt.date.today() + dt.timedelta(days=5), "Vivek", "call-EXP-1-x-2026-12-13")
         assert err is None
         assert notes.validate(body)["call"] == body["call"]
+
+
+def test_a_recorded_call_counts_for_a_running_status_test_and_a_synced_one_does_not():
+    n = [{"kind": "note", "ts": "2026-12-12T00:00:00Z"}, {"kind": "decision", "call": "shelve", "author": "V", "ts": "2026-12-13T10:00:00Z"}]
+    assert eb.recorded_call(n, None)["call"] == "shelve"
+    assert eb.recorded_call(n, "2026-12-13") is None            # the registry was updated on/after that day
+    assert eb.recorded_call(n, "2026-12-01")["call"] == "shelve"
+    assert eb.recorded_call([{"kind": "note"}], None) is None
+
+
+def test_short_block_does_not_count_a_test_with_a_recorded_call():
+    t = eb.short_block(NOW_MS, registry=REG, recorded={"EXP-2"})
+    assert "3 calls due" in t and "Save offer" not in t
+
+
+def test_engine_recorded_is_best_effort(monkeypatch):
+    monkeypatch.delenv("EXP_ENGINE_URL", raising=False)
+    assert eb.engine_recorded(["EXP-1"], REG) is None
+    monkeypatch.setenv("EXP_ENGINE_URL", "http://eng")
+    monkeypatch.setenv("EXP_API_KEY", "k")
+    import types
+
+    class H:
+        def get(self, url, **k):
+            notes = [{"kind": "decision", "call": "ship", "ts": "2026-12-13T1:00:00Z"}] if url.endswith("EXP-2/notes") else []
+            return types.SimpleNamespace(status_code=200, json=lambda: {"notes": notes})
+    assert eb.engine_recorded(["EXP-1", "EXP-2"], REG, http=H()) == {"EXP-2"}
+
+    class Bad:
+        def get(self, *a, **k):
+            raise RuntimeError("down")
+    assert eb.engine_recorded(["EXP-1"], REG, http=Bad()) is None
