@@ -1078,7 +1078,7 @@ class Interactions:
         self.slack.update_message(p["channel"], p["ts"], text, blocks)
 
 
-def post_proposal(slack, store: Store, channel: str, p: dict, thread_ts: str | None = None, xano=None) -> dict:
+def post_proposal(slack, store: Store, channel: str, p: dict, thread_ts: str | None = None, xano=None, notify: bool = False) -> dict:
     """Post a freshly created proposal's card and remember where it lives. A card that fails to post becomes
     post_failed: never shown, so it neither blocks a later re-proposal nor counts against a daily cap."""
     if p is None:
@@ -1091,7 +1091,8 @@ def post_proposal(slack, store: Store, channel: str, p: dict, thread_ts: str | N
     text, blocks = cards.render(p)
     problems = cards.validate(blocks)
     res = {"ok": False, "error": "invalid_blocks"} if problems else \
-        slack.post_blocks(channel, text, blocks, thread_ts=thread_ts)
+        (slack.post_blocks(channel, text, blocks, thread_ts=thread_ts, notify=True) if notify else
+         slack.post_blocks(channel, text, blocks, thread_ts=thread_ts))
     if problems:
         log.error("card %s invalid: %s", p["id"], problems)
     if res.get("ok"):

@@ -99,7 +99,11 @@ class Slack:
         return data
 
     # --- write ------------------------------------------------------------------------------------
-    def post_message(self, channel: str, text: str, thread_ts: str | None = None, sanitize: bool = False) -> dict:
+    def post_message(self, channel: str, text: str, thread_ts: str | None = None, sanitize: bool = False, notify: bool = False) -> dict:
+        if notify:                         # OPS_NOTIFY_USER: one mention, only in the ops chat; unset = text unchanged
+            import config
+            m = config.notify_mention(channel)
+            text = f"{m} {text}" if m else text
         if sanitize:                       # v2 features (roll-up, dedupe header): emails never leave the bot
             from sanitize import scrub
             text = scrub(text)
@@ -108,8 +112,16 @@ class Slack:
             params["thread_ts"] = thread_ts
         return self._call("chat.postMessage", http="POST", **params)
 
-    def post_blocks(self, channel: str, text: str, blocks: list[dict], thread_ts: str | None = None) -> dict:
+    def post_blocks(self, channel: str, text: str, blocks: list[dict], thread_ts: str | None = None, notify: bool = False) -> dict:
         from sanitize import scrub
+        if notify:                         # the mention goes in the text AND the first block's text, so Slack notifies and the message shows it
+            import config
+            m = config.notify_mention(channel)
+            if m:
+                text = f"{m} {text}"
+                first = blocks[0] if blocks else None
+                if isinstance(first, dict) and isinstance(first.get("text"), dict) and "text" in first["text"]:
+                    blocks = [dict(first, text=dict(first["text"], text=f"{m} {first['text']['text']}"))] + list(blocks[1:])
         text, blocks = scrub(text), scrub(blocks)           # the Slack-send boundary for cards and Details
         params = {"channel": channel, "text": text, "blocks": blocks, "unfurl_links": False, "unfurl_media": False}
         if thread_ts:

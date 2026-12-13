@@ -1087,7 +1087,7 @@ class Bot:
                 return "dedupe:cooldown"
             if n:
                 self.store.set_meta("dedupe_ondemand_at", _t.time())
-            self.post(channel, f"Starting a duplicate scan; suggestions will land in <#{config.dedupe_channel()}>." if n else
+            self.post(channel, f"Starting a duplicate scan; suggestions will land in {config.place_text(config.dedupe_channel())}." if n else
                       "Counting possible duplicates (no cards will be posted)…", reply_ts, footer=False)
             from scheduler import run_dedupe
             # owner 2026-11-22: an on-demand scan looks at EVERY vendor (the nightly job's "only vendors added since

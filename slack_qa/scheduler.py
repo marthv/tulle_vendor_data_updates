@@ -8,6 +8,8 @@ service runs one uvicorn worker, and "done for <day>" markers on the volume stop
   rollup   daily at ROLLUP_HOUR_UTC (ROLLUP_ENABLED=1 + FEEDBACK_CHANNEL).
   trends   weekly on TREND_DIGEST_DOW at TREND_DIGEST_HOUR_UTC: read-only #feedback trend digest to
            TREND_DIGEST_CHANNEL (never posts if unset).
+  funnels  weekly on FUNNEL_DOW at FUNNEL_HOUR_UTC: the email funnel (WEEKLY_EMAIL_FUNNEL=1) and the ad funnel
+           (WEEKLY_AD_FUNNEL=1) to WEEKLY_FUNNEL_CHANNEL. Both off by default.
 """
 from __future__ import annotations
 
@@ -55,10 +57,14 @@ def run_dedupe(bot, now: datetime | None = None, mode: str | None = None, max_ca
     if not props:
         log.info("dedupe %s: %s", mode, res["note"])
         return f"dedupe:{mode}:0"
-    head = bot.slack.post_message(channel, (
+    head_text = (
         f"*Duplicate vendors: {len(props)} suggestion{'s' if len(props) != 1 else ''}* ({mode} scan, "
         f"{res['groups']} possible groups in total). Each card says what would move and why; nothing changes until "
-        f"someone approves it.\n_Tulle Bot (automated)._"), sanitize=True)
+        f"someone approves it.\n_Tulle Bot (automated)._")
+    if config.notify_mention(channel):             # OPS_NOTIFY_USER: one mention on the batch's first message, none on its cards
+        head = bot.slack.post_message(channel, head_text, sanitize=True, notify=True)
+    else:
+        head = bot.slack.post_message(channel, head_text, sanitize=True)
     thread = head.get("ts") if head.get("ok") else None
     posted = [p["id"] for p in props if post_proposal(bot.slack, bot.store, channel, p, thread_ts=thread).get("ok")]
     ok = len(posted)
@@ -104,6 +110,16 @@ class Scheduler:
             except Exception:  # noqa: BLE001
                 log.exception("trend digest failed")
                 out.append("trends:error")
+        for job, flag, fn in (("funnel_email", config.weekly_email_funnel, "run_email"), ("funnel_ads", config.weekly_ad_funnel, "run_ads")):
+            if (flag() and config.funnel_channel() and now.weekday() == config.funnel_dow()
+                    and due(store, job, config.funnel_hour_utc(), now)):
+                mark(store, job, now)                  # mark first: a crash must not repeat the message every 5 minutes
+                try:
+                    import funnels
+                    out.append(getattr(funnels, fn)(self.bot, int(now.timestamp() * 1000)))
+                except Exception:  # noqa: BLE001
+                    log.exception("%s failed", job)
+                    out.append(f"{job}:error")
         if out:
             log.info("scheduler: %s", out)
         return out

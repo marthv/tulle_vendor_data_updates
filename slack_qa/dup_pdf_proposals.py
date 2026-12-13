@@ -296,7 +296,7 @@ class DupPdfProposals:
                              key=pr["key"], source="dup_pdf_proposals")
             if p is None:                              # already proposed, applied or answered: never again
                 continue
-            res = post_proposal(self.slack, store, channel, p)
+            res = post_proposal(self.slack, store, channel, p, notify=True) if config.notify_gate(channel) else post_proposal(self.slack, store, channel, p)
             if res.get("ok"):
                 posted.append(d.group.vendor_id)
             else:
@@ -363,7 +363,10 @@ class DupPdfProposals:
         store._log({"event": "auto_hide", "id": pid, "key": key, "vendor_id": d.group.vendor_id, "hide": [h.get("pdf_id") for h in payload["hide"]],
                     "keep": payload["keep"].get("pdf_id"), "outcome": to, "dry_run": dry})
         p = store.get(pid)
-        res_post = post_proposal(self.slack, store, channel, p)
+        if to in ("applied", "failed", "unknown") and config.notify_gate(channel):     # something happened (or needs a person): one mention
+            res_post = post_proposal(self.slack, store, channel, p, notify=True)
+        else:
+            res_post = post_proposal(self.slack, store, channel, p)
         if not res_post.get("ok"):
             log.warning("dup pdf auto-hide message for %s not posted: %s", d.group.vendor_id, res_post.get("error"))
         return True

@@ -157,8 +157,55 @@ def merge_secret() -> str:             # XANO_MERGE_SECRET: that endpoint's `sec
     return _s("XANO_MERGE_SECRET")
 
 
+def ops_cards_channel() -> str:        # OPS_CARDS_CHANNEL (owner 2026-12-13): where merge cards, repeated-PDF cards, their "done" notes, the weekly
+    return _s("OPS_CARDS_CHANNEL")     # "Duplicate vendors" notice and the sweep summary/review lists go. Empty (default) = each keeps its own channel.
+                                       # Set it to the owner's bot DM id (D098L487ZNZ). It only MOVES a feature that is already on; it never turns one on.
+
+
+def route_ops(base: str) -> str:
+    """The channel an ops card feature posts to: its own setting, or OPS_CARDS_CHANNEL when that is set. A feature whose own
+    channel is empty stays off (empty in, empty out)."""
+    return ops_cards_channel() if base and ops_cards_channel() else base
+
+
+def is_dm(channel: str) -> bool:
+    return bool(channel) and str(channel).startswith("D")
+
+
+def place_text(channel: str) -> str:
+    """How a person is told where something will land: a link for a channel, plain words for a private chat."""
+    return "the owner's private chat with me (not this channel)" if is_dm(channel) else f"<#{channel}>"
+
+
+def ops_notify_user() -> str:          # OPS_NOTIFY_USER (owner 2026-12-13): a Slack user id. Unset = today's behaviour, byte for byte.
+    u = _s("OPS_NOTIFY_USER")           # Messages in a bot DM do not notify, so a few ops messages carry one <@id> mention of this person.
+    return u if re.fullmatch(r"[UW][A-Z0-9]{2,}", u) else ""
+
+
+def notify_mention(channel: str) -> str:
+    """'<@ID>' only when OPS_NOTIFY_USER is set AND the destination is OPS_CARDS_CHANNEL; '' otherwise (never in a team channel)."""
+    u, ops = ops_notify_user(), ops_cards_channel()
+    return f"<@{u}>" if u and ops and channel == ops and is_dm(ops) else ""      # a direct message only: a channel (C or G) never gets one
+
+
+_GATE = {"t": 0.0}
+GATE_SECONDS = 30 * 60
+
+
+def notify_gate(channel: str) -> bool:
+    """For standalone cards (duplicate-PDF cards, automatic hides): True at most once per 30 minutes, kept in memory. Only the caller that gets True adds the mention."""
+    import time
+    if not notify_mention(channel):
+        return False
+    now = time.time()
+    if now - _GATE["t"] < GATE_SECONDS:
+        return False
+    _GATE["t"] = now
+    return True
+
+
 def dedupe_channel() -> str:           # DEDUPE_CHANNEL: where merge suggestions are posted. Empty = scan never posts
-    return _s("DEDUPE_CHANNEL")
+    return route_ops(_s("DEDUPE_CHANNEL"))
 
 
 def dedupe_max_cards() -> int:         # DEDUPE_MAX_CARDS: suggestions per post (hard max 10). 0 = no scan cards at all
@@ -285,7 +332,8 @@ def feedback_venue_requests() -> bool:  # FEEDBACK_VENUE_REQUESTS=0 turns off th
 
 
 def trend_digest_channel() -> str:     # TREND_DIGEST_CHANNEL: where the weekly #feedback trend digest goes. Empty = off
-    return _s("TREND_DIGEST_CHANNEL")
+    base = _s("TREND_DIGEST_CHANNEL")
+    return _s("FEEDBACK_TRENDS_CHANNEL") if base and _s("FEEDBACK_TRENDS_CHANNEL") else base   # FEEDBACK_TRENDS_CHANNEL (2026-12-13) moves it, never turns it on
 
 
 def trend_digest_dow() -> int:         # 0=Mon .. 6=Sun (UTC)
@@ -452,7 +500,7 @@ def dup_pdf_slack() -> bool:           # DUP_PDF_PROPOSALS_SLACK=1 -> the bot po
 
 
 def dup_pdf_channel() -> str:          # DUP_PDF_PROPOSALS_CHANNEL: where the cards go. No default: empty = never posts.
-    return _s("DUP_PDF_PROPOSALS_CHANNEL")
+    return route_ops(_s("DUP_PDF_PROPOSALS_CHANNEL"))      # OPS_CARDS_CHANNEL moves it (see ops_cards_channel)
 
 
 def dup_pdf_max_per_run() -> int:      # cards per run (a flood guard)
@@ -473,3 +521,69 @@ def dup_pdf_auto_hide_daily_cap() -> int:   # at most this many automatic hides 
 
 def pdf_hide_dry_run() -> bool:        # PDF_HIDE_DRY_RUN: stays on until a single-listing PDF-hide endpoint exists (see dup_pdf_proposals.py)
     return _dry("PDF_HIDE_DRY_RUN")
+
+
+# --- automatic PDF fingerprints for table 10 (fingerprint_fill.py, owner 2026-12-13) --------------------------------
+def pdf_fingerprint_fill() -> bool:    # PDF_FINGERPRINT_FILL=1 -> fill drive_md5 / drive_size / drive_file_id on table-10 rows that lack them. OFF by default.
+    return _flag("PDF_FINGERPRINT_FILL", False)
+
+
+def pdf_fingerprint_dry_run() -> bool:  # PDF_FINGERPRINT_DRY_RUN=0 -> really write. Fails closed: unset / a typo = read and log only.
+    return _dry("PDF_FINGERPRINT_DRY_RUN")
+
+
+def pdf_fingerprint_interval_h() -> float:   # hours between runs
+    return _f("PDF_FINGERPRINT_INTERVAL_H", 6.0)
+
+
+def pdf_fingerprint_max_per_run() -> int:    # rows read (and written) per run
+    return max(0, int(_f("PDF_FINGERPRINT_MAX_PER_RUN", 25)))
+
+
+def upload_compare_stored_md5() -> bool:     # UPLOAD_COMPARE_STORED_MD5=1 -> the upload check also looks the file's md5 up in table 10's stored fingerprints, all venues. OFF by default.
+    return _flag("UPLOAD_COMPARE_STORED_MD5", False)
+
+# --- weekly funnel messages for the team channel (funnels.py, owner 2026-12-13). Both OFF by default. ------------------
+def funnel_channel() -> str:           # WEEKLY_FUNNEL_CHANNEL: where both funnel messages go (the team channel, C06UB2V74GG). Empty = neither posts.
+    return _s("WEEKLY_FUNNEL_CHANNEL")
+
+
+def weekly_email_funnel() -> bool:     # WEEKLY_EMAIL_FUNNEL=1 -> the weekly email funnel message
+    return _flag("WEEKLY_EMAIL_FUNNEL", False)
+
+
+def weekly_ad_funnel() -> bool:        # WEEKLY_AD_FUNNEL=1 -> the weekly ad funnel message
+    return _flag("WEEKLY_AD_FUNNEL", False)
+
+
+def funnel_dow() -> int:               # 0=Mon .. 6=Sun (UTC)
+    return int(_f("FUNNEL_DOW", 0))
+
+
+def funnel_hour_utc() -> int:          # 14 UTC = 9-10am US Eastern
+    return int(_f("FUNNEL_HOUR_UTC", 14))
+
+
+def email_funnel_brevo() -> bool:      # EMAIL_FUNNEL_BREVO=1 -> read sent / delivered / opened / clicked from Brevo (needs BREVO_API_KEY). OFF: those lines say "not connected".
+    return _flag("EMAIL_FUNNEL_BREVO", False)
+
+
+def brevo_api_key() -> str:            # BREVO_API_KEY: not set on this service today (read-only key is enough)
+    return _s("BREVO_API_KEY")
+
+
+def ad_funnel_meta() -> bool:          # AD_FUNNEL_META=1 -> read spend / clicks from the Meta Marketing API (needs the two settings below). OFF: spend lines say "not connected".
+    return _flag("AD_FUNNEL_META", False)
+
+
+def meta_ads_token() -> str:           # META_ADS_TOKEN: a read-only (ads_read) token. Not set on this service today.
+    return _s("META_ADS_TOKEN")
+
+
+def meta_api_version() -> str:         # META_API_VERSION. Default v25.0 = the latest Marketing API version in Meta's own version table
+    return _s("META_API_VERSION", "v25.0")    # (developers.facebook.com/docs/graph-api/changelog/versions, read 2026-12-13; that page also lists Graph API v26.0
+                                              # and a docs example uses v27.0, so check it again before relying on this)
+
+
+def meta_ad_account_id() -> str:       # META_AD_ACCOUNT_ID: digits only or act_<digits>
+    return _s("META_AD_ACCOUNT_ID")

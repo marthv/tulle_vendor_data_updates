@@ -83,6 +83,14 @@ async def lifespan(_app):
             except Exception:  # noqa: BLE001
                 log.exception("dup pdf proposals failed")
             try:
+                if config.pdf_fingerprint_fill():       # PDF_FINGERPRINT_FILL=1 (default off; PDF_FINGERPRINT_DRY_RUN fails closed): fill the fingerprint columns of table-10 rows that lack them
+                    import fingerprint_fill
+                    if getattr(sweeper, "_fp", None) is None:
+                        sweeper._fp = fingerprint_fill.FingerprintFill(get_bot().xano)
+                    sweeper._fp.poll()
+            except Exception:  # noqa: BLE001
+                log.exception("fingerprint fill failed")
+            try:
                 import merge_auto
                 merge_auto.AutoMerger(get_interactions()).refresh()      # today's automatic-merge message follows queued items to done
             except Exception:  # noqa: BLE001

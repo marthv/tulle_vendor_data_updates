@@ -392,6 +392,74 @@ def exact_copy(up: Upload, held_rows: list[dict], drive, deadline_s: float = DRI
                        md5_used=bool(new_md5))
 
 
+# --- the stored-fingerprint lookup (UPLOAD_COMPARE_STORED_MD5=1; owner 2026-12-13) ------------------------------------------
+# exact_copy() above compares the new file with the Drive metadata of the held PDFs of the matched listings ONLY. Table 10
+# now stores drive_md5 for nearly every PDF, so when the new file's md5 is known the same md5 can be looked up across ALL
+# venues: an exact copy on the matched venue, an exact copy on another venue (which), or no match. It is an addition: it never
+# changes ExactResult, the saved bot_exact_copy word, or what couples see.
+@dataclass
+class StoredResult:
+    status: str                 # "same_venue" | "other_venue" | "none" | "could_not"
+    text: str
+    md5: str = ""
+    same: list = field(default_factory=list)      # stored rows on the matched listing(s)
+    other: list = field(default_factory=list)     # stored rows on any other listing
+
+
+class StoredMd5Source:
+    """Production: the bot's filtered read of table 10 by drive_md5 (xano_search), read-only."""
+
+    def __init__(self, xano):
+        self.xano = xano
+
+    def find(self, md5: str) -> list[dict]:
+        import xano_search
+        return [{k: r.get(k) for k in ("id", "PDF_ID", "Vendor_ID", "Current_Assignment", "PDF_Link", "Show_PDF", "Year_of_Pricing", "drive_md5")}
+                for r in xano_search.search(self.xano, 10, "drive_md5", [md5])]
+
+
+def _stored_line(r: dict) -> str:
+    hidden = " (hidden in the app)" if r.get("Show_PDF") is False else ""
+    return f"{_link(r.get('PDF_Link'), _held_label(r))} ({cards.esc(r.get('Vendor_ID'))}){hidden}"
+
+
+def stored_lookup(c: "Comparison", drive, source) -> StoredResult:
+    cant = lambda why: StoredResult("could_not", f"*Stored fingerprints: could not check:* {why}")  # noqa: E731
+    up = c.up
+    nfid = drive_ro.file_id(up.drive_link)
+    if not nfid:
+        return cant("the file is not in Drive yet, so its md5 is not known.")
+    if drive is None:
+        return cant("Drive read access is not set up for this bot (GOOGLE_SERVICE_ACCOUNT_JSON).")
+    try:
+        m = drive.meta(nfid)
+    except Exception as e:  # noqa: BLE001
+        log.warning("upload %s stored md5: Drive read failed (%s)", up.id, type(e).__name__)
+        return cant("Drive could not be read just now.")
+    md5 = str(m.get("md5Checksum") or "").strip().lower()
+    if not re.fullmatch(r"[0-9a-f]{32}", md5) or md5 == EMPTY_MD5:
+        return cant("Drive gave no usable md5 for the new file.")
+    try:
+        rows = source.find(md5)
+    except Exception as e:  # noqa: BLE001 - never a guess
+        log.warning("upload %s stored md5: lookup failed (%s)", up.id, type(e).__name__)
+        return cant("the stored fingerprints could not be read just now.")
+    vids = {x.listing.vid for x in c.candidates}
+    # the filter is applied by Xano; re-check every returned row so a stray row can never be reported as a copy
+    rows = [r for r in rows if str(r.get("drive_md5", md5)).strip().lower() == md5]
+    same = [r for r in rows if str(r.get("Vendor_ID") or "").strip() in vids]
+    other = [r for r in rows if str(r.get("Vendor_ID") or "").strip() not in vids]
+    lines = []
+    if same:
+        lines.append(f":warning: *Exact copy on the same venue:* {_stored_line(same[0])}" + (f" and {len(same) - 1} more" if len(same) > 1 else ""))
+    if other:
+        lines.append(f":warning: *Exact copy on another venue:* " + "; ".join(_stored_line(r) for r in other[:3]) + (f" and {len(other) - 3} more" if len(other) > 3 else ""))
+    if lines:
+        return StoredResult("same_venue" if same else "other_venue", "*Stored fingerprints (all venues):*\n" + "\n".join(lines), md5, same, other)
+    return StoredResult("none", "*Stored fingerprints (all venues): no match.* No PDF we hold has this file's md5. "
+                                "A few hundred PDFs have no stored fingerprint yet, and a re-saved or edited copy would not match.", md5)
+
+
 # --- repeat submissions ------------------------------------------------------------------------------------------------
 def repeat_of(up: Upload, all_pending: list[Upload]) -> int | None:
     """Id of an earlier pending row from the same sender for the same venue name and file size (a double submit would earn a
@@ -448,9 +516,24 @@ class Comparison:
     index_read_at: float | None = None
     repeat_of: int | None = None
     error: str = ""                       # why the match step could not run
+    stored: "StoredResult | None" = None  # UPLOAD_COMPARE_STORED_MD5=1 only: the new file's md5 against table 10's stored fingerprints, all venues
 
 
-def compare(up: Upload, index: ListingIndex, pdfs, drive, all_pending: list[Upload] | None = None) -> Comparison:
+def compare(up: Upload, index: ListingIndex, pdfs, drive, all_pending: list[Upload] | None = None, stored=None) -> Comparison:
+    """The comparison. `stored` (a StoredMd5Source) is only used when UPLOAD_COMPARE_STORED_MD5=1; with the flag off this is
+    exactly _compare_base."""
+    c = _compare_base(up, index, pdfs, drive, all_pending)
+    if stored is not None and config.upload_compare_stored_md5():
+        try:
+            c.stored = stored_lookup(c, drive, stored)
+        except Exception as e:  # noqa: BLE001 - an addition: it must never break the comparison
+            log.warning("upload %s stored md5 check failed (%s)", up.id, type(e).__name__)
+            c.stored = StoredResult("could_not", "*Stored fingerprints: could not check.*")
+        log.info("upload %s stored md5: %s", up.id, c.stored.status)
+    return c
+
+
+def _compare_base(up: Upload, index: ListingIndex, pdfs, drive, all_pending: list[Upload] | None = None) -> Comparison:
     cat = CATEGORY_INDEX.get(up.category.lower())
     if cat is None:
         return Comparison(up, None, [], {}, ExactResult("could_not", "*Could not check:* no listing was matched (see above)."),
@@ -578,6 +661,8 @@ def render(c: Comparison) -> tuple[str, list[dict]]:
         blocks.append({"type": "section", "text": {"type": "mrkdwn", "text": cards.clip("\n".join(p), cards.MAX_SECTION)}})
 
     blocks.append({"type": "section", "text": {"type": "mrkdwn", "text": cards.clip("*Exact copy?*\n" + c.exact.text, cards.MAX_SECTION)}})
+    if c.stored is not None:                                   # only ever set when UPLOAD_COMPARE_STORED_MD5=1
+        blocks.append({"type": "section", "text": {"type": "mrkdwn", "text": cards.clip(c.stored.text, cards.MAX_SECTION)}})
 
     foot = ["_Tulle Bot (automated). Information only: nothing changes from this message._",
             "_Match = name similarity plus the state and city read from the address typed, against the app's public listing index"
@@ -651,8 +736,9 @@ class PostedStore:
 
 class UploadCompare:
     def __init__(self, slack, xano, pdfs=None, index: ListingIndex | None = None, drive="auto", store: PostedStore | None = None,
-                 clock=time.time, writer=None):
+                 clock=time.time, writer=None, stored=None):
         self.slack, self.xano = slack, xano
+        self.stored_src = stored or StoredMd5Source(xano)   # used only when UPLOAD_COMPARE_STORED_MD5=1
         self.pdfs = pdfs or XanoPdfSource(xano)
         self.index = index or ListingIndex()
         self.drive = drive_ro.get() if drive == "auto" else drive
@@ -703,7 +789,7 @@ class UploadCompare:
             if len(posted) >= config.upload_compare_max_per_poll():
                 break
             try:
-                c = compare(u, self.index, self.pdfs, self.drive, ups)
+                c = compare(u, self.index, self.pdfs, self.drive, ups, self.stored_src)
                 text, blocks = render(c)
             except Exception as e:  # noqa: BLE001
                 log.error("upload %s message could not be built (%s)", u.id, type(e).__name__)
@@ -763,7 +849,7 @@ class UploadCompare:
             if now - self._last_write_try.get(uid, 0) < config.upload_compare_drive_retry_s():
                 continue
             self._last_write_try[uid] = now
-            if self._write(compare(u, self.index, self.pdfs, self.drive, ups)):
+            if self._write(compare(u, self.index, self.pdfs, self.drive, ups, self.stored_src)):
                 self.store.mark(uid, written=True)
                 done.append(str(uid))
         return done
@@ -792,7 +878,7 @@ class UploadCompare:
             if now - self._last_try.get(uid, 0) < config.upload_compare_drive_retry_s():
                 continue
             self._last_try[uid] = now
-            c = compare(u, self.index, self.pdfs, self.drive, ups)
+            c = compare(u, self.index, self.pdfs, self.drive, ups, self.stored_src)
             if not c.exact.md5_used:                        # file in Drive but md5 not readable (yet): try again later
                 continue
             if config.upload_compare_write():               # the saved result now carries the md5 answer too
@@ -802,8 +888,10 @@ class UploadCompare:
                 self.store.mark(uid, replied=True)
                 continue
             text = f"Upload #{u.id}: exact-copy result now that the file is in Drive"
-            blocks = [{"type": "section", "text": {"type": "mrkdwn", "text": cards.clip(
-                "*Exact copy? (update: the file is now in Drive)*\n" + c.exact.text, cards.MAX_SECTION)}}]
+            reply = "*Exact copy? (update: the file is now in Drive)*\n" + c.exact.text
+            if c.stored is not None:                        # UPLOAD_COMPARE_STORED_MD5=1 only
+                reply += "\n" + c.stored.text
+            blocks = [{"type": "section", "text": {"type": "mrkdwn", "text": cards.clip(reply, cards.MAX_SECTION)}}]
             if cards.validate(blocks):
                 continue
             res = self.slack.post_blocks(st.get("channel"), text, blocks, thread_ts=st.get("ts"))
