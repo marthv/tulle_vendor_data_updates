@@ -7823,6 +7823,16 @@
       ],
       "source": "Railway variable (owner yes 2026-12-13)",
       "ref": "tulletogether/.claude/ops_2026-12-01/DESIGN_PROGRAMME.md 12-13; decisions_2026-12-12/ASSISTANT_V2_FIX_ROUND_4.md"
+    },
+    {
+      "date": "2026-12-13",
+      "what": "AI Assistant V2 chat half live in production ~04:54 UTC (WeWeb build 1466, ww-planner-chat 8bfac7a, v2Finish on for the page chat and the floating chat on Discovery, venue and other-vendor pages): the chat now tells the server phone or desktop, so phone replies are shorter (live check, one question: member 52 words on phone vs 110 on desktop; free 61 vs 64, no price in free replies), and next-step buttons carry telemetry (entry, chip_idx, chip_id, vw). Words-sooner (REC_FIRST_WORDS / firstWords) is still OFF. Call date 2026-12-27. Bars vs the 4 weeks before: members messaging per week 29-31, return within 7 days 6.1%, one-question conversations 49%, card clicks per 100 messages 46-63. How it draws on screen was not checked by the verifier (build files and live server answers only).",
+      "affects": [
+        "planner_engagement",
+        "payment_funnel"
+      ],
+      "source": "tulletogether/.claude/ops_2026-12-01/DESIGN_PROGRAMME.md (12-13 ~04:55 UTC)",
+      "ref": "weweb cacheVersion 1466; ww-planner-chat 8bfac7a; rec-engine 3ab3031"
     }
   ]
 }
