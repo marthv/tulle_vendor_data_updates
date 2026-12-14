@@ -258,7 +258,7 @@ def test_identity_and_price_groups_have_approve_one_only_and_the_pdf_group_has_a
     alls = [b for b in bs if b["action_id"] == cards.ACTION_SWEEP_ALL]
     assert [b["value"] for b in alls] == [f"{sid}|pdf"]
     assert "2" in alls[0]["confirm"]["title"]["text"] and "PDF check" in alls[0]["confirm"]["text"]["text"]       # the count and the reason, before anything queues
-    assert len([b for b in bs if b["action_id"] == cards.ACTION_SWEEP_ONE]) == 4
+    assert len([b for b in bs if b["action_id"].startswith(cards.ACTION_SWEEP_ONE)]) == 4
     assert S.it.handle(click(cards.ACTION_SWEEP_ALL, f"{sid}|identity", user=OWNER, ts="1.1")) == "sweep:all-refused"
     assert S.it.handle(click(cards.ACTION_SWEEP_ALL, f"{sid}|price_moves", user=OWNER, ts="1.1")) == "sweep:all-refused"
     assert S.ep.payloads == []                                                                         # nothing from the unsure groups merged yet
@@ -337,7 +337,7 @@ def test_f1_a_row_that_cannot_show_both_names_has_no_approve_button(S, monkeypat
     go(monkeypatch)
     pid = S.add(1, name2=" ")
     S.sweep()
-    assert [b for b in buttons(S) if b["action_id"] == cards.ACTION_SWEEP_ONE] == []
+    assert [b for b in buttons(S) if b["action_id"].startswith(cards.ACTION_SWEEP_ONE)] == []
     assert "no Approve button" in all_text(S)
     sid, rv = rv_of(S)
     assert S.it.handle(click(cards.ACTION_SWEEP_ONE, pid, user=OWNER, ts="1.1")) == "sweep:one:skipped" and S.ep.payloads == []

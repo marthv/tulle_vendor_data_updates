@@ -25,7 +25,7 @@ log = logging.getLogger("slack_qa.interactions")
 ACTIONS = (cards.ACTION_APPROVE, cards.ACTION_REJECT, cards.ACTION_UNDO, cards.ACTION_RECHECK, cards.ACTION_DETAILS,
            cards.ACTION_PDF_HIDE, cards.ACTION_PDF_KEEP, cards.ACTION_PDF_RECHECK, cards.ACTION_PRICE_RECHECK,
            cards.ACTION_SWAP, cards.ACTION_ALLOW, cards.ACTION_QUEUE_CANCEL, cards.ACTION_QUEUE_RESUME, cards.ACTION_LIST_APPROVE,
-           cards.ACTION_SWEEP_ALL, cards.ACTION_SWEEP_ONE, cards.ACTION_SWEEP_DISMISS)
+           cards.ACTION_SWEEP_ALL, cards.ACTION_SWEEP_ONE, cards.ACTION_SWEEP_DISMISS, cards.ACTION_SWEEP_NO)
 
 
 def _took(text, t0: float) -> str:
@@ -154,6 +154,9 @@ class Interactions:
         aid, pid = act.get("action_id"), act.get("value") or ""
         if aid and aid.startswith(cards.ACTION_SWAP + ":"):   # "tb_swap:2": one id per button, same action
             aid = cards.ACTION_SWAP
+        for base in (cards.ACTION_SWEEP_ONE, cards.ACTION_SWEEP_NO):   # "tb_sweep_one:7": Slack needs a different id per button in a message
+            if aid and aid.startswith(base + ":"):
+                aid = base
         pid, _, flag_n = pid.partition("|")             # "<id>|<n>" only on the duplicate-PDF buttons
         if aid not in ACTIONS:
             return f"ignored:action:{aid}"
@@ -171,7 +174,7 @@ class Interactions:
             return self._resume(user, chan, thread)
         if aid == cards.ACTION_LIST_APPROVE:
             return self._list_approve(pid, user, chan, msg_ts, thread)
-        if aid in (cards.ACTION_SWEEP_ALL, cards.ACTION_SWEEP_ONE, cards.ACTION_SWEEP_DISMISS):
+        if aid in (cards.ACTION_SWEEP_ALL, cards.ACTION_SWEEP_ONE, cards.ACTION_SWEEP_DISMISS, cards.ACTION_SWEEP_NO):
             import dedupe_sweep
             return dedupe_sweep.handle(self, aid, pid, flag_n, user, chan, msg_ts, thread)
         p = self.store.get(pid)

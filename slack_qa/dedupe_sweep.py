@@ -417,7 +417,7 @@ def run(bot, it, chan: str, thread: str | None, user: str = "", now=None) -> str
         return "sweep:busy"
     prog = Progress(slack, user, sid, dm=config.sweep_progress_dm()) if config.sweep_progress() else None
     try:
-        return _run(bot, it, store, slack, sid, chan, thread, now, prog)
+        return _run(bot, it, store, slack, sid, chan, thread, now, prog, user)
     except Exception:  # noqa: BLE001 - the claim must never stay stuck
         log.exception("sweep failed")
         end(store, sid, "error")
@@ -437,7 +437,7 @@ def run(bot, it, chan: str, thread: str | None, user: str = "", now=None) -> str
         end(store, sid)
 
 
-def _run(bot, it, store, slack, sid, chan, thread, now, prog=None) -> str:
+def _run(bot, it, store, slack, sid, chan, thread, now, prog=None, user: str = "") -> str:
     import dedupe
     import plain_msgs as pm
     sweep_max = config.dedupe_sweep_max()
@@ -563,16 +563,19 @@ def _run(bot, it, store, slack, sid, chan, thread, now, prog=None) -> str:
         slack.post_message(chan, text, thread_ts=thread, notify=True)
     else:
         slack.post_message(chan, text, thread_ts=thread)
+    post_errors = []
     if groups:
-        post_review(it, chan, thread, sid, groups)
-        save_review(store, sid, posted=True)
+        post_errors = post_review(it, chan, thread, sid, groups)
+        save_review(store, sid, posted=True)         # kept even when a post failed: the pairs stay saved for `sweep review`
+        if post_errors:
+            tell_post_failed(slack, user, chan, sid, post_errors)
     log.info("sweep %s: %s groups, %s definite, %s unsure, %s held", sid, len(props), len(definite), n_unsure, sum(held_by.values()))
     if prog:
         if not props and not n_unsure and not definite:
             prog.finish(f"Nothing found: no new possible duplicate pairs among {res.get('groups', 0)} groups in the whole list ({sum(held_by.values())} held back by the scan's rules).")
         else:
             prog.finish(f"{len(props)} pairs checked: {len(definite)} passed every rule" + (f" ({merged_n} merged)" if not block else " (dry run, nothing merged)")
-                        + f", {n_unsure} waiting for a person. The summary is in the sweep's channel." + (f" {prog.errors} pair(s) could not be built and were skipped." if prog.errors else ""))
+                        + f", {n_unsure} waiting for a person. The summary is in the sweep's channel." + (f" {prog.errors} pair(s) could not be built and were skipped." if prog.errors else "") + (" The review list did NOT post fully: type `sweep review`." if post_errors else ""))
     return f"sweep:{'dry' if block else 'live'}:{len(definite)}:{n_unsure}"
 
 
@@ -591,7 +594,7 @@ def summary_text(res, n_cards, n_def, merged, stopped, over, unsure, held_by, bl
         if stopped:
             lines.append(f"{stopped} passed but were stopped at the merge step; their cards are in this thread for a person.")
     if n_unsure:
-        lines.append(f"*Waiting for a person: {n_unsure}*" + ("" if block else " (the review list is below; nothing in it merges without a click)") + ":")
+        lines.append(f"*Waiting for a person: {n_unsure}*" + ("" if block else " (nothing in the review list merges without a click; if it does not appear below, type `sweep review`)") + ":")
         for k, items in unsure.items():
             if items:
                 lines.append(f"• {len(items)}: {label_of(k)}")
@@ -719,44 +722,78 @@ def layout(pids: list, infos: dict, store) -> tuple[list, list]:
     return [{"pids": m} for m in msgs], [x for x in pids if x not in placed]
 
 
-def post_review(it, chan, thread, sid: str, groups: dict) -> None:
+def one_id(n: int) -> str:
+    """Slack wants every action_id in ONE message to be different (invalid_blocks otherwise, live 2026-12-14): the Approve button of pair n is 'tb_sweep_one:n'.
+    interactions.handle strips the ':n' (like tb_swap:n), so the handler and the pair (the button's value) are unchanged."""
+    return f"{cards.ACTION_SWEEP_ONE}:{n}"
+
+
+def no_id(n: int) -> str:
+    return f"{cards.ACTION_SWEEP_NO}:{n}"
+
+
+def review_blocks(g: dict, key: str, sid: str, mi: int, n0: int) -> tuple[list, int]:
+    """The blocks of review message mi of group g; pair numbers start at n0+1. Returns (blocks, last pair number). Pure: it posts nothing."""
+    m, pids, n = g["msgs"][mi], g["pids"], n0
+    lines, btns = [], []
+    for pid in m["pids"]:
+        n += 1
+        info = g["pairs"][pid]
+        lines.append(f"{n}. {info['row']}" + ("" if info["shown"] else "\n      _Not shown in full, so no Approve button for this pair._"))
+        if info["shown"]:
+            btns.append(cards._btn(one_id(n), pid, f"Approve {n}"))
+    more = f"\n_{g['more']} more waiting: type `sweep review` after you have gone through these._" if g.get("more") and mi == len(g["msgs"]) - 1 else ""
+    head = f"*Review: {g['label']}* ({len(pids)} pair{'s' if len(pids) != 1 else ''} shown)\n" if mi == 0 else f"*{g['label']}, continued*\n"
+    blocks = [cards._section((head + "\n".join(lines) + more)[:2990])]
+    if btns:
+        blocks.append({"type": "actions", "elements": btns})
+    if mi == 0:
+        extra_btns = []
+        if g["all"]:
+            extra_btns.append(cards._btn(cards.ACTION_SWEEP_ALL, f"{sid}|{key}", f"Approve all {len(pids)}", "primary", confirm={
+                "title": {"type": "plain_text", "text": f"Merge all {len(pids)}?"[:100]},
+                "text": {"type": "plain_text", "text": (f"Queue {len(pids)} merges. Reason they are here: {g['label']}. Every pair passed the name, address and price "
+                                                         "rules. Each is re-checked on the live listings; a pair whose price or PDF answer differs from this list is skipped and reported.")[:300]},
+                "confirm": {"type": "plain_text", "text": f"Merge {len(pids)}"}, "deny": {"type": "plain_text", "text": "Not yet"}}))
+        extra_btns.append(cards._btn(cards.ACTION_SWEEP_DISMISS, f"{sid}|{key}", "Dismiss group", confirm={
+            "title": {"type": "plain_text", "text": "Dismiss this group?"},
+            "text": {"type": "plain_text", "text": f"Marks the {len(pids)} shown as rejected (not duplicates, or not now). Nothing is merged."},
+            "confirm": {"type": "plain_text", "text": "Dismiss"}, "deny": {"type": "plain_text", "text": "Cancel"}}))
+        blocks.append({"type": "actions", "elements": extra_btns})
+    return blocks, n
+
+
+def post_review(it, chan, thread, sid: str, groups: dict) -> list:
     """Grouped review messages. EVERY row shows both (all) listings' names and addresses, the price note and the PDF note; a row that cannot show them has
-    no Approve button. The group's first message also has Approve all (only where every pair passed, with a confirm showing count and reason) and Dismiss."""
-    store = it.store
+    no Approve button. The group's first message also has Approve all (only where every pair passed, with a confirm showing count and reason) and Dismiss.
+    Returns the Slack errors of the messages that did NOT post ([] = all posted); one failed message never stops the others."""
     mention_left = [True]                 # at most one mention in all the review messages of a sweep: the first one that needs a decision
+    errors = []
     for key, g in groups.items():
-        pids, n = g["pids"], 0
-        for mi, m in enumerate(g["msgs"]):
-            lines, btns = [], []
-            for pid in m["pids"]:
-                n += 1
-                info = g["pairs"][pid]
-                lines.append(f"{n}. {info['row']}" + ("" if info["shown"] else "\n      _Not shown in full, so no Approve button for this pair._"))
-                if info["shown"]:
-                    btns.append(cards._btn(cards.ACTION_SWEEP_ONE, pid, f"Approve {n}"))
-            more = f"\n_{g['more']} more waiting: run the sweep again after you have gone through these._" if g.get("more") and mi == len(g["msgs"]) - 1 else ""
-            head = f"*Review: {g['label']}* ({len(pids)} pair{'s' if len(pids) != 1 else ''} shown)\n" if mi == 0 else f"*{g['label']}, continued*\n"
-            blocks = [cards._section((head + "\n".join(lines) + more)[:2990])]
-            if btns:
-                blocks.append({"type": "actions", "elements": btns})
-            if mi == 0:
-                extra_btns = []
-                if g["all"]:
-                    extra_btns.append(cards._btn(cards.ACTION_SWEEP_ALL, f"{sid}|{key}", f"Approve all {len(pids)}", "primary", confirm={
-                        "title": {"type": "plain_text", "text": f"Merge all {len(pids)}?"[:100]},
-                        "text": {"type": "plain_text", "text": (f"Queue {len(pids)} merges. Reason they are here: {g['label']}. Every pair passed the name, address and price "
-                                                                 "rules. Each is re-checked on the live listings; a pair whose price or PDF answer differs from this list is skipped and reported.")[:300]},
-                        "confirm": {"type": "plain_text", "text": f"Merge {len(pids)}"}, "deny": {"type": "plain_text", "text": "Not yet"}}))
-                extra_btns.append(cards._btn(cards.ACTION_SWEEP_DISMISS, f"{sid}|{key}", "Dismiss group", confirm={
-                    "title": {"type": "plain_text", "text": "Dismiss this group?"},
-                    "text": {"type": "plain_text", "text": f"Marks the {len(pids)} shown as rejected (not duplicates, or not now). Nothing is merged."},
-                    "confirm": {"type": "plain_text", "text": "Dismiss"}, "deny": {"type": "plain_text", "text": "Cancel"}}))
-                blocks.append({"type": "actions", "elements": extra_btns})
-            if mention_left[0] and config.notify_mention(chan):
-                mention_left[0] = False
-                it.slack.post_blocks(chan, f"Duplicate review: {g['label']}", blocks, thread_ts=thread, notify=True)
-            else:
-                it.slack.post_blocks(chan, f"Duplicate review: {g['label']}", blocks, thread_ts=thread)
+        n = 0
+        for mi in range(len(g["msgs"])):
+            blocks, n = review_blocks(g, key, sid, mi, n)
+            try:
+                if mention_left[0] and config.notify_mention(chan):
+                    mention_left[0] = False
+                    r = it.slack.post_blocks(chan, f"Duplicate review: {g['label']}", blocks, thread_ts=thread, notify=True)
+                else:
+                    r = it.slack.post_blocks(chan, f"Duplicate review: {g['label']}", blocks, thread_ts=thread)
+            except Exception as e:  # noqa: BLE001
+                r = {"ok": False, "error": type(e).__name__}
+            if not isinstance(r, dict) or not r.get("ok"):
+                errors.append(str((r or {}).get("error") if isinstance(r, dict) else "no_answer"))
+    return errors
+
+
+def tell_post_failed(slack, user: str, chan: str, sid: str, errors: list) -> None:
+    """Loud: a review list that did not post is logged at ERROR and the requester gets one plain line (never a silent summary)."""
+    why = ", ".join(sorted(set(errors))[:3])
+    log.error("sweep %s: %s review message(s) did not post: %s", sid, len(errors), why)
+    try:
+        slack.post_message(user or chan, f"I could not post the review list: {why}. The pairs are saved: type `sweep review` to see them.")
+    except Exception:  # noqa: BLE001
+        log.error("sweep %s: could not tell the requester the review list failed", sid)
 
 
 # ---- the clicks -----------------------------------------------------------------------------------------------------------------
@@ -838,6 +875,18 @@ def handle(it, aid, value, flag_n, user, chan, msg_ts, thread) -> str:
         if st == "skipped":
             it._ephemeral(chan, user, f"Not merged: {why}", thread)
         return f"sweep:one:{st}"
+    if aid == cards.ACTION_SWEEP_NO:
+        p = it.store.get(value)
+        if not p or p.get("status") != "pending":
+            it._ephemeral(chan, user, "That pair is not waiting any more.", thread)
+            return "sweep:missing"
+        it._mute.on = True
+        try:
+            out = it._reject(p, user, chan, thread)
+        finally:
+            it._mute.on = False
+        it._ephemeral(chan, user, "Rejected: not merged." if out == "rejected" else f"Not rejected ({out}).", thread)
+        return f"sweep:no:{out}"
     g = _find(it, value, flag_n)
     if g is None:
         it._ephemeral(chan, user, "That review list is from an earlier sweep. Use Approve on single pairs, or run the sweep again.", thread)
@@ -900,8 +949,83 @@ def handle(it, aid, value, flag_n, user, chan, msg_ts, thread) -> str:
 
 
 # ---- the command ----------------------------------------------------------------------------------------------------------------
+REVIEW = re.compile(r"^\s*sweep\s+review(\s+next)?\s*[.!]?\s*$", re.I)
+REVIEW_KEY = "dedupe_sweep_review_shown"      # {"sid": ..., "shown": [pids already shown by `sweep review`]}
+REVIEW_BATCH = 10
+
+
+def _plain(question: str) -> str:
+    return re.sub(r"<@[^>]+>", " ", question or "").strip()
+
+
+def waiting_pairs(store) -> tuple[str, list]:
+    """(sid, [(group key, pid, info)]) of the newest kept review list: the pairs still pending, in list order. ('', []) = no list is kept."""
+    revs = store.meta(REVIEWS_KEY) or {}
+    ok = {k: e for k, e in revs.items() if e.get("groups")}
+    if not ok:
+        return "", []
+    sid = max(ok, key=lambda k: float(ok[k].get("t") or 0))
+    out = []
+    for gk, g in ok[sid]["groups"].items():
+        for pid in g.get("pids") or []:
+            p = store.get(pid)
+            info = (g.get("pairs") or {}).get(pid)
+            if p and p.get("status") == "pending" and info:
+                out.append((gk, pid, info))
+    return sid, out
+
+
+def review_batch_blocks(items: list, n0: int, total: int, left: int) -> list:
+    """Pure: the blocks of one `sweep review` batch (an Approve and a Reject per pair; pair numbers n0+1...)."""
+    blocks = [cards._section(f"*Pairs waiting for a person: {total}.* Showing {n0 + 1} to {n0 + len(items)}.")]
+    for i, (gk, pid, info) in enumerate(items, start=n0 + 1):
+        blocks.append(cards._section(f"{i}. {info['row']}"[:2990]))
+        btns = []
+        if info.get("shown"):
+            btns.append(cards._btn(one_id(i), pid, f"Approve {i}"))
+        btns.append(cards._btn(no_id(i), pid, f"Reject {i}"))
+        blocks.append({"type": "actions", "elements": btns})
+    blocks.append(cards._section(f"{left} more after these: type `sweep review next`." if left else "That is all of them."))
+    return blocks
+
+
+def review_command(bot, question: str, ev: dict) -> str:
+    """`sweep review` = the first batch of the pairs still waiting from the last sweep (nothing is rebuilt or re-checked); `sweep review next` = the next batch."""
+    channel, reply_ts = ev["channel"], ev.get("thread_ts") or ev.get("ts")
+    if ev.get("user") not in config.approvers():
+        bot.post(channel, "Only approvers can see the sweep's review list.", reply_ts, footer=False)
+        return "sweep:review-denied"
+    store = bot.store
+    sid, items = waiting_pairs(store)
+    if not items:
+        bot.post(channel, "No pairs are waiting from a sweep (none was kept, or all were decided). Type `sweep duplicates` to run a new one.", reply_ts, footer=False)
+        return "sweep:review-empty"
+    m = REVIEW.match(_plain(question))
+    nxt = bool(m and m.group(1))
+    cur = store.meta(REVIEW_KEY)
+    shown = list(cur.get("shown") or []) if isinstance(cur, dict) and cur.get("sid") == sid and nxt else []
+    fresh = [x for x in items if x[1] not in set(shown)]
+    if not fresh:
+        store.set_meta(REVIEW_KEY, {"sid": sid, "shown": []})
+        bot.post(channel, "That was the last batch. Type `sweep review` to start again from the first pair that is still waiting.", reply_ts, footer=False)
+        return "sweep:review-done"
+    batch = fresh[:REVIEW_BATCH]
+    n0 = len(shown)
+    blocks = review_batch_blocks(batch, n0, len(items), len(fresh) - len(batch))
+    r = bot.slack.post_blocks(channel, f"Pairs waiting for a person ({len(batch)} shown)", blocks, thread_ts=reply_ts)
+    if not isinstance(r, dict) or not r.get("ok"):
+        err = (r or {}).get("error") if isinstance(r, dict) else "no_answer"
+        log.error("sweep review: could not post: %s", err)
+        bot.post(channel, f"I could not post the review list: {err}", reply_ts, footer=False)
+        return "sweep:review-failed"
+    store.set_meta(REVIEW_KEY, {"sid": sid, "shown": shown + [x[1] for x in batch]})
+    return f"sweep:review:{len(batch)}"
+
+
 def command(bot, question: str, ev: dict) -> str | None:
     """None = not this command, or the sweep is off (then the command does not exist). Approvers only."""
+    if config.dedupe_sweep() and REVIEW.match(_plain(question)):
+        return review_command(bot, question, ev)
     if not config.dedupe_sweep() or not is_command(question):
         return None
     channel, reply_ts = ev["channel"], ev.get("thread_ts") or ev.get("ts")
