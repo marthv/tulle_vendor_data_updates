@@ -463,7 +463,7 @@ def test_log_down_refuses_a_short_plan_on_routes_with_the_recheck_wording(env, m
     r = call("post", "post", "/rec/refine", json={"message": "hi"})
     d = r.json()["detail"]
     assert r.status_code == 402 and d["reason"] == "assistant_recheck"
-    assert d["headline"] == "Please sign out and sign back in to open the Assistant."
+    assert d["headline"] == "Please sign out and sign back in to open Tulle Assistant."
     assert not any(ch.isdigit() for ch in json.dumps(d)) and "$" not in json.dumps(d)
     assert call("forever", "post", "/rec/refine", json={"message": "hi"}).status_code == 200
 

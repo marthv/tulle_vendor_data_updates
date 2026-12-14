@@ -43,7 +43,7 @@ BODY = "Tulle Assistant is part of the Forever plan. See the plans to add it."
 HEADLINE_ANY_PLAN = "Tulle Assistant comes with a plan"       # members-only on, Forever-only off
 BODY_ANY_PLAN = "Tulle Assistant is included with any plan. See the plans to unlock it."
 CTA = "See plans"
-RECHECK_TEXT = "Please sign out and sign back in to open the Assistant."
+RECHECK_TEXT = "Please sign out and sign back in to open Tulle Assistant."
 
 _WEEKS = re.compile(r"^(\d{1,3})\s*weeks?$", re.I)
 # Timed plans seen in the live payment log (read 2026-12-13, 1,694 rows): 1, 2, 4, 6, 12, 24 weeks. Only these grant or

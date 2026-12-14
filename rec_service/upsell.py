@@ -83,10 +83,10 @@ def apply_text(text):
 def prompt(has_plan=False):
     """The structured card for the page. has_plan: an active non-Forever plan (detail LIGHT) - they can open
     PDFs already, so the body sells what Forever adds here."""
-    body = ("Forever adds every venue's exact prices and a full cost breakdown right here in the assistant."
+    body = ("Forever adds every venue's exact prices and a full cost breakdown right here in Tulle Assistant."
             if has_plan else
-            "Unlock every venue's real pricing PDF and a full cost estimate for your wedding, right here in the "
-            "assistant.")
+            "Unlock every venue's real pricing PDF and a full cost estimate for your wedding, right here in "
+            "Tulle Assistant.")
     return {"reason": REASON, "plan": "forever", "headline": "See the exact prices",
             "body": body, "cta": "See plans"}
 

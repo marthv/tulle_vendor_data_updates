@@ -330,6 +330,10 @@ def test_flag_off_prompt_and_chips_identical_to_origin_main():
     main_system = a["SYSTEM"]
     for old_t, new_t in PROMPT_EDITS_2026_10_31:
         main_system = main_system.replace(old_t, new_t)
+    # 2026-12-14 (owner: Tulle Assistant naming): deliberate wording edits on top of origin/main's SYSTEM (no-op once main carries them).
+    for old_t, new_t in (("that the assistant doesn't have solid pricing", "that Tulle Assistant doesn't have solid pricing"),
+                         ("Forever unlocks them here in the assistant", "exact prices in Tulle Assistant are part of the Forever plan")):
+        main_system = main_system.replace(old_t, new_t)
     # 2026-11-02 (owner: 'there should ALWAYS be another step'): the next-step ladder, spliced in by name.
     if agent.LADDER_RULE not in main_system:   # no-op once main carries it
         main_system = main_system.replace("- Warm, specific, confident, brief.",
