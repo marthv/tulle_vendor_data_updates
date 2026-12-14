@@ -422,8 +422,16 @@ def sweep_progress_dm() -> bool:       # SWEEP_PROGRESS_DM (default ON): short p
     return _flag("SWEEP_PROGRESS_DM", True)
 
 
+def _safe_int(name: str, default: int) -> int:
+    v = _f(name, default)
+    try:
+        return int(v) if v == v and abs(v) != float("inf") else default       # "nan", "inf", "1e999" -> the default
+    except (TypeError, ValueError, OverflowError):
+        return default
+
+
 def sweep_log_every() -> int:          # SWEEP_LOG_EVERY: one heartbeat log line per this many groups (default 10)
-    return max(1, int(_f("SWEEP_LOG_EVERY", 10)))
+    return max(1, _safe_int("SWEEP_LOG_EVERY", 10))
 
 
 def sweep_dm_minutes() -> float:       # SWEEP_DM_MINUTES: longest gap between progress messages (default 10)
@@ -432,7 +440,7 @@ def sweep_dm_minutes() -> float:       # SWEEP_DM_MINUTES: longest gap between p
 
 
 def sweep_dm_max() -> int:             # SWEEP_DM_MAX: most progress messages one sweep sends before its final one (default 12)
-    return max(0, min(SWEEP_DM_MAX_CEILING, int(_f("SWEEP_DM_MAX", 12))))
+    return max(0, min(SWEEP_DM_MAX_CEILING, _safe_int("SWEEP_DM_MAX", 12)))
 
 
 def sweep_resume() -> bool:            # SWEEP_RESUME (default OFF): after a restart the next sweep adopts the cards the cut-off sweep already built (instead of putting them away and rebuilding)

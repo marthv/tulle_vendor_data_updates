@@ -32,7 +32,7 @@ COMMAND = re.compile(r"\bsweep\b.{0,20}\b(duplicates?|dupes?)\b", re.I)
 STALE_S = 6 * 3600
 PER_MESSAGE = 10               # pairs per message (and its buttons)
 MAX_MESSAGES = 5               # per group per sweep (owner 2026-12-13, F7): 50 pairs; the rest wait for the next sweep
-MESSAGE_CHARS = 2800           # one Slack section holds 3000
+MESSAGE_CHARS = 2700           # one Slack section holds 3000
 EXPIRE_S = 7 * 86400           # a review list older than this is gone; its unposted cards are put away
 _now = time.time               # patched in tests
 _sleep = time.sleep
@@ -49,6 +49,7 @@ GROUPS = {"price_moves": ("The price couples see would change by 10% or more (or
           "identity": ("The names or addresses do not match closely enough for an automatic merge", False),
           "rules": ("The scan's rules failed on the live listings", True),
           "other": ("Other", True)}
+NOT_SHOWN_NOTE = "\n      _Not shown in full, so no Approve button for this pair._"
 ONE_AT_A_TIME = " (each one needs a person to look: Approve one only)"
 
 
@@ -415,8 +416,13 @@ def run(bot, it, chan: str, thread: str | None, user: str = "", now=None) -> str
     if why:
         slack.post_message(chan, why, thread_ts=thread)
         return "sweep:busy"
-    prog = Progress(slack, user, sid, dm=config.sweep_progress_dm()) if config.sweep_progress() else None
+    prog = None
     try:
+        try:
+            prog = Progress(slack, user, sid, dm=config.sweep_progress_dm()) if config.sweep_progress() else None
+        except Exception:  # noqa: BLE001 - a bad setting must never leave the claim on: the sweep runs without progress messages
+            log.exception("sweep %s: progress could not start (bad setting?); running without it", sid)
+            prog = None
         return _run(bot, it, store, slack, sid, chan, thread, now, prog, user)
     except Exception:  # noqa: BLE001 - the claim must never stay stuck
         log.exception("sweep failed")
@@ -432,6 +438,11 @@ def run(bot, it, chan: str, thread: str | None, user: str = "", now=None) -> str
             pass
         if prog:
             prog.finish("It stopped with an error, so it did not finish. Nothing was merged after the error; the log has the details. Run it again to retry.")
+        elif user:
+            try:
+                slack.post_message(user, "The duplicate sweep stopped with an error, so it did not finish. Nothing was merged after the error; the log has the details. Run it again to retry.")
+            except Exception:  # noqa: BLE001
+                pass
         return "sweep:error"
     finally:
         end(store, sid)
@@ -705,7 +716,7 @@ def layout(pids: list, infos: dict, store) -> tuple[list, list]:
     """Pack a group's pairs into at most MAX_MESSAGES messages (by pairs and by characters). Returns ([{"pids", "text"}], pairs that did not fit)."""
     msgs, cur, size = [], [], 0
     for pid in pids:
-        row = infos[pid]["row"]
+        row = infos[pid]["row"] + ("" if infos[pid].get("shown", True) else NOT_SHOWN_NOTE)
         if cur and (len(cur) >= PER_MESSAGE or size + len(row) + 8 > MESSAGE_CHARS):
             msgs.append(cur)
             cur, size = [], 0
@@ -739,12 +750,12 @@ def review_blocks(g: dict, key: str, sid: str, mi: int, n0: int) -> tuple[list, 
     for pid in m["pids"]:
         n += 1
         info = g["pairs"][pid]
-        lines.append(f"{n}. {info['row']}" + ("" if info["shown"] else "\n      _Not shown in full, so no Approve button for this pair._"))
+        lines.append(f"{n}. {info['row']}" + ("" if info["shown"] else NOT_SHOWN_NOTE))
         if info["shown"]:
             btns.append(cards._btn(one_id(n), pid, f"Approve {n}"))
     more = f"\n_{g['more']} more waiting: type `sweep review` after you have gone through these._" if g.get("more") and mi == len(g["msgs"]) - 1 else ""
     head = f"*Review: {g['label']}* ({len(pids)} pair{'s' if len(pids) != 1 else ''} shown)\n" if mi == 0 else f"*{g['label']}, continued*\n"
-    blocks = [cards._section((head + "\n".join(lines) + more)[:2990])]
+    blocks = [cards._section((head + "\n".join(lines) + more)[:2950])]
     if btns:
         blocks.append({"type": "actions", "elements": btns})
     if mi == 0:
@@ -877,7 +888,7 @@ def handle(it, aid, value, flag_n, user, chan, msg_ts, thread) -> str:
         return f"sweep:one:{st}"
     if aid == cards.ACTION_SWEEP_NO:
         p = it.store.get(value)
-        if not p or p.get("status") != "pending":
+        if not p or p.get("status") != "pending" or _info_for(it, value) is None:         # only a pair a kept sweep list holds, like Approve
             it._ephemeral(chan, user, "That pair is not waiting any more.", thread)
             return "sweep:missing"
         it._mute.on = True
@@ -995,6 +1006,9 @@ def review_command(bot, question: str, ev: dict) -> str:
     if ev.get("user") not in config.approvers():
         bot.post(channel, "Only approvers can see the sweep's review list.", reply_ts, footer=False)
         return "sweep:review-denied"
+    if not (str(channel).startswith("D") or ev.get("channel_type") == "im"):
+        bot.post(channel, "Ask me in a DM: the review list is only shown there.", reply_ts, footer=False)
+        return "sweep:review-not-dm"
     store = bot.store
     sid, items = waiting_pairs(store)
     if not items:

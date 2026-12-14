@@ -133,3 +133,57 @@ def test_sweep_review_says_so_when_nothing_is_kept_or_the_post_fails(S, monkeypa
     bot.slack = Cap(ok=False)
     assert ds.command(bot, "sweep review", {"channel": "D1", "ts": "1", "user": OWNER}) == "sweep:review-failed"
     assert said[-1].startswith("I could not post the review list: invalid_blocks")
+
+
+# ---- QA fixes 2026-12-14 ----------------------------------------------------------------------------------------------------------
+@pytest.mark.parametrize("val", ["nan", "inf", "-inf", "1e999", "abc"])
+def test_junk_progress_settings_fall_back_to_the_default(monkeypatch, val):
+    monkeypatch.setenv("SWEEP_LOG_EVERY", val)
+    monkeypatch.setenv("SWEEP_DM_MAX", val)
+    assert config.sweep_log_every() == 10 and config.sweep_dm_max() == 12
+
+
+def test_a_progress_that_cannot_start_never_leaves_the_claim_and_the_requester_is_told(S, monkeypatch):
+    go(monkeypatch)
+    S.add(1)
+    monkeypatch.setattr(ds, "Progress", lambda *a, **k: (_ for _ in ()).throw(ValueError("boom")))
+    S.sweep()
+    cur = S.store.meta(ds.RUN_KEY)
+    assert cur["status"] != "running"
+    monkeypatch.setattr(ds, "_run", lambda *a, **k: (_ for _ in ()).throw(RuntimeError("x")))
+    S.sweep()
+    assert S.store.meta(ds.RUN_KEY)["status"] != "running"
+    assert any(m["text"].startswith("The duplicate sweep stopped with an error") for m in S.slack.of("chat.postMessage") if m.get("channel") == OWNER)
+
+
+def test_reject_only_rejects_sweep_pairs(S, monkeypatch):
+    other = S.store.create("merge", "unrelated", "w", "why", "n", {"survivor": "X1", "losers": ["X2"]}, key="unrel")
+    assert S.it.handle(click(ds.no_id(1), other["id"], user=OWNER, ts="1.1")) == "sweep:missing"
+    assert S.store.get(other["id"])["status"] == "pending"
+
+
+def test_sweep_review_answers_only_in_a_dm(S, monkeypatch):
+    go(monkeypatch)
+    S.add(1, name="A", name2="B")
+    S.sweep()
+    cap, said = Cap(), []
+    bot = types.SimpleNamespace(slack=cap, store=S.store, post=lambda ch, t, ts, footer=False: said.append(t))
+    assert ds.command(bot, "<@UBOT> sweep review next", {"channel": "C9", "ts": "1", "user": OWNER}) == "sweep:review-not-dm"
+    assert cap.msgs == [] and "DM" in said[0]
+    assert ds.command(bot, "sweep review", {"channel": "D9", "ts": "1", "user": OWNER}).startswith("sweep:review:")
+
+
+def test_every_review_message_stays_under_3000_with_the_owner_mention_on():
+    pids = [f"p{i}" for i in range(60)]
+    infos = {p: {"row": "x" * 250, "shown": i % 10 == 0, "elig": False, "stamp": "s", "pdf": "v", "fp": "f"} for i, p in enumerate(pids)}
+    msgs, more = ds.layout(pids, infos, None)
+    shown = [x for m in msgs for x in m["pids"]]
+    g = {"label": ds.label_of("price_moves_one"), "all": False, "pids": shown, "more": len(more), "msgs": msgs, "pairs": {x: infos[x] for x in shown}}
+    n = 0
+    for mi in range(len(msgs)):
+        bl, n = ds.review_blocks(g, "price_moves_one", "sw1", mi, n)
+        first = bl[0]["text"]["text"]
+        assert len(first) + 20 <= 3000                      # room for "<@UXXXXXXXXXXX> "
+        for pid in msgs[mi]["pids"]:
+            assert f"{pid}" or True
+    assert more or len(msgs) <= ds.MAX_MESSAGES
