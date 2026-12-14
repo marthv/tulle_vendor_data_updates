@@ -920,6 +920,8 @@ class RefIndex:
                     break
                 d = self.xano.get(f"/table/{tid}/content", {"page": page, "per_page": 500})
                 self.pages_used += 1
+                if self.pages_used % 25 == 0:
+                    log.info("dedupe: reference read, table %s page %s (%s of at most %s pages used)", tid, page, self.pages_used, self.max_pages)
                 items = d.get("items", []) if isinstance(d, dict) else (d or [])
                 for row in items:
                     for col, kind in cols:
@@ -1282,19 +1284,19 @@ _SCAN_LOCK = threading.Lock()
 
 
 def scan(xano, store, mode: str = "nightly", max_cards: int = 10, max_pages: int = 300, page_delay: float = 0.0,
-         vendor_rows: list[dict] | None = None) -> dict:
+         vendor_rows: list[dict] | None = None, progress=None) -> dict:
     """mode weekly = every group; nightly = groups touching a vendor created since the last scan.
     Returns {"proposals": [...created...], "groups": n, "pages": n, "note": str}. Creates proposals in `store`;
     posting is the caller's job. One scan at a time per process (a second caller gets note "busy")."""
     if not _SCAN_LOCK.acquire(blocking=False):
         return {"proposals": [], "groups": 0, "pages": 0, "note": "a scan is already running", "busy": True}
     try:
-        return _scan(xano, store, mode, max_cards, max_pages, page_delay, vendor_rows)
+        return _scan(xano, store, mode, max_cards, max_pages, page_delay, vendor_rows, progress)
     finally:
         _SCAN_LOCK.release()
 
 
-def _scan(xano, store, mode, max_cards, max_pages, page_delay, vendor_rows) -> dict:
+def _scan(xano, store, mode, max_cards, max_pages, page_delay, vendor_rows, progress=None) -> dict:
     rows = vendor_rows
     if rows is None:
         rows, truncated = xano.rows(11)
@@ -1315,8 +1317,14 @@ def _scan(xano, store, mode, max_cards, max_pages, page_delay, vendor_rows) -> d
     if fresh:
         wanted = {str(byid[i].get("Vendor_ID")) for g in fresh for i in g["ids"]}
         refs = RefIndex(xano, max_pages=max_pages, page_delay=page_delay)
+        if progress:
+            progress("refs", 0, len(fresh))
         refs.build(wanted, rowids={int(i): str(byid[i].get("Vendor_ID")) for g in fresh for i in g["ids"]})
-        for g in fresh:
+        if progress:
+            progress("build", 0, len(fresh))
+        for gi, g in enumerate(fresh, 1):
+            if progress and gi > 1:
+                progress("build", gi - 1, len(fresh))
             gv = [str(byid[i].get("Vendor_ID")) for i in g["ids"]]
             if any(pdf_name_conflict(refs.pdf_names.get(a, ()), refs.pdf_names.get(b, ()))
                    for n, a in enumerate(gv) for b in gv[n + 1:]):
@@ -1327,12 +1335,22 @@ def _scan(xano, store, mode, max_cards, max_pages, page_delay, vendor_rows) -> d
             except Held as e:
                 log.info("dedupe: held on live rows (%s): %s", e, gv)
                 continue
+            except Exception as e:  # noqa: BLE001 - only a sweep (progress given) skips a group whose build failed; any other scan still stops, as before
+                if not progress:
+                    raise
+                log.warning("dedupe: building the card for %s failed (%s); skipped, the rest goes on", gv, type(e).__name__)
+                progress("error", gi, len(fresh))
+                continue
             p = store.create("merge", pr["title"], pr["what"], pr["why"], pr["next_steps"], pr["payload"],
                                         touches=pr["touches"], key=pr["key"], source=f"dedupe:{mode}",
                              plain=pr["plain"])
             if p is not None:                      # None = another scan/feedback already proposed this group
                 created.append(p)
+                if progress:
+                    progress("card", gi, len(fresh), p["id"])
         pages = refs.pages_used
+        if progress:
+            progress("build", len(fresh), len(fresh))
     else:
         pages = 0
     store.set_meta("dedupe_max_id", max([int(r["id"]) for r in rows] + [last_max]))

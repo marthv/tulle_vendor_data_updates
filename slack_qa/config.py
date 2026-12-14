@@ -411,6 +411,39 @@ def dedupe_sweep_scan_max() -> int:    # DEDUPE_SWEEP_SCAN_MAX: most groups one 
     return max(1, int(_f("DEDUPE_SWEEP_SCAN_MAX", 2000)))
 
 
+SWEEP_DM_MAX_CEILING = 30
+
+
+def sweep_progress() -> bool:          # SWEEP_PROGRESS (default ON): the sweep logs a heartbeat line every few groups and skips a group whose build fails instead of stopping. Changes no merge rule.
+    return _flag("SWEEP_PROGRESS", True)
+
+
+def sweep_progress_dm() -> bool:       # SWEEP_PROGRESS_DM (default ON): short progress messages to whoever started the sweep (start, about every 10 minutes or 10%, final). Never merges anything.
+    return _flag("SWEEP_PROGRESS_DM", True)
+
+
+def sweep_log_every() -> int:          # SWEEP_LOG_EVERY: one heartbeat log line per this many groups (default 10)
+    return max(1, int(_f("SWEEP_LOG_EVERY", 10)))
+
+
+def sweep_dm_minutes() -> float:       # SWEEP_DM_MINUTES: longest gap between progress messages (default 10)
+    v = _f("SWEEP_DM_MINUTES", 10)
+    return 10.0 if v != v else max(1.0, min(120.0, float(v)))
+
+
+def sweep_dm_max() -> int:             # SWEEP_DM_MAX: most progress messages one sweep sends before its final one (default 12)
+    return max(0, min(SWEEP_DM_MAX_CEILING, int(_f("SWEEP_DM_MAX", 12))))
+
+
+def sweep_resume() -> bool:            # SWEEP_RESUME (default OFF): after a restart the next sweep adopts the cards the cut-off sweep already built (instead of putting them away and rebuilding)
+    return _flag("SWEEP_RESUME", False)
+
+
+def sweep_resume_max_age_h() -> float: # SWEEP_RESUME_MAX_AGE_H: adopted cards older than this are put away and rebuilt (default 12)
+    v = _f("SWEEP_RESUME_MAX_AGE_H", 12)
+    return 12.0 if v != v else max(0.5, min(72.0, float(v)))
+
+
 def merge_auto_max_price_pct() -> float:   # owner 2026-11-29: also auto-merge when every headline price change for couples is under this % (default 10)
     v = _f("MERGE_AUTO_MAX_PRICE_PCT", 10)          # owner QA 2026-12-13 (M4): never above 10 in code; NaN -> 10
     return 10.0 if v != v else max(0.0, min(10.0, float(v)))

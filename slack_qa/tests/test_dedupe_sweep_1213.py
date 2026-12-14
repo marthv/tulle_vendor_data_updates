@@ -35,6 +35,7 @@ def mk(w, i, name=None, name2=None, pdf=None, **over):
 def S(A, monkeypatch):                                            # noqa: F811
     monkeypatch.setenv("DEDUPE_SWEEP", "1")
     monkeypatch.setenv("DEDUPE_SWEEP_PAUSE", "0")
+    monkeypatch.setenv("SWEEP_PROGRESS_DM", "0")                   # progress messages have their own tests (test_sweep_progress_1214.py)
     A.cards, A.held = [], []
     A.bot = types.SimpleNamespace(xano=types.SimpleNamespace(rows=lambda t: ([], False)))
     monkeypatch.setattr(dedupe, "find_groups_held", lambda rows: ([], A.held))

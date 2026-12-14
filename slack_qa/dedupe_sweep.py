@@ -171,15 +171,37 @@ def startup(store) -> int:
         revs = dict(store.meta(REVIEWS_KEY) or {})
         off = not config.dedupe_sweep()
         bad = cur.get("id") if isinstance(cur, dict) and cur.get("status") in ("running", "error") else None
+        cut = cur.get("id") if isinstance(cur, dict) and cur.get("status") == "running" else None
         if isinstance(cur, dict) and cur.get("status") == "running":
             store.set_meta(RUN_KEY, dict(cur, status="interrupted"))
         for k in list(revs):
             e = revs[k]
+            keep = (config.sweep_resume() and not off and k == cut and not e.get("posted") and e.get("created")      # SWEEP_RESUME: the next sweep adopts these
+                    and _now() - float(e.get("t") or 0) <= 3600.0 * config.sweep_resume_max_age_h())
+            if keep:
+                continue
             if off or k == bad or not e.get("posted") or _now() - float(e.get("t") or 0) > EXPIRE_S:
                 cards_away += revs.pop(k).get("created") or []
         if len(revs) != len(store.meta(REVIEWS_KEY) or {}):
             store.set_meta(REVIEWS_KEY, revs)
     return put_away(store, cards_away, why)
+
+
+def adopt_cut_off(store, sid: str, have: set) -> list:
+    """SWEEP_RESUME: the still-pending, never-posted cards of review entries a restart cut off (not older than SWEEP_RESUME_MAX_AGE_H) are handed to this sweep,
+    which checks them like its own; their old entries are closed. Everything else is left alone."""
+    out, cutoff = [], _now() - 3600.0 * config.sweep_resume_max_age_h()
+    with _LOCK:
+        revs = dict(store.meta(REVIEWS_KEY) or {})
+        for k in [k for k, e in revs.items() if k != sid and not e.get("posted") and float(e.get("t") or 0) >= cutoff]:
+            for pid in revs[k].get("created") or []:
+                q = store.get(pid)
+                if q and q.get("status") == "pending" and not q.get("ts") and pid not in have and all(pid != x["id"] for x in out):
+                    out.append(q)
+            revs.pop(k)
+        if len(revs) != len(store.meta(REVIEWS_KEY) or {}):
+            store.set_meta(REVIEWS_KEY, revs)
+    return out
 
 
 def sweep_claimed(store, day: str) -> int:
@@ -249,6 +271,121 @@ class SweepMerger(merge_auto.AutoMerger):
         self._update(f)
 
 
+# ---- progress: heartbeat log lines and a few short messages to whoever started the sweep (2026-12-14) -----------------------------
+# Why: a sweep reads reference tables, builds one card per group (a Drive/PDF check of up to 42 s each) and then prices every pair (a preview of 14-65 s
+# each, one at a time), and said nothing until the very end. Nothing here merges anything or changes a rule; SWEEP_PROGRESS=0 / SWEEP_PROGRESS_DM=0 switch it off.
+STAGE_WORDS = {"read": "reading the vendor list", "refs": "counting what refers to each vendor", "build": "building and PDF-checking one card per pair",
+               "check": "price-checking each pair"}
+EST_BUILD_S, EST_CHECK_S = 40.0, 45.0          # ESTIMATES used only before a step has a measurement: card build (PDF check up to 42 s), price preview (14-65 s, one at a time)
+
+
+def _mins(sec: float) -> str:
+    sec = max(0.0, float(sec))
+    return f"{int(round(sec))} seconds" if sec < 90 else f"about {int(round(sec / 60))} minutes" if sec < 5400 else f"about {sec / 3600:.1f} hours"
+
+
+class Progress:
+    """Counts what the sweep has done, logs a heartbeat every SWEEP_LOG_EVERY items, and sends the requester a few short messages. Never raises."""
+
+    def __init__(self, slack, user: str, sid: str, dm: bool = True, log_every: int | None = None, minutes: float | None = None, max_dm: int | None = None):
+        self.slack, self.user, self.sid = slack, user or "", sid
+        self.dm = bool(dm and user)
+        self.every = log_every or config.sweep_log_every()
+        self.gap = 60.0 * (minutes if minutes is not None else config.sweep_dm_minutes())
+        self.max_dm = config.sweep_dm_max() if max_dm is None else max_dm
+        self.t0 = _now()
+        self.stage, self.done, self.total, self.stage_t0 = "", 0, 0, self.t0
+        self.errors = self.cards_built = self.sent = 0
+        self.last_dm = self.last_log = self.t0
+        self.bucket = -1
+        self.card_ids: list = []
+        self.on_beat = None                      # set by the sweep: called with each heartbeat (refreshes the 'sweep running' claim)
+        self.on_card = None                      # set by the sweep: called with the ids made so far (saved, so a restart can put them away)
+        self.total_groups = 0
+
+    # -- text -------------------------------------------------------------------------------------------------------------------
+    def eta(self) -> str:
+        """Plain words: how long this step has left, and an ESTIMATE for the one after it."""
+        el = _now() - self.stage_t0
+        left = max(0, self.total - self.done)
+        if self.stage in ("build", "check") and self.done >= 3 and el > 0:
+            per, how = el / self.done, "at the speed so far"
+        else:
+            per, how = (EST_BUILD_S if self.stage == "build" else EST_CHECK_S), "an estimate, not yet measured"
+        now = left * per
+        out = f"{_mins(now)} left in this step ({how})"
+        if self.stage == "build":
+            out += f"; then the price checks, roughly {_mins(max(self.total, 1) * EST_CHECK_S)} more (an estimate)"
+        return out
+
+    def line(self) -> str:
+        if self.stage in ("build", "check"):
+            return f"{STAGE_WORDS[self.stage]}: {self.done} of {self.total} done, {_mins(_now() - self.t0)} so far. {self.eta()}."
+        return f"{STAGE_WORDS.get(self.stage, self.stage)}, {_mins(_now() - self.t0)} so far."
+
+    # -- events -----------------------------------------------------------------------------------------------------------------
+    def __call__(self, stage: str, done: int, total: int, pid=None) -> None:       # the scan's callback (dedupe.scan progress=)
+        try:
+            if stage == "card":
+                self.cards_built += 1
+                self.card_ids.append(pid)
+                if self.on_card:
+                    self.on_card(list(self.card_ids))
+                return
+            if stage == "error":
+                self.errors += 1
+                return
+            self.tick(stage, done, total)
+        except Exception:  # noqa: BLE001 - progress must never stop the sweep
+            log.exception("sweep progress failed")
+
+    def tick(self, stage: str, done: int, total: int) -> None:
+        now = _now()
+        if stage != self.stage:
+            self.stage, self.stage_t0, self.bucket = stage, now, -1
+            log.info("sweep %s: step '%s' starts (%s items) after %s", self.sid, stage, total, _mins(now - self.t0))
+            self.last_log = now
+        self.done, self.total = done, total
+        if (done and done % self.every == 0) or now - self.last_log >= 120:
+            self.last_log = now
+            log.info("sweep %s: %s", self.sid, self.line())
+            if self.on_beat:
+                self.on_beat()
+        if self.dm and self.sent < self.max_dm and stage in ("build", "check") and total:
+            b = int(10 * done / total)
+            if now - self.last_dm >= self.gap or (b > self.bucket >= 0 and now - self.last_dm >= 60):
+                self.say(f"Duplicate sweep, {self.line()}")
+            self.bucket = max(self.bucket, b) if self.bucket >= 0 else b
+
+    def say(self, text: str) -> None:
+        self.last_dm = _now()
+        if not self.dm:
+            return
+        self.sent += 1
+        try:
+            self.slack.post_message(self.user, text)
+        except Exception:  # noqa: BLE001
+            log.warning("sweep progress message not sent")
+
+    def start(self, in_list: int, groups: int | None) -> None:
+        self.total_groups = groups or 0
+        if groups is None:
+            text = f"Duplicate sweep started. I could not count the groups first, so I have no estimate; I will tell you when it ends."
+        elif groups == 0:
+            text = f"Duplicate sweep started: nothing new to check ({in_list} groups in the whole list are already handled or held). Finishing now."
+        else:
+            est = groups * (EST_BUILD_S + EST_CHECK_S)
+            text = (f"Duplicate sweep started: {groups} new groups to check ({in_list} in the whole list). Rough estimate, not measured yet: {_mins(est)} "
+                    f"(about {int(EST_BUILD_S)} s to build and PDF-check each card, then about {int(EST_CHECK_S)} s to price-check each pair). "
+                    f"I will message you about every {int(self.gap // 60)} minutes or each 10%, and again when it ends.")
+        log.info("sweep %s: %s", self.sid, text)
+        self.say(text)
+
+    def finish(self, text: str) -> None:
+        log.info("sweep %s: finished after %s: %s", self.sid, _mins(_now() - self.t0), text)
+        self.say(f"Duplicate sweep finished after {_mins(_now() - self.t0)}. {text}")
+
+
 # ---- the sweep ------------------------------------------------------------------------------------------------------------------
 def _void(store, pid: str, note: str) -> None:
     store.transition(pid, {"pending"}, "post_failed", "bot", result_text=note)          # never shown, never blocks a later scan
@@ -278,8 +415,9 @@ def run(bot, it, chan: str, thread: str | None, user: str = "", now=None) -> str
     if why:
         slack.post_message(chan, why, thread_ts=thread)
         return "sweep:busy"
+    prog = Progress(slack, user, sid, dm=config.sweep_progress_dm()) if config.sweep_progress() else None
     try:
-        return _run(bot, it, store, slack, sid, chan, thread, now)
+        return _run(bot, it, store, slack, sid, chan, thread, now, prog)
     except Exception:  # noqa: BLE001 - the claim must never stay stuck
         log.exception("sweep failed")
         end(store, sid, "error")
@@ -292,37 +430,68 @@ def run(bot, it, chan: str, thread: str | None, user: str = "", now=None) -> str
             slack.post_message(chan, "The duplicate sweep stopped with an error. Nothing was merged after the error; look at the log.", thread_ts=thread)
         except Exception:  # noqa: BLE001
             pass
+        if prog:
+            prog.finish("It stopped with an error, so it did not finish. Nothing was merged after the error; the log has the details. Run it again to retry.")
         return "sweep:error"
     finally:
         end(store, sid)
 
 
-def _run(bot, it, store, slack, sid, chan, thread, now) -> str:
+def _run(bot, it, store, slack, sid, chan, thread, now, prog=None) -> str:
     import dedupe
     import plain_msgs as pm
     sweep_max = config.dedupe_sweep_max()
     block = merging_blocked(it, sweep_max)
+    if prog:
+        prog.tick("read", 0, 1)
+    t_read = _now()
     rows, truncated = bot.xano.rows(11)
+    log.info("sweep %s: read %s vendor rows in %.0f s%s", sid, len(rows or []), _now() - t_read, " (cut short)" if truncated else "")
     if truncated:
         slack.post_message(chan, "The vendor table read was cut short, so the sweep did not run.", thread_ts=thread)
+        if prog:
+            prog.finish("The vendor table read was cut short, so it did not run.")
         return "sweep:truncated"
-    _, held = dedupe.find_groups_held(rows)
+    all_groups, held = dedupe.find_groups_held(rows)
     held_by = Counter(h["reason"] for h in held)
     max_id_before = store.meta("dedupe_max_id", 0)
+    fresh_n = None
+    if prog:
+        try:                                                    # the same count the scan makes: groups without a card yet, up to the scan's limit
+            byid = {r["id"]: r for r in rows}
+            skip = store.handled_keys("merge")
+            fresh_n = min(config.dedupe_sweep_scan_max(), sum(1 for g in all_groups if dedupe.group_key([str(byid[i].get("Vendor_ID")) for i in g["ids"]]) not in skip))
+        except Exception:  # noqa: BLE001
+            log.warning("sweep %s: could not count the new groups first", sid)
+        log.info("sweep %s: %s groups in the list, %s without a card yet, %s held back", sid, len(all_groups), fresh_n, len(held))
+        prog.start(len(all_groups), fresh_n)
+        prog.on_beat = lambda: touch(store, sid)
+        prog.on_card = lambda ids: save_review(store, sid, created=ids, t=_now())      # cards are known as they are made: a restart can put them away
     res = dedupe.scan(bot.xano, store, mode="weekly", max_cards=config.dedupe_sweep_scan_max(), max_pages=config.dedupe_max_pages(),
-                      page_delay=config.dedupe_page_delay(), vendor_rows=rows)
+                      page_delay=config.dedupe_page_delay(), vendor_rows=rows, **({"progress": prog} if prog else {}))
     if res.get("busy"):
         slack.post_message(chan, "A duplicate scan is already running; try the sweep again when it finishes.", thread_ts=thread)
+        if prog:
+            prog.finish("A duplicate scan was already running, so this sweep did not start. Try again when it finishes.")
         return "sweep:scan-busy"
     if block:                                                   # a dry run must not move the nightly scan's marker (F5)
         store.set_meta("dedupe_max_id", max_id_before)
     props = res.get("proposals") or []
+    if config.sweep_resume():                                   # SWEEP_RESUME: cards a cut-off sweep already built are checked now instead of being rebuilt
+        adopted = adopt_cut_off(store, sid, {p["id"] for p in props})
+        if adopted:
+            log.info("sweep %s: adopted %s cards built by a sweep that was cut off", sid, len(adopted))
+            props = props + adopted
     save_review(store, sid, created=[p["id"] for p in props], groups={}, posted=False, t=_now())     # known from here on, so a restart can put them away
+    log.info("sweep %s: scan done, %s cards to check, %s groups in the list", sid, len(props), res.get("groups"))
     definite, unsure, infos = [], {}, {}
     pause = config.dedupe_sweep_pause()
-    for p in props:
+    for n_done, p in enumerate(props):
         pid = p["id"]
-        wait_for_people()                                       # a person's click goes first (F6)
+        if prog:
+            prog.tick("check", n_done, len(props))
+        t_pair = _now()
+        waited = wait_for_people()                              # a person's click goes first (F6)
         touch(store, sid)
         why, priced, crashed = "", "", False
         it._mute.on = True
@@ -345,8 +514,12 @@ def _run(bot, it, store, slack, sid, chan, thread, now) -> str:
             unsure.setdefault(group_key(why, info), []).append((pid, why))
         else:
             definite.append(pid)
+        if _now() - t_pair > 180:
+            log.warning("sweep %s: pair %s took %.0f s to check (%.0f s of it waiting for people)", sid, pid, _now() - t_pair, waited)
         if pause > 0:
             _sleep(pause)
+    if prog:
+        prog.tick("check", len(props), len(props))
     # -- merge the definite ones (or list them) ---------------------------------------------------------------------------------
     n_allow, limit_why = allowance(it, sweep_max, now) if not block else (0, "")
     merged_n = stopped = 0
@@ -394,6 +567,12 @@ def _run(bot, it, store, slack, sid, chan, thread, now) -> str:
         post_review(it, chan, thread, sid, groups)
         save_review(store, sid, posted=True)
     log.info("sweep %s: %s groups, %s definite, %s unsure, %s held", sid, len(props), len(definite), n_unsure, sum(held_by.values()))
+    if prog:
+        if not props and not n_unsure and not definite:
+            prog.finish(f"Nothing found: no new possible duplicate pairs among {res.get('groups', 0)} groups in the whole list ({sum(held_by.values())} held back by the scan's rules).")
+        else:
+            prog.finish(f"{len(props)} pairs checked: {len(definite)} passed every rule" + (f" ({merged_n} merged)" if not block else " (dry run, nothing merged)")
+                        + f", {n_unsure} waiting for a person. The summary is in the sweep's channel." + (f" {prog.errors} pair(s) could not be built and were skipped." if prog.errors else ""))
     return f"sweep:{'dry' if block else 'live'}:{len(definite)}:{n_unsure}"
 
 
