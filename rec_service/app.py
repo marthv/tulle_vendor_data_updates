@@ -1260,7 +1260,8 @@ def _lookup_fast(token, user, text, last_assistant="", chat_id=0, tracker=None, 
     if config.CORE_V2 and (core_v2.not_a_name(text) or core_v2b.format_request(text) or dead_ends.classify(text)):
         return None          # REC_CORE_V2: a constraint, a question or "<vendor> in <place>" is never a venue name
     q = lookup.detect(text, last_assistant, v2=config.NAME_MATCH_V2, guard=config.LOOKUP_GUARD,
-                      dym=config.DID_YOU_MEAN, v3=config.LOOKUP_V3, edits=config.LOOKUP_EDITS, strict=config.DYM_STRICT)
+                      dym=config.DID_YOU_MEAN, v3=config.LOOKUP_V3, edits=config.LOOKUP_EDITS, strict=config.DYM_STRICT,
+                      namefix=config.LOOKUP_NAME_FIXES)
     if not q:
         return None
     if config.GAP_KIND_GUARD and gap_fixes.category_only(q):
@@ -1361,7 +1362,18 @@ def _lookup_fast(token, user, text, last_assistant="", chat_id=0, tracker=None, 
             # REC_DID_YOU_MEAN: the only match is outside the place they named / their wedding state - say so.
             where = res.get("elsewhere_of") or ""
             where = where if "," in where else (lookup.state_of(where) or where)
-            if res.get("typed_place"):
+            if res.get("wrong_place") or (q.get("namefix") and res.get("typed_place")):
+                # REC_LOOKUP_NAME_FIXES: say plainly where the venue is, before anything else (a skim must not read it as theirs)
+                text_out = "%s is in %s, not %s." % (vn, _place_label(card), where)
+                others = [o for o in res["matches"][1:3] if o.get("name")]
+                if others:
+                    text_out += " We also have %s." % " and ".join("%s (%s)" % (o["name"], _place_label(o)) for o in others)
+                if res.get("similar_here"):
+                    text_out += " Similar names in %s: %s." % (where, ", ".join(
+                        "%s (%s)" % (o["name"], _place_label(o)) for o in res["similar_here"] if o.get("name")))
+                venue_request = {"name": name, "location": q.get("location") or q.get("alt_location") or ""}
+                _POOL.submit(_venue_request_log, user, name, venue_request["location"], text, chat_id, [vn])
+            elif res.get("typed_place"):
                 text_out += " We don't have one in %s - this is the %s we have." % (where, vn)
                 venue_request = {"name": name, "location": q.get("location") or q.get("alt_location") or ""}
                 _POOL.submit(_venue_request_log, user, name, venue_request["location"], text, chat_id, [vn])

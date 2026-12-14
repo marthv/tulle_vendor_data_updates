@@ -421,6 +421,21 @@ NON_VENDOR = {"dessert", "desserts", "pictures", "picture", "pics", "photos", "i
               "makeup", "makeups", "hair", "honeymoon", "afterparty", "cocktail", "hour", "vendor", "vendors", "guest", "guests", "free", "more", "link", "links", "pdf", "pdfs"}
 
 
+# REC_LOOKUP_NAME_FIXES (2026-12-13): "what does X cost" is a lookup of X; a name holding an adjective of REJECT ("Be Nice
+# House", "Outdoor ...") is read as one only when the lookup REALLY finds it (soft = "edit": found / best / elsewhere).
+_NF_PREFIX = r"(?:what|how much)\s+(?:does|do|is|are|would|will)\s+(?:the\s+)?"
+_SOFT_REJECT = {"nice", "outdoor", "indoor", "rustic", "elegant", "modern", "boho", "good", "love", "perfect", "great",
+                "cool", "awesome", "open", "top", "best", "close", "like", "sure"}
+
+
+def _reject_only_soft(check):
+    hits = [m.group(0).lower() for m in REJECT.finditer(check)]
+    if not hits or any(h not in _SOFT_REJECT for h in hits):
+        return False
+    rest = [t for t in tokens(check) if t not in _SOFT_REJECT and t not in GENERIC]
+    return len(tokens(check)) >= 3 and bool(rest)
+
+
 def _soft(raw, cue):
     """Reads like an edit or a sentence: answered by the lookup only when a vendor by that name is really found."""
     t = _clean(raw)
@@ -443,7 +458,7 @@ def _nothing_named(core, check):
     return bool(_SERVICE_ONLY.match(norm(core))) or (bool(ws) and all(need(w) for w in ws))
 
 
-def detect(text, last_assistant="", v2=False, guard=False, dym=False, v3=False, edits=False, strict=False):
+def detect(text, last_assistant="", v2=False, guard=False, dym=False, v3=False, edits=False, strict=False, namefix=False):
     """{"name", "location", "alt_name", "alt_location", "cue"} when the message looks like "look up <venue name>",
     else None. Conservative on purpose: anything that reads like a search or a follow-up goes to the model.
     last_assistant: the previous assistant message - a bare reply to its question ("Austin") is never a lookup.
@@ -468,7 +483,7 @@ def detect(text, last_assistant="", v2=False, guard=False, dym=False, v3=False, 
         s = re.sub(r"^(?:is|are)\s+", "", s, flags=re.I)
     s = _GUESTS.sub("", s)
     for _ in range(2):
-        for p in _PREFIXES:
+        for p in (_PREFIXES + [_NF_PREFIX] if namefix else _PREFIXES):
             s = re.sub(r"^" + p, "", s, flags=re.I)
         for p in _SUFFIXES:
             s = re.sub(p, "", s, flags=re.I)
@@ -530,7 +545,13 @@ def detect(text, last_assistant="", v2=False, guard=False, dym=False, v3=False, 
         check = re.sub(r"(?i)\bweddings?\b", " ", core).strip()
         if not tokens(check):
             return None          # "wedding photographer" = a search
-    if REJECT.search(check) or _place(core) or _descriptive_only(core) or conversational(core):
+    soft_reject = False
+    if REJECT.search(check):
+        if namefix and cue and _reject_only_soft(check):
+            soft_reject = True       # REC_LOOKUP_NAME_FIXES: "Be Nice House", "outdoor wilderness learning center" are names
+        else:
+            return None
+    if _place(core) or _descriptive_only(core) or conversational(core):
         return None
     if guard and non_venue_name(core):
         return None          # "Pricing", "bar tender", "estate multi day", "Texas city"
@@ -570,6 +591,8 @@ def detect(text, last_assistant="", v2=False, guard=False, dym=False, v3=False, 
             out["soft"] = "edit"    # only a real find is answered; anything else goes to the model
         elif alt_location and not location and not cue:
             out["soft"] = "place"   # "Algonquin Illinois" is as often a town: never "we don't have it"
+    if soft_reject and out.get("soft") != "exact":
+        out["soft"] = "edit"        # a name holding an adjective of REJECT: only a real find (found / best / elsewhere) is answered
     return out
 
 
@@ -742,6 +765,16 @@ def find(q, search, workers=6, spell=True, quick=False):
                 pass
             ranked = _rank(rows, q)
             status, matches = decide(ranked)
+    if q.get("namefix") and status != "found" and not quick:
+        # REC_LOOKUP_NAME_FIXES: run-together words and one-letter typos (see namefix_rounds). Never turns a lookup failure
+        # into a miss: the earlier rounds already answered.
+        try:
+            for extra in namefix_rounds(q, rows, done):
+                run(extra)
+        except LookupFailed:
+            pass
+        ranked = _rank(rows, q)
+        status, matches = decide(ranked)
     status, matches = _promote_single(q, status, matches)
     out = {"status": status, "matches": matches, "queries": list(done),
            "scores": [round(s, 3) for s, _ in ranked[:5]],
@@ -1322,6 +1355,9 @@ def name_fix(q, res, vendor_retry=False):
     asked, never stated). Anything else passes through unchanged. Pure."""
     if res.get("status") in ("found", "best") and res.get("matches") and _type_conflict(q, res["matches"][0]):
         return dict(res, status="dym", matches=list(res["matches"])[:3], dym_scores=[0.8] * len(res["matches"][:3]))
+    fixed = collapsed_fix(q, res) if res.get("status") != "elsewhere" or not res.get("typed_place") else None
+    if fixed:
+        return fixed
     if res.get("status") != "not_found":
         return res
     pool = res.get("pool") or []
@@ -1333,4 +1369,186 @@ def name_fix(q, res, vendor_retry=False):
     joined = _unique([m for n in names for m in joined_name_rows(n, pool, place)])
     if joined and len({key(m.get("name")) for m in joined}) <= 3:
         return dict(res, status="dym", matches=joined[:3], dym_scores=[0.9] * len(joined[:3]))
-    return res
+    return one_edit_fix(q, res) or res
+
+
+# ---------------------------------------------------------------- REC_LOOKUP_NAME_FIXES, round 2 (2026-12-13, held-out test)
+# Held-out test of the first round (80 asks, 56 right): 8 of 13 "we don't have it" / wrong-list answers were RUN-TOGETHER words
+# ("OakHill Farm" for Oak Hill Farm), 5 were one-letter typos ("Chraleston"), and a real name + the wrong state was answered with
+# the real venue without saying it is in another state. The rules, all behind q["namefix"]:
+#   6. space-insensitive match: the typed name and a stored name, case / spaces / punctuation removed ("oakhillfarm"), are the
+#      same name. One venue with that key -> found; several -> the list (never one of them stated).
+#   7. run-together words are SPLIT to search: the search matches word prefixes, so "oakhill" finds nothing but "oak hill" does.
+#      At most 10 extra searches per ask, only when everything else found nothing (namefix_rounds).
+#   8. one letter off (swap / missing / extra / wrong) in a name of 5+ letters, when 6 found nothing: ASKED ("did you mean"), never stated.
+#   9. the name matches a real venue but the couple named another state / city: said plainly first (app.py: "X is in <town>, <state>, not <place>").
+NF_MAX_SPLIT = 6      # round 1: splits / prefixes of the one unknown long word
+NF_MAX_JOIN = 2       # round 2: "<first word of a returned row> <rest of the unknown word>"
+NF_MAX_TYPO = 2       # round 3: the name without one suspect word
+NF_MIN_KEY = 5        # letters in a collapsed key before it may be compared
+
+
+def _ckeys(s):
+    """The collapsed keys of a name: case, spaces, punctuation and a leading "the" gone; also without stop words ("of", "at")."""
+    n = re.sub(r"^the ", "", norm(s))
+    ks = {n.replace(" ", ""), "".join(t for t in n.split() if t not in STOP)}
+    return {k for k in ks if len(k) >= NF_MIN_KEY}
+
+
+def _row_ckeys(m):
+    out = set()
+    for f in ("name", "google_name"):
+        out |= _ckeys(m.get(f) or "")
+    return out
+
+
+def _osa1(a, b):
+    """Exactly one edit apart (insert, delete, substitute or swap two neighbours)."""
+    if a == b or abs(len(a) - len(b)) > 1:
+        return False
+    i = 0
+    while i < min(len(a), len(b)) and a[i] == b[i]:
+        i += 1
+    if len(a) == len(b):
+        return a[i + 1:] == b[i + 1:] or (i + 1 < len(a) and a[i] == b[i + 1] and a[i + 1] == b[i] and a[i + 2:] == b[i + 2:])
+    s, l = (a, b) if len(a) < len(b) else (b, a)
+    return s[i:] == l[i + 1:]
+
+
+def _readings(q):
+    """[(typed name, place)] - the whole text as a name first, then "<name> in <place>" ("Oak Hill Farm" + Montana)."""
+    out = [(q.get("name") or "", q.get("location") or "")]
+    if q.get("alt_name"):
+        out.append((q["alt_name"], q.get("alt_location") or ""))
+    return [r for r in out if r[0]]
+
+
+def exact_rows(q, rows):
+    """[(row, place)] for rows whose collapsed name is a typed name's collapsed form (rule 6)."""
+    out = []
+    for n, loc in _readings(q):
+        tk = _ckeys(n)
+        for m in _unique(rows or []):
+            if tk & _row_ckeys(m):
+                out.append((m, loc))
+    return out
+
+
+def one_edit_rows(q, rows):
+    """Rows one edit away from a typed name, both collapsed names 5+ letters (rule 8)."""
+    out = []
+    for n, _ in _readings(q):
+        tk = _ckeys(n)
+        for m in _unique(rows or []):
+            if any(_osa1(t, k) for t in tk for k in _row_ckeys(m)):
+                out.append(m)
+    return _unique(out)
+
+
+def _words_of(rows):
+    return {t for m in rows for f in ("name", "google_name") for t in norm(m.get(f) or "").split()}
+
+
+def _unknown_word(q, rows):
+    """The longest distinctive typed word (7+ letters) that no returned name holds: the run-together word, as typed."""
+    best, words = "", _words_of(rows)
+    for n, _ in _readings(q):
+        for raw in re.findall(r"[A-Za-z0-9'\u2019]+", n):
+            t = norm(raw).replace(" ", "")
+            if len(t) >= 7 and t not in GENERIC and t not in STOP and len(t) > len(best.replace(" ", "")) \
+                    and not any(w == t or w.startswith(t) or sim(w, t) >= 0.85 for w in words):
+                best = raw
+    return best
+
+
+def split_queries(raw, done=()):
+    """Searches for a run-together word: its camel-case split ("OakHill" -> "oak hill"), the word without a trailing type
+    word ("fishermensinn" -> "fishermens", "fishermen"), and its first 3..6 letters (the search matches word prefixes)."""
+    t = norm(raw).replace(" ", "")
+    qs = []
+    parts = re.findall(r"[A-Z]?[a-z]+|[A-Z]+(?![a-z])|\d+", raw.replace("'", "").replace("\u2019", ""))
+    if len(parts) >= 2 and all(len(p) >= 2 for p in parts):
+        qs.append(" ".join(p.lower() for p in parts))
+    for g in sorted((g for g in GENERIC if len(g) >= 3), key=len, reverse=True):
+        if t.endswith(g) and len(t) - len(g) >= 4:
+            left = t[:-len(g)]
+            qs += [left] + ([left[:-1]] if left.endswith("s") else [])
+            break
+    qs += [t[:k] for k in range(3, min(6, len(t) - 3) + 1)]
+    return [x for x in dict.fromkeys(qs) if x not in done][:NF_MAX_SPLIT]
+
+
+def namefix_rounds(q, rows, done):
+    """Generator of search rounds (lists of terms) for find(); `rows` is extended by the caller between rounds. Nothing is
+    yielded once a collapsed or one-edit match is in the pool. At most NF_MAX_SPLIT + NF_MAX_JOIN + NF_MAX_TYPO = 10 searches."""
+    def have():
+        return bool(exact_rows(q, rows) or one_edit_rows(q, rows))
+    if have():
+        return
+    raw = _unknown_word(q, _unique(rows))
+    if raw:
+        qs = split_queries(raw, done)
+        if qs:
+            yield qs
+        t = norm(raw).replace(" ", "")
+        if not have():
+            ws = sorted({w for w in _words_of(_unique(rows)) if len(w) >= 3 and t.startswith(w) and len(t) - len(w) >= 3 and w != t},
+                        key=len, reverse=True)
+            qs = [x for x in dict.fromkeys("%s %s" % (w, t[len(w):][:5]) for w in ws) if x not in done][:NF_MAX_JOIN]
+            if qs:
+                yield qs
+    if have():
+        return
+    # a mistyped word: the name without it finds the venue ("retreat peak" -> Retreat on Charleston Peak)
+    n = q.get("name") or ""
+    ws = [t for t in norm(n).split() if t not in STOP]
+    long_ = sorted((t for t in ws if t not in GENERIC and len(t) >= 5), key=len, reverse=True)[:NF_MAX_TYPO]
+    qs = []
+    for t in long_:
+        rest = [u for u in ws if u != t]
+        if len(rest) >= 1 and any(len(u) >= 4 for u in rest):
+            qs.append(" ".join(rest))
+    qs = [x for x in dict.fromkeys(qs) if x not in done][:NF_MAX_TYPO]
+    if qs:
+        yield qs
+
+
+def collapsed_fix(q, res):
+    """Rules 6 and 9 on a lookup's pool: the typed name IS a stored name once spaces / case / punctuation are ignored.
+    Returns the new result, or None when nothing here applies (leave res as it is)."""
+    rows = _unique(list(res.get("pool") or []) + list(res.get("matches") or []))
+    hits = exact_rows(q, rows)
+    if not hits:
+        return None
+    full_name = [m for m, loc in hits if loc == (q.get("location") or "") and _ckeys(q.get("name") or "") & _row_ckeys(m)]
+    if full_name:                      # the whole text is a venue's own name: its place words are the name's (no place logic)
+        R, place = _unique(full_name), q.get("location") or ""
+    else:
+        place = hits[0][1]
+        R = _unique([m for m, loc in hits if loc == place])
+    here = [m for m in R if in_place(m, place)] if place else list(R)
+    top = (res.get("matches") or [{}])[0]
+    if res.get("status") in ("found", "best") and top.get("vendor_id") in {m.get("vendor_id") for m in here}:
+        return None                    # already the right one
+    if place and not here:
+        # The venue is named exactly but is in another place. A similar-named venue IN the place they named is offered as a
+        # list, never stated as if it were the one they asked for.
+        ids = {m.get("vendor_id") for m in R}
+        names_ = [n for n, _ in _readings(q)]
+        similar = [m for m in rows if m.get("vendor_id") not in ids and in_place(m, place) and any(
+            dym_score(n, m.get(f) or "") > 0 for n in names_ for f in ("name", "google_name"))]
+        return dict(res, status="elsewhere", matches=R[:3], elsewhere_of=place, typed_place=True, wrong_place=True,
+                    similar_here=similar[:3])
+    if len(here) == 1:
+        return dict(res, status="found", matches=here)
+    return dict(res, status="choices", matches=here[:3])
+
+
+def one_edit_fix(q, res):
+    """Rule 8: a not_found lookup whose pool holds a name one letter off the typed one -> status "dym" (asked, never stated)."""
+    cands = one_edit_rows(q, res.get("pool") or [])
+    if not cands:
+        return None
+    place = q.get("location") or q.get("alt_location") or ""
+    cands.sort(key=lambda m: 0 if (place and in_place(m, place)) else 1)
+    return dict(res, status="dym", matches=cands[:3], dym_scores=[0.85] * len(cands[:3]))
