@@ -6927,6 +6927,178 @@
       "what_changed": "Ad destination moved from www.tulletogether.app/lp/new-york/ (a page inside the WeWeb app) to go.tulletogether.app/lp/new-york/ (static page, same content, same sign-up links, Meta pixel + Mixpanel lp_viewed / lp_cta_clicked with variant 'standalone').",
       "outcome": "shipped",
       "decided_on": "2026-12-14"
+    },
+    {
+      "id": "EXP-2026-12-assistant-venue-lookup-fix",
+      "category": "Assistant",
+      "name": "Assistant venue-name lookup fix: find the venue a couple names (REC_LOOKUP_NAME_FIXES)",
+      "status": "live",
+      "framework_version": 2,
+      "owner": "Vivek",
+      "launched_by": "Claude Code",
+      "tier": "ux",
+      "themes": [
+        "planner",
+        "lookup"
+      ],
+      "bucket": "planner_engagement",
+      "in_rotation": false,
+      "tldr": "Venue-name questions find the right venue far more often; read the share answered 'we don't have it' for a venue we hold, 14 days vs 14 days before.",
+      "what_changed": "Switch REC_LOOKUP_NAME_FIXES=1 on rec-engine (code pushed 2026-12-14 05:43 UTC, tulle_vendor_data_updates 6e1b7c1; switch on about 05:52 UTC). The Assistant now matches a venue name a couple types to the venue we hold more reliably.",
+      "links": [
+        "tulle_vendor_data_updates 6e1b7c1",
+        "rec_service/tests/test_lookup_name_fixes_r2.py"
+      ],
+      "surfaces": [
+        "rec-engine"
+      ],
+      "audience": {
+        "segment": "Assistant couples who ask about a named venue",
+        "est_daily_exposed": 18,
+        "est_note": "18 venue asks in the first live check after switch-on; not a daily rate"
+      },
+      "hypothesis": "If the Assistant matches typed venue names better, then fewer venue-name questions are answered \"we don't have it\" for a venue we hold, because the old matcher missed spelling and wording variants.",
+      "tests": "Does the lookup fix cut wrong 'we don't have it' answers for venues we hold, without ever naming the wrong venue?",
+      "goal": "Success bar (owner brief 2026-12-14): share of Assistant venue-name questions answered \"we don't have it\" for a venue we do hold, and missed-venue list volume, over the 14 days after switch-on against the 14 days before; review 2026-12-28. Guardrail: wrong venue stated stays 0. Pre-launch numbers (one read, held-out test 6, not a before/after): right venue found 90 of 100 vs 45 for the live version on the same sample; wrong venue stated 0; made-up names matched 0 of 40; 0 of 242 asks hit the 6 s limit. Known gap: wrong-state asks 35 of 42 (2 named another venue); a follow-up fix is in test. Live check after switch-on: 18 venue asks, all the right venue, median 1.9 s (one read).",
+      "metric": {
+        "key": "manual",
+        "params": {},
+        "direction": "increase",
+        "baseline": 0.45,
+        "baseline_note": "Proxy baseline only: held-out test 6, right venue found by the live version on 45 of 100 asks (one read). The live bar is the share answered 'we don't have it' for a venue we hold, 14 days vs 14 days before; that before-rate is still to be pulled.",
+        "mde_rel": 0.3,
+        "label": "right venue found when a couple names a venue (held-out test proxy); live bar: fewer 'we don't have it' for venues we hold"
+      },
+      "primary_metric": "Share of Assistant venue-name questions answered 'we don't have it' for a venue we hold, and missed-venue list volume; 14 days after vs 14 days before the switch-on (internal accounts excluded).",
+      "guardrails": [
+        {
+          "key": "manual",
+          "label": "wrong venue stated (must stay 0)",
+          "params": {},
+          "max_rise_rel": 0.0
+        }
+      ],
+      "guardrail": "Wrong venue stated 0; made-up names matched 0",
+      "assignment": {
+        "type": "pre_post",
+        "pre": [
+          "2026-11-30",
+          "2026-12-13"
+        ],
+        "post_start": "2026-12-14T05:52:00Z",
+        "note": "Switch-on time approximate (about 05:52 UTC). Before/after, no holdout. Confounded by Assistant V2 (12-13) and Assistant Forever-only (12-14 05:58 UTC) in the same window."
+      },
+      "start_date": "2026-12-14",
+      "planned_days": 14,
+      "max_days": 28,
+      "review_date": "2026-12-28",
+      "reporting": "manual",
+      "rollback": "Set REC_LOOKUP_NAME_FIXES=0 on rec-engine (no deploy).",
+      "dates_note": "Switched on about 05:52 UTC 2026-12-14. One read, not yet a before/after.",
+      "results": [
+        {
+          "date": "2026-12-14",
+          "note": "Pre-launch and first live check numbers are in goal. One read, not yet a before/after. Source: coordinator brief 2026-12-14; not independently verified."
+        }
+      ],
+      "decision": "",
+      "exposure": {
+        "source": "xano:table79",
+        "surfaces": [
+          "planner",
+          "bubble"
+        ],
+        "kinds": [
+          "refine"
+        ]
+      }
+    },
+    {
+      "id": "EXP-2026-12-assistant-forever-only",
+      "category": "Pricing & payments",
+      "name": "Tulle Assistant for Forever couples only (REC_ASSISTANT_FOREVER_ONLY)",
+      "status": "live",
+      "framework_version": 2,
+      "owner": "Vivek",
+      "launched_by": "Claude Code",
+      "tier": "money",
+      "themes": [
+        "planner",
+        "paywall"
+      ],
+      "bucket": "payment_funnel",
+      "in_rotation": false,
+      "tldr": "Assistant is Forever-only from 2026-12-14 05:58 UTC; reads planned 2026-12-28, 2027-01-11 and 2027-02-08.",
+      "what_changed": "REC_ASSISTANT_FOREVER_ONLY=1, REC_ASSISTANT_FOREVER_ONLY_FROM=2026-12-14T05:57:00Z, REC_ASSISTANT_MEMBERS_ONLY=1 on rec-engine, live 05:58 UTC 2026-12-14 (start-up log: members_only=True forever_only_active=True unpaid_access=refuse). Owner: 'lets flip it on now, it should only be live for forever'. Free and unpaid accounts get no Assistant; short-plan buyers lose it (previously proposed from 2027-01-06; flipped early by the owner).",
+      "surfaces": [
+        "rec-engine",
+        "weweb:planner",
+        "weweb:plans"
+      ],
+      "audience": {
+        "segment": "New short-plan buyers and every non-Forever couple",
+        "est_daily_exposed": 5,
+        "est_note": "About 33 payments a week in the plan doc; short-plan buyers are the ones affected; not remeasured"
+      },
+      "hypothesis": "If the Assistant is only for Forever, then dollars per plans-page viewer hold and the Forever share of payments rises, because the Assistant adds enough to the Forever card to pull short-plan buyers up.",
+      "tests": "Do short-plan buyers shift toward Forever when the Assistant is Forever only, without losing revenue?",
+      "goal": "Bar as written in the 2027 plan (decisions_2026-12-13 plan_2027/RECAP_2026_PLAN_2027_r2.md, written for a 2027-01-06 start; carried over unchanged, owner flipped early): PASS if dollars per plans-page viewer is not below -10% at 4 and 8 weeks AND Forever share of payments is up 8 points. Tripwires: short-plan payments under 15 in 7 days; weekly gross under $1,900 two weeks running; 3 or more complaints in a week (any one reverts). Reads planned 2026-12-28 (machinery and collapse only), 2027-01-11, 2027-02-08 (first pass/fail) per the coordinator brief; with about 33 payments a week it can catch a fall of about 30% or more, not a 10-20% gain. Evidence the Assistant pulls payment is weak: used before paying 1.6% vs 1.7% convert (plan doc).",
+      "metric": {
+        "key": "manual",
+        "params": {},
+        "direction": "increase",
+        "baseline": null,
+        "baseline_note": "Forever share of payments and dollars per plans-page viewer not pulled for this entry; take the 28 days before 2026-12-14 at the first read. Pay-later went live the same day and confounds payment reads.",
+        "mde_rel": 0.3,
+        "label": "Forever share of payments and dollars per plans-page viewer"
+      },
+      "primary_metric": "Forever share of payments (up 8 points) and dollars per plans-page viewer (not below -10%), 4 and 8 weeks after 2026-12-14 vs the 28 days before.",
+      "guardrails": [
+        {
+          "key": "purchases_per_day",
+          "label": "purchases per day (tripwire: weekly gross under $1,900 two weeks running; short-plan payments under 15 in 7 days tracked by hand)",
+          "params": {},
+          "max_drop_rel": 0.3
+        }
+      ],
+      "guardrail": "Short-plan payments under 15 in 7 days; weekly gross under $1,900 two weeks running; 3+ complaints in a week",
+      "assignment": {
+        "type": "pre_post",
+        "pre": [
+          "2026-11-16",
+          "2026-12-13"
+        ],
+        "post_start": "2026-12-14T05:58:00Z",
+        "note": "Before/after, no holdout. Confounded by pay-later (live 2026-12-14), Assistant V2 (12-13), the members-only change (12-07) and the sign-up source fix."
+      },
+      "start_date": "2026-12-14",
+      "planned_days": 28,
+      "max_days": 56,
+      "review_date": "2026-12-28",
+      "reporting": "manual",
+      "rollback": "Set REC_ASSISTANT_FOREVER_ONLY=0 on rec-engine (no deploy); also REC_ASSISTANT_MEMBERS_ONLY back to its prior value.",
+      "dates_note": "Live 2026-12-14 05:58 UTC. Review 12-28 is a machinery read; 2027-01-11 and 2027-02-08 are the later reads. No entry existed before this one.",
+      "results": [
+        {
+          "date": "2026-12-14",
+          "note": "Marked live. Start-up log confirmed members_only=True forever_only_active=True unpaid_access=refuse (per coordinator). No outcome numbers yet. Plan-doc figures are from one unverified read."
+        }
+      ],
+      "decision": "",
+      "exposure": {
+        "source": "xano:table1",
+        "surfaces": [
+          "planner",
+          "plans"
+        ]
+      },
+      "links": [
+        "decisions_2026-12-13/plan_2027/RECAP_2026_PLAN_2027_r2.md (bar)",
+        "rec-engine env REC_ASSISTANT_FOREVER_ONLY"
+      ],
+      "spec_gaps": [
+        "metric.baseline: Forever share of payments and dollars per plans-page viewer not yet pulled; no rate was invented (2026-12-14); pull from table 16 at the first read"
+      ]
     }
   ],
   "changes": [
@@ -7888,6 +8060,31 @@
       ],
       "source": "tulletogether/.claude/ops_2026-12-01/DESIGN_PROGRAMME.md (12-13 ~04:55 UTC)",
       "ref": "weweb cacheVersion 1466; ww-planner-chat 8bfac7a; rec-engine 3ab3031"
+    },
+    {
+      "date": "2026-12-14",
+      "what": "Tulle Assistant made Forever-only: REC_ASSISTANT_FOREVER_ONLY=1, REC_ASSISTANT_FOREVER_ONLY_FROM=2026-12-14T05:57:00Z, REC_ASSISTANT_MEMBERS_ONLY=1, live 05:58 UTC. Confounds any Assistant metric and any plans-page or payment read after this time (short-plan buyers lose the Assistant).",
+      "affects": [
+        "EXP-2026-12-planner-members-only",
+        "EXP-2026-12-photo-first",
+        "EXP-2026-11-planner-compare",
+        "EXP-2026-11-planner-next-step",
+        "EXP-2026-11-pdf-limit-soft-redirect",
+        "EXP-2026-11-onboarding-try-it",
+        "EXP-2026-12-assistant-venue-lookup-fix"
+      ],
+      "source": "coordinator brief 2026-12-14",
+      "ref": "rec-engine start-up log members_only=True forever_only_active=True"
+    },
+    {
+      "date": "2026-12-14",
+      "what": "Sign-up source tracking fix (measurement change, not an experiment): Xano sign-up endpoints and payment Slack line about 05:00 UTC; history repair of 1,571 rows; app head code and Google sign-in step published about 05:15 UTC; website script v3 about 05:22 UTC; go landing page fix about 05:30 UTC. Source/utm/campaign fields before and after are NOT comparable; new field first_referrer exists. Checker re-runs: partial 2026-12-15, conclusive 2026-12-17.",
+      "affects": [
+        "EXP-2026-12-ny-ads-light-landing-page",
+        "EXP-2026-11-signup-ad-attribution"
+      ],
+      "source": "coordinator brief 2026-12-14",
+      "ref": "the fix itself is a measurement change, not an experiment"
     }
   ]
 }
