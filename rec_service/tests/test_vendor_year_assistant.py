@@ -105,3 +105,74 @@ def test_log_unreadable_still_refuses_a_vendor(aa, monkeypatch):
     monkeypatch.setattr(aa, "payments_for", lambda uid: (_ for _ in ()).throw(RuntimeError("down")))
     aa.clear_cache()
     assert aa.verdict(vend(331)) == (False, "assistant_recheck")
+
+
+# ------------------------------------------------ the SECOND gate (xano.beta_member = full detail) and both together
+
+def test_flag_on_vendor_year_gets_full_detail_like_forever(aa, monkeypatch):
+    import config
+    import xano
+    monkeypatch.setattr(config, "VENDOR_YEAR_ASSISTANT", True)
+    monkeypatch.setattr(config, "BETA_AUDIENCE", "forever")
+    PAYMENTS[401] = [YEAR]
+    aa.clear_cache()
+    assert xano.beta_member(vend(401)) is True
+
+
+def test_flag_off_beta_member_unchanged_and_reads_nothing(aa, monkeypatch):
+    import config
+    import xano
+    monkeypatch.setattr(config, "VENDOR_YEAR_ASSISTANT", False)
+    monkeypatch.setattr(config, "BETA_AUDIENCE", "forever")
+    monkeypatch.setattr(aa, "payments_for", lambda uid: (_ for _ in ()).throw(AssertionError("read")))
+    aa.clear_cache()
+    assert xano.beta_member(vend(402)) is False
+    assert xano.beta_member({"id": 1, "forever_access_purchased": True}) is True
+    monkeypatch.setattr(config, "BETA_AUDIENCE", "paid")
+    assert xano.beta_member(vend(403)) is True            # the existing "paid" audience still works
+
+
+def test_flag_on_other_accounts_stay_light_and_never_read_the_log(aa, monkeypatch):
+    import config
+    import xano
+    monkeypatch.setattr(config, "VENDOR_YEAR_ASSISTANT", True)
+    monkeypatch.setattr(config, "BETA_AUDIENCE", "forever")
+    monkeypatch.setattr(aa, "payments_for", lambda uid: (_ for _ in ()).throw(AssertionError("read")))
+    aa.clear_cache()
+    assert xano.beta_member(vend(411, vendor=False)) is False          # a couple on a plan
+    free = vend(412); free["date_until_access"] = None
+    assert xano.beta_member(free) is False                              # a free vendor
+    assert xano.beta_member({"id": 413, "forever_access_purchased": True}) is True
+
+
+def test_flag_on_short_plan_vendor_is_light_and_unreadable_log_is_light(aa, monkeypatch):
+    import config
+    import xano
+    monkeypatch.setattr(config, "VENDOR_YEAR_ASSISTANT", True)
+    monkeypatch.setattr(config, "BETA_AUDIENCE", "forever")
+    PAYMENTS[421] = [(CUT + dt.timedelta(days=2), "4 weeks")]
+    aa.clear_cache()
+    assert xano.beta_member(vend(421)) is False
+    monkeypatch.setattr(aa, "payments_for", lambda uid: (_ for _ in ()).throw(RuntimeError("down")))
+    aa.clear_cache()
+    assert xano.beta_member(vend(422)) is False
+
+
+@pytest.mark.parametrize("pays,vendor", [([YEAR], True), ([YEAR], False), ([(CUT + dt.timedelta(days=2), "4 weeks")], True),
+                                         ([], True), ([YEAR, (CUT + dt.timedelta(days=5), "1 week")], True)])
+def test_both_gates_agree_never_entitled_with_the_light_assistant(aa, monkeypatch, pays, vendor):
+    """With the flag on: whenever the verdict says entitled BECAUSE of the vendor year, full detail must be on too."""
+    import config
+    import xano
+    monkeypatch.setattr(config, "VENDOR_YEAR_ASSISTANT", True)
+    monkeypatch.setattr(config, "BETA_AUDIENCE", "forever")
+    u = vend(430, vendor=vendor)
+    PAYMENTS[430] = pays
+    aa.clear_cache()
+    entitled = aa.has_assistant(u)
+    aa.clear_cache()
+    full = xano.beta_member(u)
+    year = aa.vendor_year_active(u)
+    assert (not year) or (entitled and full)           # a vendor-year holder: verdict yes AND full detail
+    if entitled and not full:                          # entitled only by an existing rule (e.g. no-payment path), never the year
+        assert not year

@@ -302,6 +302,19 @@ def vendor_year(user, rows, now=None):
     return (latest[1] or "").strip().lower() == VENDOR_YEAR_TYPE
 
 
+def vendor_year_active(user, now=None):
+    """True when REC_VENDOR_YEAR_ASSISTANT is on and this account is a vendor-year holder (see vendor_year). The payment log is
+    read (cached 5 min, 8 s wall, circuit breaker) ONLY for a non-Forever vendor with active access, so no other account pays for
+    it. Any failure to read = False (not entitled): the safe side. Used by xano.beta_member (full detail) and the verdict."""
+    if not config.VENDOR_YEAR_ASSISTANT or user.get(VENDOR_FLAG_FIELD) is not True or not xano.has_paid_access(user):
+        return False
+    try:
+        return vendor_year(user, _log(user), now)
+    except Exception as e:
+        print("assistant_access: vendor-year check could not read the payment log:", repr(e)[:120])
+        return False
+
+
 def _decide(user, cut, now):
     """(answer, code, end). code is "" when yes, else the reason code the refusal carries. end = when a YES stops being true
     (the computed end of the pre-cutoff time), or None."""

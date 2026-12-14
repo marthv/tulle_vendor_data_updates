@@ -187,7 +187,12 @@ def beta_member(user):
     """Full assistant: Forever always; any active paid plan when REC_BETA_AUDIENCE=paid (2026-10-08)."""
     if has_forever(user):
         return True
-    return config.BETA_AUDIENCE == "paid" and has_paid_access(user)
+    if config.BETA_AUDIENCE == "paid" and has_paid_access(user):
+        return True
+    if config.VENDOR_YEAR_ASSISTANT:      # owner 2026-12-14: a vendor year gets the FULL Assistant exactly like Forever (2nd gate)
+        import assistant_access           # lazy: assistant_access imports this module
+        return assistant_access.vendor_year_active(user)
+    return False
 
 
 def plan_label(user):
