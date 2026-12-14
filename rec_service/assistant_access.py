@@ -280,6 +280,28 @@ def pre_end(pre):
     return end
 
 
+VENDOR_YEAR_TYPE = "52 weeks"                # the payment-log Type the vendor-year payment link writes (checkout metadata weeks)
+# The vendor flag is read from auth/me, which returns it as "Wedding_Vendor" (boolean). The plan type is NOT in the auth/me
+# payload (no last-payment field), so it comes from the payment log (table 16, "Type"), which this module already reads.
+VENDOR_FLAG_FIELD = "Wedding_Vendor"
+
+
+def vendor_year(user, rows, now=None):
+    """True only when REC_VENDOR_YEAR_ASSISTANT is on AND the account is a vendor (Wedding_Vendor true) AND its access date is in
+    the future AND its latest payment-log row (any Type) is "52 weeks". Flag off, or any field missing: False (not entitled)."""
+    if not config.VENDOR_YEAR_ASSISTANT:
+        return False
+    if user.get(VENDOR_FLAG_FIELD) is not True:
+        return False
+    until = xano._as_dt(user.get("date_until_access"))
+    if until is None or until <= (now or dt.datetime.now(dt.timezone.utc)):
+        return False
+    if not rows:
+        return False
+    latest = max(rows, key=lambda r: r[0])           # rows are (paid at, Type); the latest payment decides
+    return (latest[1] or "").strip().lower() == VENDOR_YEAR_TYPE
+
+
 def _decide(user, cut, now):
     """(answer, code, end). code is "" when yes, else the reason code the refusal carries. end = when a YES stops being true
     (the computed end of the pre-cutoff time), or None."""
@@ -297,7 +319,10 @@ def _decide(user, cut, now):
         return True, "", None
     until = xano._as_dt(user.get("date_until_access"))
     try:
-        pays = _plan_payments(_log(user))
+        rows = _log(user)
+        if vendor_year(user, rows, now):            # REC_VENDOR_YEAR_ASSISTANT (owner 2026-12-14): the $249 vendor year includes the Assistant
+            return True, "", until
+        pays = _plan_payments(rows)
     except Exception as e:
         print("assistant_access: payment log unreadable twice, refusing:", repr(e)[:160])
         return False, RECHECK, None
