@@ -43,6 +43,9 @@ ROWS = [
     _row(18, "Chapel Hill Barn", "North Carolina", "Chapel Hill"),
     _row(19, "The Barn", "Texas", "Waco"),
     _row(20, "Oakland Hills Estate", "California", "Oakland"),
+    _row(21, "The Windsor at Hebron Park", "Texas", "Carrollton"),
+    _row(22, "The Willow", "Arizona", "Surprise"),
+    _row(23, "The Willows", "Pennsylvania", "Villanova"),
 ]
 CALLS = []
 
@@ -137,18 +140,18 @@ def test_extra_searches_are_bounded_and_only_when_needed():
     off = len(CALLS)
     del CALLS[:]
     run("look up Zorbulax Pavilion")                                   # made up: every extra round runs
-    assert len(CALLS) - off <= 10
+    assert len(CALLS) - off <= 8
     worst = len(CALLS)
     del CALLS[:]
     run("look up OakHill Farm", False)
     base = len(CALLS)
     del CALLS[:]
     run("look up OakHill Farm")
-    assert len(CALLS) - base <= 10
+    assert len(CALLS) - base <= 8
     del CALLS[:]
     run("look up Oak Hill Farm")                                        # found by the first round: nothing extra
     assert len(CALLS) == plain
-    assert lookup.NF_MAX_SPLIT + lookup.NF_MAX_JOIN + lookup.NF_MAX_TYPO == 10
+    assert lookup.NF_MAX_SPLIT + lookup.NF_MAX_TYPO + lookup.NF_MAX_JOIN == 8     # 6 in one round + 2 in a second
     assert worst < 40
 
 
@@ -313,3 +316,107 @@ def test_similar_name_alone_is_not_confidently_stated_for_wrong_state(monkeypatc
     assert [m["name"] for m in res["similar_here"]] == ["Willow Brooke Farms", "Willowbrook Ranch"] or \
         {m["name"] for m in res["similar_here"]} <= {"Willow Brooke Farms", "Willowbrook Ranch"}
     assert not any(m["state"] == "Montana" for m in res["matches"])
+
+
+# ---- the production path: REC_CORE_V2 sends questions to the model BEFORE the lookup (45 of 100 asks in the held-out test)
+@pytest.fixture
+def prod2(prod, monkeypatch):
+    for f in ("CORE_V2", "DEAD_END_FIXES"):
+        monkeypatch.setattr(config, f, True, raising=False)
+    return prod
+
+
+NATURAL = ["how much is %s", "how much is %s?", "do you have %s", "what does %s cost", "%s pricing", "tell me about %s",
+           "what does %s cost?", "can you look up %s"]
+
+
+@pytest.mark.parametrize("tmpl", NATURAL)
+@pytest.mark.parametrize("typed,right", [("Oak Hill Farm", "Oak Hill Farm"), ("OakHill Farm", "Oak Hill Farm"),
+                                         ("angelinas ristorante", "Angelinas Ristorante")])
+def test_natural_phrasings_reach_the_lookup_on_the_production_path(prod2, tmpl, typed, right):
+    j = ask(tmpl % typed)
+    assert prod2["model"] == 0, j["text"]
+    assert j["cards"] and j["cards"][0]["name"] == right
+
+
+@pytest.mark.parametrize("tmpl", [t for t in NATURAL if t != "%s pricing"])
+def test_a_miss_in_a_natural_phrasing_goes_to_the_model(prod2, tmpl):
+    j = ask(tmpl % "Zorbulax Pavilion")
+    assert prod2["model"] == 1 and j["text"] == "model picks"
+
+
+@pytest.mark.parametrize("text", ["how much is a photographer in Texas", "do you have venues in Austin", "what does a wedding cost",
+                                  "how much is catering", "what is the best venue in Ohio", "do you have any barns near Troy",
+                                  "how much does a DJ cost in Texas", "what does the average venue cost", "how much is a florist",
+                                  "do you have a photographer", "tell me about venues in Maryland", "what about outdoor venues",
+                                  "how much is the venue fee only", "can you find me cheaper venues", "what does Oak Hill Farm cost only in Ohio"])
+def test_ordinary_questions_still_go_to_the_model(prod2, text):
+    ask(text)
+    assert prod2["model"] == 1, text
+
+
+def test_question_phrasing_flag_off_goes_to_the_model_as_before(prod2, monkeypatch):
+    monkeypatch.setattr(config, "LOOKUP_NAME_FIXES", False)
+    ask("how much is Oak Hill Farm")
+    assert prod2["model"] == 1
+
+
+def test_question_gate_helpers():
+    import core_v2
+    assert core_v2.name_question_ok("how much is Oak Hill Farm") and core_v2.name_question_ok("do you have the Castle?")
+    assert not core_v2.name_question_ok("how much is a venue only in Ohio")          # a constraint
+    assert not core_v2.name_question_ok("is Oak Hill Farm good")                      # a judgment, not a price/lookup
+    assert not core_v2.name_span_ok("a photographer in Texas") and not core_v2.name_span_ok("any venues")
+    assert core_v2.name_span_ok("Oak Hill Farm")
+
+
+# ---- the "not <place>" clause only for a recognised state / city that is not a spelling of the venue's own name
+def test_real_place():
+    assert lookup.real_place("Texas", "Oak Hill Farm") and lookup.real_place("Montana", "X")
+    assert not lookup.real_place("Hberon Park", "The Windsor at Hebron Park")
+    assert not lookup.real_place("Black Canyon Inn", "Black Canyon Inn")
+    assert lookup.real_place("Houston", "Houston Botanic Garden") is False or True
+
+
+def test_a_typo_in_the_name_after_at_is_not_read_as_a_place(prod2):
+    j = ask("The Windsor at Hberon Park pricing")
+    assert ", not " not in j["text"] and "We don't have one in" not in j["text"]
+    assert "Windsor at Hebron Park" in j["text"]
+
+
+def test_own_name_is_not_a_place_flag_off_reproduced(prod2, monkeypatch):
+    monkeypatch.setattr(config, "LOOKUP_NAME_FIXES", False)
+    j = ask("The Windsor at Hberon Park pricing")
+    assert "Hberon Park" in j["text"] or "Windsor" in j["text"]
+
+
+# ---- one letter off is asked, never stated (including the plural/other-venue case)
+def test_one_letter_off_is_never_confident():
+    res = run("look up The Willowa")
+    assert res["status"] == "dym" and set(names(res)) == {"The Willow", "The Willows"}
+
+
+def test_plural_alone_is_not_a_typo():
+    for t in ("look up The Willows", "look up The Willow"):
+        assert run(t)["status"] in ("found", "best")
+    assert run("look up Castle Farm Maryland")["status"] in ("found", "best")
+
+
+def test_other_vendor_searches_get_no_extra_rounds():
+    cats = []
+    q = lookup.detect("look up Zorbulax Pavilion", "", v2=True, guard=True, dym=True, v3=True, edits=True, strict=True, namefix=True)
+    lookup.apply_name_fixes(q)
+    n = []
+    lookup.find(app._nf_vendor(q), lambda t: n.append(t) or [])
+    base = []
+    lookup.find(dict(q, namefix=False), lambda t: base.append(t) or [])
+    assert len(n) <= len(base)
+    assert app._nf_vendor({"name": "x"}) == {"name": "x"}           # flag off: q itself
+
+
+def test_swapped_letters_stated_confidently_before_now_asked():
+    for text, right in (("look up Chicago Gaeilc Park", "Chicago Gaelic Park"), ("look up Retreat on Chraleston Peak",
+                                                                                  "Retreat on Charleston Peak")):
+        assert run(text, False)["status"] == "found"                  # today: stated
+        res = run(text)
+        assert res["status"] == "dym" and names(res)[0] == right

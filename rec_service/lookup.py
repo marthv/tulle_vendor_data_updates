@@ -741,6 +741,8 @@ def find(q, search, workers=6, spell=True, quick=False):
     status, matches = decide(ranked)
     if status != "found" and not quick:
         extra = typo_queries(q["name"], done)
+        if q.get("typo_cap"):
+            extra = extra[:q["typo_cap"]]     # REC_LOOKUP_NAME_FIXES: the other-vendor round (x6 types) keeps 3 spelling searches
         if extra:
             run(extra)
             ranked = _rank(rows, q)
@@ -765,7 +767,7 @@ def find(q, search, workers=6, spell=True, quick=False):
                 pass
             ranked = _rank(rows, q)
             status, matches = decide(ranked)
-    if q.get("namefix") and status != "found" and not quick:
+    if q.get("namefix") and not q.get("nf_no_rounds") and status != "found" and not quick:
         # REC_LOOKUP_NAME_FIXES: run-together words and one-letter typos (see namefix_rounds). Never turns a lookup failure
         # into a miss: the earlier rounds already answered.
         try:
@@ -1358,6 +1360,9 @@ def name_fix(q, res, vendor_retry=False):
     fixed = collapsed_fix(q, res) if res.get("status") != "elsewhere" or not res.get("typed_place") else None
     if fixed:
         return fixed
+    fixed = one_edit_confident_fix(q, res)
+    if fixed:
+        return fixed
     if res.get("status") != "not_found":
         return res
     pool = res.get("pool") or []
@@ -1382,7 +1387,7 @@ def name_fix(q, res, vendor_retry=False):
 #      At most 10 extra searches per ask, only when everything else found nothing (namefix_rounds).
 #   8. one letter off (swap / missing / extra / wrong) in a name of 5+ letters, when 6 found nothing: ASKED ("did you mean"), never stated.
 #   9. the name matches a real venue but the couple named another state / city: said plainly first (app.py: "X is in <town>, <state>, not <place>").
-NF_MAX_SPLIT = 6      # round 1: splits / prefixes of the one unknown long word
+NF_MAX_SPLIT = 4      # round 1: splits / prefixes of the one unknown long word
 NF_MAX_JOIN = 2       # round 2: "<first word of a returned row> <rest of the unknown word>"
 NF_MAX_TYPO = 2       # round 3: the name without one suspect word
 NF_MIN_KEY = 5        # letters in a collapsed key before it may be compared
@@ -1463,7 +1468,7 @@ def _unknown_word(q, rows):
 
 def split_queries(raw, done=()):
     """Searches for a run-together word: its camel-case split ("OakHill" -> "oak hill"), the word without a trailing type
-    word ("fishermensinn" -> "fishermens", "fishermen"), and its first 3..6 letters (the search matches word prefixes)."""
+    word ("fishermensinn" -> "fishermens", "fishermen"), and its first 3..5 letters (the search matches word prefixes)."""
     t = norm(raw).replace(" ", "")
     qs = []
     parts = re.findall(r"[A-Z]?[a-z]+|[A-Z]+(?![a-z])|\d+", raw.replace("'", "").replace("\u2019", ""))
@@ -1474,43 +1479,75 @@ def split_queries(raw, done=()):
             left = t[:-len(g)]
             qs += [left] + ([left[:-1]] if left.endswith("s") else [])
             break
-    qs += [t[:k] for k in range(3, min(6, len(t) - 3) + 1)]
+    qs += [t[:k] for k in range(3, min(5, len(t) - 3) + 1)]
     return [x for x in dict.fromkeys(qs) if x not in done][:NF_MAX_SPLIT]
 
 
 def namefix_rounds(q, rows, done):
     """Generator of search rounds (lists of terms) for find(); `rows` is extended by the caller between rounds. Nothing is
-    yielded once a collapsed or one-edit match is in the pool. At most NF_MAX_SPLIT + NF_MAX_JOIN + NF_MAX_TYPO = 10 searches."""
+    yielded once a collapsed or one-edit match is in the pool. HARD CAP: NF_MAX_SPLIT + NF_MAX_TYPO searches in ONE parallel
+    round, then at most NF_MAX_JOIN more in a second round = 8 searches, 2 rounds, only on the venue lookup (never on the
+    six other-vendor types) and only when everything else found nothing."""
     def have():
         return bool(exact_rows(q, rows) or one_edit_rows(q, rows))
     if have():
         return
     raw = _unknown_word(q, _unique(rows))
-    if raw:
-        qs = split_queries(raw, done)
-        if qs:
-            yield qs
-        t = norm(raw).replace(" ", "")
-        if not have():
-            ws = sorted({w for w in _words_of(_unique(rows)) if len(w) >= 3 and t.startswith(w) and len(t) - len(w) >= 3 and w != t},
-                        key=len, reverse=True)
-            qs = [x for x in dict.fromkeys("%s %s" % (w, t[len(w):][:5]) for w in ws) if x not in done][:NF_MAX_JOIN]
-            if qs:
-                yield qs
-    if have():
-        return
-    # a mistyped word: the name without it finds the venue ("retreat peak" -> Retreat on Charleston Peak)
+    first = split_queries(raw, done) if raw else []
+    # a mistyped word: the name without it finds the venue ("retreat peak" -> Retreat on Charleston Peak). Same round.
     n = q.get("name") or ""
     ws = [t for t in norm(n).split() if t not in STOP]
     long_ = sorted((t for t in ws if t not in GENERIC and len(t) >= 5), key=len, reverse=True)[:NF_MAX_TYPO]
-    qs = []
+    typo = []
     for t in long_:
         rest = [u for u in ws if u != t]
         if len(rest) >= 1 and any(len(u) >= 4 for u in rest):
-            qs.append(" ".join(rest))
-    qs = [x for x in dict.fromkeys(qs) if x not in done][:NF_MAX_TYPO]
-    if qs:
-        yield qs
+            typo.append(" ".join(rest))
+    first = [x for x in dict.fromkeys(first + typo) if x not in done]
+    if first:
+        yield first
+    if raw and not have():
+        t = norm(raw).replace(" ", "")
+        ws2 = sorted({w for w in _words_of(_unique(rows)) if len(w) >= 3 and t.startswith(w) and len(t) - len(w) >= 3 and w != t},
+                     key=len, reverse=True)
+        qs = [x for x in dict.fromkeys("%s %s" % (w, t[len(w):][:5]) for w in ws2) if x not in done][:NF_MAX_JOIN]
+        if qs:
+            yield qs
+
+
+def _plural_only(a, b):
+    return a != b and (a == b + "s" or b == a + "s")
+
+
+def real_place(where, venue_name=""):
+    """A recognised US state, or a known city, that is not just a (mis)spelling of a word of the venue's own name. Used to decide
+    whether "not <place>" may be said: "...Hebron Park is in Carrollton, Texas, not Hberon Park" read the venue's name as a place."""
+    w = norm(where)
+    if not w:
+        return False
+    own = tokens(venue_name)
+    if any(sim(t, u) >= 0.8 or _transposed(t, u) for t in tokens(w) for u in own) and not state_of(where):
+        return False
+    return bool(state_of(where) or w in CITY_HINTS or w in PLACES)
+
+
+def one_edit_confident_fix(q, res):
+    """Rule 8b: a found / best venue whose name is ONE letter off what they typed (not just a plural, no exact collapsed match
+    for any reading) is asked about, never stated: "The Willowa" is one letter from The Willow and from The Willows."""
+    if res.get("status") not in ("found", "best") or not res.get("matches"):
+        return None
+    top = res["matches"][0]
+    tks = set()
+    for n, _ in _readings(q):
+        tks |= _ckeys(n)
+    rks = _row_ckeys(top)
+    if not tks or tks & rks:
+        return None
+    if not any(_osa1(t, k) and not _plural_only(t, k) for t in tks for k in rks):
+        return None
+    others = [m for m in one_edit_rows(q, res.get("pool") or []) if m.get("vendor_id") != top.get("vendor_id")]
+    ms = ([top] + others)[:3]
+    return dict(res, status="dym", matches=ms, dym_scores=[0.85] * len(ms))
 
 
 def collapsed_fix(q, res):
