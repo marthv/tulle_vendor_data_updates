@@ -3567,7 +3567,7 @@
       "id": "EXP-2026-11-planner-context-first",
       "category": "Assistant",
       "name": "Planner context-first 50/50 test: starter chips + preference questions first, 'Does X fit our N guests?' chip after venue lookups",
-      "status": "live",
+      "status": "inconclusive",
       "themes": [
         "planner",
         "activation"
@@ -3580,9 +3580,14 @@
       "review_date": "2026-12-01",
       "dates_note": "FOUND LIVE 2026-11-21: Planner page instance 77034263 has contextTest=true in published build 1404; Mixpanel ctx_arm events start 2026-11-17 (publish 1398, 16:47 UTC) - unlogged until now. 11-17..11-21: 44 control / 43 context unique users. Owner 2026-11-21: keep it on; Ask Tulle bubble instance 3c0b81b1 switched ON in the WeWeb editor 11-21 (live at the next publish) - a changes[] entry marks it.",
       "design": "pre/post",
-      "results": [],
+      "results": [
+        {
+          "date": "2026-12-14",
+          "note": "Read 2026-12-13/14, not independently verified. Primary metric (second-question rate) not measurable in Mixpanel: only some events carry ctx_arm. 11-17..12-06 tagged couples: control 30 vs context 34 sent a refine; rec_pdf_opened 4 vs 11. About 65 tagged couples in 20 days against 400+ per arm needed; free traffic left the Assistant on 12-07 so the arms now hold members only. Source: call sheet 2026-12-13/14 (one read, not independently verified). Mixpanel figures include internal accounts; Xano figures exclude them."
+        }
+      ],
       "stat_sig": "",
-      "decision": "",
+      "decision": "Owner call 2026-12-14: CLOSED as inconclusive. Decision: the normal answer-first flow for everyone; the Assistant asks a clarifying question only when in doubt. The switch-off in the WeWeb editor is being made now and is NOT published yet, so the context-first arm may still show until the next WeWeb publish.",
       "confounds_noted": [],
       "risks": [],
       "owner": "Vivek",
@@ -3647,7 +3652,7 @@
         "recommended_status": "planned_unverified",
         "evidence": "Code live (server 53d9a72, component 23d878c) with contextTest default OFF; no evidence in memory that the owner switched it on. Verify the instance prop in live page data before treating as running."
       },
-      "in_rotation": true,
+      "in_rotation": false,
       "bucket": "planner_engagement",
       "exposure": {
         "source": "xano:table79",
@@ -3691,7 +3696,9 @@
           "what": "rec-engine bdddb53 (tvdu main, pushed 2026-11-28 13:58 UTC; owner yes): Planner replies no longer call a venue a 'fit' unless it was checked against the couple's budget; otherwise they say what was checked (guests, location). Budget-fit sentences are exempt per sentence. Changes reply wording for both arms - read before/after 11-28 14:00 UTC separately.",
           "by": "T0"
         }
-      ]
+      ],
+      "outcome": "inconclusive",
+      "decided_on": "2026-12-14"
     },
     {
       "id": "EXP-2026-11-whole-wedding-planner",
@@ -5401,6 +5408,10 @@
         {
           "date": "2026-11-22",
           "note": "REC_PLAN_NEXT_STEP=1 set 2026-11-22T21:25Z, but REC_PLAN_AB_PCT reads 0 on /rec/status, so no couple sees it yet. Stays planned until the owner sets a share."
+        },
+        {
+          "date": "2026-12-14",
+          "note": "Hygiene 2026-12-14: left 'planned'. Flag set 11-22 but REC_PLAN_AB_PCT read 0 at the last check, so nobody sees it (not re-read tonight). Review date 12-08 has passed; decide to launch with a start date or shelve."
         }
       ],
       "decision": "",
@@ -5414,7 +5425,7 @@
       "id": "EXP-2026-11-free-budget-fit",
       "category": "Assistant",
       "name": "Planner: free couples get in / about at / over your budget per venue (no figures)",
-      "status": "live",
+      "status": "shelved",
       "framework_version": 2,
       "owner": "Vivek",
       "launched_by": null,
@@ -5484,9 +5495,13 @@
         {
           "date": "2026-11-22",
           "note": "Live 2026-11-22T21:25Z (flag read back true on /rec/status). Package: live test-token call says Celestine about $45,580 = card (was $64,130). QA 11-22: 5/5 package spaces match card; free filter tightened (no digits or number words in verdict sentences)."
+        },
+        {
+          "date": "2026-12-14",
+          "note": "Read 2026-12-13/14, not independently verified. A rollout with no comparison (about 1 question a day); planned 7 / max 14 days ran out 12-06; leak checks not verified. Source: call sheet 2026-12-13/14 (one read, not independently verified). Mixpanel figures include internal accounts; Xano figures exclude them."
         }
       ],
-      "decision": "",
+      "decision": "Owner call 2026-12-14: CLOSED as shelved. The audience was removed by the members-only change on 2026-12-07 (free couples no longer reach the Assistant).",
       "spec_gaps": [],
       "links": [
         "tulle_vendor_data_updates branch planner-three-changes-1122",
@@ -5498,7 +5513,9 @@
           "what": "rec-engine bdddb53 (tvdu main, pushed 2026-11-28 13:58 UTC; owner yes): Planner replies no longer call a venue a 'fit' unless it was checked against the couple's budget; otherwise they say what was checked (guests, location). Budget-fit sentences are exempt per sentence. Changes reply wording for both arms - read before/after 11-28 14:00 UTC separately.",
           "by": "T0"
         }
-      ]
+      ],
+      "outcome": "shelved",
+      "decided_on": "2026-12-14"
     },
     {
       "id": "EXP-2026-11-planner-package-totals",
@@ -5586,7 +5603,7 @@
       "id": "EXP-2026-11-planner-compare",
       "category": "Assistant",
       "name": "Planner: compare 2-3 venues side by side, then save to My Wedding",
-      "status": "planned",
+      "status": "live",
       "framework_version": 2,
       "owner": "Vivek",
       "launched_by": null,
@@ -5655,13 +5672,13 @@
         "ship_p": 0.9,
         "stop_p": 0.1
       },
-      "start_date": null,
+      "start_date": "2026-11-28",
       "planned_days": 14,
       "max_days": 28,
       "review_date": "2026-12-18",
       "reporting": "manual",
       "rollback": "REC_COMPARE_AB_PCT=0 or REC_COMPARE_PICK=0 on rec-engine (~2 min); the component then shows nothing.",
-      "dates_note": "Read 14 days after the production publish (review_date PROVISIONAL = 12-04 + 14 days; reset to the real publish + 14). CONFOUNDED: the same publish ships onboarding (EXP-2026-11-onboarding-try-it), the rename and the PDF-limit popup, which all move PDF opens and saves; read the before/after as a hint, by tier and device. Kill early if, after 100 exposed couples, under 10% open a comparison or under 10% of openers save. PRECONDITION (kept): one tester compare event (rec_compare_shown / rec_compare_eligible) confirmed landing in Mixpanel project 3963130 before the publish is counted as the start. In the last 30 days rec_compare_shown/_picked/_fold/_pdf/_season = 0 rows AND rec_source_clicked (sent the same way, through the component's track()) = 0, while planner_bubble_opened = 167, so the tracking is UNPROVEN; without it the metric can't be read.",
+      "dates_note": "APPROXIMATE start (2026-12-14 hygiene): status was 'planned' but the feature is in use (rec_compare_shown 24 couples and rec_compare_pick 13 couples seen 11-28..12-13); 2026-11-28 is only the first day of that query window, the real start is unknown and may be earlier. Read 14 days after the production publish (review_date PROVISIONAL = 12-04 + 14 days; reset to the real publish + 14). CONFOUNDED: the same publish ships onboarding (EXP-2026-11-onboarding-try-it), the rename and the PDF-limit popup, which all move PDF opens and saves; read the before/after as a hint, by tier and device. Kill early if, after 100 exposed couples, under 10% open a comparison or under 10% of openers save. PRECONDITION (kept): one tester compare event (rec_compare_shown / rec_compare_eligible) confirmed landing in Mixpanel project 3963130 before the publish is counted as the start. In the last 30 days rec_compare_shown/_picked/_fold/_pdf/_season = 0 rows AND rec_source_clicked (sent the same way, through the component's track()) = 0, while planner_bubble_opened = 167, so the tracking is UNPROVEN; without it the metric can't be read.",
       "results": [
         {
           "date": "2026-11-22",
@@ -5674,6 +5691,10 @@
         {
           "date": "2026-11-27",
           "note": "Owner: Compare goes to 100% of couples when live, not 50/50. REC_COMPARE_AB_PCT=100 set 18:39 UTC (deploy 51d125fb) (no couple exposure: production component 2958c5a has no Compare UI). Entry switched to a before/after read (14 days before vs after the publish), confounded by the other launches in that publish. start_date stays empty until the publish is read back live and the Mixpanel event precondition is met."
+        },
+        {
+          "date": "2026-12-14",
+          "note": "Status corrected planned -> live and start_date set to an approximate 2026-11-28 from event evidence (read 2026-12-13/14, not independently verified; Mixpanel figures include internal accounts). Before/after is dirty: free couples left the Assistant 12-07 and Assistant V2 went live 12-13."
         }
       ],
       "decision": "",
@@ -5900,7 +5921,7 @@
     {
       "id": "EXP-2026-11-signup-ad-attribution",
       "category": "Growth & ads",
-      "status": "live",
+      "status": "shelved",
       "framework_version": 2,
       "owner": "Vivek",
       "launched_by": null,
@@ -5923,11 +5944,15 @@
         {
           "date": "2026-12-01",
           "note": "Marked live. Live Sign Up page data has tt_attr_first. Xano table 1, newest 250 accounts (created 11-29 16:50 .. 12-01 14:51 UTC): 238 have a stored utm, fbclid or landing page (was 1 of 263 before). Internal accounts not excluded in this count. Meta ads started 2026-12-01."
+        },
+        {
+          "date": "2026-12-14",
+          "note": "Read 2026-12-13/14, not independently verified. Xano table 1, newest 395 real accounts (12-10..12-14 UTC): 377 (95.4%) have a stored source, 364 of 395 (92%) are utm_source = tulletogether.com, 13 (3.3%) carry a real outside source (all Meta/fbclid), 18 have none. Source: call sheet 2026-12-13/14 (one read, not independently verified). Mixpanel figures include internal accounts; Xano figures exclude them."
         }
       ],
-      "decision": "",
-      "decided_on": null,
-      "outcome": null,
+      "decision": "Owner call 2026-12-14: CLOSED as not working. It stores a source for most new accounts, but about 92% of them are our own site's tag (utm_source = tulletogether.com), so it does not say where a couple came from. A fix is being scoped; it will be logged as a new entry when it ships.",
+      "decided_on": "2026-12-14",
+      "outcome": "shelved",
       "spec_gaps": [],
       "links": [
         "tulletogether .claude/onboarding_2026-11-22/LAUNCH.md"
@@ -5988,7 +6013,7 @@
     {
       "id": "EXP-2026-11-bubble-context-first",
       "category": "Assistant",
-      "status": "planned",
+      "status": "inconclusive",
       "framework_version": 2,
       "owner": "Vivek",
       "launched_by": null,
@@ -6007,10 +6032,15 @@
       },
       "start_date": null,
       "reporting": "manual",
-      "results": [],
-      "decision": "",
-      "decided_on": null,
-      "outcome": null,
+      "results": [
+        {
+          "date": "2026-12-14",
+          "note": "Read 2026-12-13/14, not independently verified. Needed about 22 days at 3 a day per arm; free couples lost the bubble on 12-07, which removes most of those openers. Never started with a start date. Source: call sheet 2026-12-13/14 (one read, not independently verified). Mixpanel figures include internal accounts; Xano figures exclude them."
+        }
+      ],
+      "decision": "Owner call 2026-12-14: CLOSED as inconclusive. Decision: the normal answer-first flow for everyone; the Assistant asks a clarifying question only when in doubt. The switch-off in the WeWeb editor is being made now and is NOT published yet, so the context-first arm may still show until the next WeWeb publish.",
+      "decided_on": "2026-12-14",
+      "outcome": "inconclusive",
       "spec_gaps": [],
       "links": [
         "tulletogether .claude/onboarding_2026-11-22/LAUNCH.md"
@@ -6140,7 +6170,7 @@
     {
       "id": "EXP-2026-12-referral-link",
       "category": "Growth & ads",
-      "status": "live",
+      "status": "shipped",
       "framework_version": 2,
       "owner": "Vivek",
       "launched_by": null,
@@ -6163,11 +6193,15 @@
         {
           "date": "2026-11-29",
           "note": "Marked live as a rollout. Verified live 2026-11-29 15:48 UTC from tulletogether.app: main-B-ms2tJR.js and the page HTML Last-Modified Sat 2026-11-28 22:24:46 UTC (that is the publish time used here), page data cacheVersion 1408. Evidence: live chunk wwElement-Dlc9jdwd.js has the referral step ('Share with a friend and get 3 PDF views', referral_link_copied); planner page data sets onboardingReferral:true on one instance. UNVERIFIED: the link working and a friend being credited."
+        },
+        {
+          "date": "2026-12-14",
+          "note": "Read 2026-12-13/14, not independently verified. Mixpanel referral_link_copied: 2 unique couples 11-14..12-13; 1 of 684 couples who answered onboarding 12-07..12-13 (0.15%) vs the 5% bar. Caveat: the event may not count share-sheet or message shares (UNVERIFIED); credited friends and the ep270 abuse check not measured. Source: call sheet 2026-12-13/14 (one read, not independently verified). Mixpanel figures include internal accounts; Xano figures exclude them."
         }
       ],
-      "decision": "",
-      "decided_on": null,
-      "outcome": null,
+      "decision": "Owner call 2026-12-14: kept by owner decision, below bar. Referral step in onboarding stays as it is although it is far below its 5% bar (1 of 684, 0.15%). Owner idea, not built: a plain referral link on My Profile.",
+      "decided_on": "2026-12-14",
+      "outcome": "shipped",
       "spec_gaps": [],
       "links": [
         "tulletogether .claude/onboarding_2026-11-22/LAUNCH.md"
@@ -6294,11 +6328,11 @@
       "id": "EXP-2026-11-price-report-v2",
       "category": "Price Report & PI card",
       "name": "Price Report v2 (Des's fee-by-fee design): free couples see the whole report with every number blurred",
-      "status": "live",
+      "status": "shipped",
       "framework_version": 2,
       "owner": "Vivek",
       "launched_by": null,
-      "in_rotation": true,
+      "in_rotation": false,
       "tier": "money",
       "themes": [
         "paywall",
@@ -6369,11 +6403,15 @@
         {
           "date": "2026-11-29",
           "note": "Marked live. Verified live 2026-11-29 15:48 UTC from tulletogether.app: main-B-ms2tJR.js and the page HTML Last-Modified Sat 2026-11-28 22:24:46 UTC (that is the publish time used here), page data cacheVersion 1408. Evidence: the lazy chunk wwElement-PQ7VQ14r.js contains the v2 code (salt 'price-report-v2', 'See the Exact Number'); the vendor page data (e49b4e74...) has element 9568da51 testMode = 'v2'. NOT verified: rendering, the blur itself (no digit leaks), phone layout."
+        },
+        {
+          "date": "2026-12-14",
+          "note": "Read 2026-12-13/14, not independently verified. Unlock clickers per vendor-page visitor: before 11-14..11-27 151 of 1,399 (10.8%); after 11-28..12-11 273 of 1,513 (18.0%), not down. Share shown the locked card rose 794 -> 1,337 (57% -> 88%), so part of the rise is exposure; clicks per couple shown the card 19.0% vs 20.4%, flat. Confounds: Thanksgiving in the before window, the 12-07 facelift and members-only change, Meta ads from 12-01. Not checked: the no-readable-digit rule, paid within 7 days. Source: call sheet 2026-12-13/14 (one read, not independently verified). Mixpanel figures include internal accounts; Xano figures exclude them."
         }
       ],
-      "decision": "",
-      "decided_on": null,
-      "outcome": null,
+      "decision": "Owner call 2026-12-14: KEEP v2, recorded as 'did not hurt' (not a win): the bar was only that unlock clicks per vendor-page visitor must not fall 20%+. STILL OPEN before this is fully closed: the 'no readable digit in the blur' check has not been run (UNVERIFIED); if a digit is readable, v2 comes off.",
+      "decided_on": "2026-12-14",
+      "outcome": "shipped",
       "spec_gaps": [],
       "links": [
         "design: https://claude.ai/artifact/Av9BJ2BNHPtu5YDG2Kmyg1",
@@ -6513,7 +6551,7 @@
       "id": "EXP-2026-12-photo-first",
       "category": "Assistant",
       "name": "Planner: photo-first answers (bigger photo, one short line, one labelled price line for members)",
-      "status": "planned",
+      "status": "live",
       "framework_version": 2,
       "owner": "Vivek",
       "launched_by": null,
@@ -6597,13 +6635,13 @@
         "ship_p": 0.9,
         "stop_p": 0.1
       },
-      "start_date": null,
+      "start_date": "2026-11-28",
       "planned_days": 35,
       "max_days": 49,
       "review_date": "2027-01-07",
       "reporting": "manual",
       "rollback": "REC_PHOTO_FIRST_AB_PCT=0 (or REC_PHOTO_FIRST=0) on rec-engine, ~2 min; every answer is then exactly as before (pass bar item 6).",
-      "dates_note": "review_date PROVISIONAL = planned switch-on 2026-12-03 (T0-51) + 5 weeks (35 days); reset to the real launch + 35 days when start_date is set at the real switch-on time. About 60 couples a week (T4-7) = ~125 per arm in 4-5 weeks: only drops of ~16 points (or more) in PDF opens are visible. Ships with REC_COMPARE_ANY_CATEGORY (T0-51, same day): log it in changes[] and read with EXP-2026-11-planner-compare in mind (they share couples).",
+      "dates_note": "APPROXIMATE start (2026-12-14 hygiene): status was 'planned' but the feature is in use (rec_pf_pdf_tapped fired for 31 couples 11-28..12-13); 2026-11-28 is only the first day of that query window, the real start is unknown and may be earlier. review_date PROVISIONAL = planned switch-on 2026-12-03 (T0-51) + 5 weeks (35 days); reset to the real launch + 35 days when start_date is set at the real switch-on time. About 60 couples a week (T4-7) = ~125 per arm in 4-5 weeks: only drops of ~16 points (or more) in PDF opens are visible. Ships with REC_COMPARE_ANY_CATEGORY (T0-51, same day): log it in changes[] and read with EXP-2026-11-planner-compare in mind (they share couples).",
       "results": [
         {
           "date": "2026-11-27",
@@ -6612,6 +6650,10 @@
         {
           "date": "2026-11-27",
           "note": "QA fixes (independent QA 2026-11-27): salt/switch no longer 'assumed' (match the shipped split code); primary metric reworded to what the engine measures, with the card-answer gap noted; detectable drop corrected from ~15 to ~16 points (mde_rel 0.48 -> 0.52)."
+        },
+        {
+          "date": "2026-12-14",
+          "note": "Status corrected planned -> live and start_date set to an approximate 2026-11-28 from event evidence (read 2026-12-13/14, not independently verified; Mixpanel figures include internal accounts). Before/after is dirty: free couples left the Assistant 12-07 and Assistant V2 went live 12-13."
         }
       ],
       "decision": "",
@@ -6836,13 +6878,20 @@
         "The design facelift went live in the same publish (2026-12-07): every signed-in page looks different, so a payment change cannot be pinned on the members-only change alone",
         "NY Meta ads moved to the light landing page on 2026-12-06 (EXP-2026-12-ny-ads-light-landing-page): sign-up mix and volume may shift"
       ],
-      "framework_version": 2
+      "framework_version": 2,
+      "changes": [
+        {
+          "date": "2026-12-14",
+          "what": "Pay-later went live 2026-12-14. It confounds any payment read of this experiment from that date: read payments before and after 12-14 separately. Not yet logged as its own entry.",
+          "by": "owner (noted by Claude Code)"
+        }
+      ]
     },
     {
       "id": "EXP-2026-12-ny-ads-light-landing-page",
       "category": "Growth & ads",
       "name": "NY Meta ads: light standalone landing page (go.tulletogether.app) instead of the page inside the app",
-      "status": "running",
+      "status": "shipped",
       "themes": [
         "ads",
         "landing-page"
@@ -6863,15 +6912,21 @@
         {
           "date": "2026-12-08",
           "note": "Before inline sign-up: the eight (go LP) ads, 2026-12-06 13:35 UTC to 2026-12-08 about 05:40 UTC (Meta, read first-hand): $200.21 spent, 483 link clicks, 443 landing page views (92% of clicks), 21 registrations (4.3% of clicks, 4.7% of landing page views, $9.53 each). Sign-up was a link into the app's Sign Up page. From 2026-12-08 05:38 UTC the form is on the landing page itself (see changes). Funnel to read from here: link clicks -> landing page views -> registrations, as a share of clicks and of landing page views, against these figures; Mixpanel lp_viewed -> lp_signup_opened -> lp_signup_code_sent -> lp_signup_completed shows where people stop inside the form."
+        },
+        {
+          "date": "2026-12-14",
+          "note": "Read 2026-12-13/14, not independently verified. Meta, old app-page ads (7 days to 12-05): 778 clicks, 332 page views (43%), 41 registrations, $10.00 each. Go-page ads 12-08..12-13: $314.26, 329 link clicks, 336 landing page views (102% of clicks), 38 registrations ($8.27 each; 11.6% of clicks vs 5.3% on the old page). Earlier go-page slice 12-06..12-08: 483 clicks, 443 views (92%), 21 registrations at $9.53. Cost is a point estimate (true cost plausibly about $6.50 to $11). Confounds: app-file preloading 12-07, sign-up form moved onto the page 12-08, ad learning reset, one audience. Source: call sheet 2026-12-13/14 (one read, not independently verified). Mixpanel figures include internal accounts; Xano figures exclude them."
         }
       ],
-      "decision": "",
+      "decision": "Owner call 2026-12-14: KEEP the go page. Re-check cost per registration once there are 100+ registrations; revisit only if it is above $10.00. Status corrected from the invalid 'running'.",
       "owner": "Des",
       "launched_by": "Des (ads); Claude Code (page)",
       "tier": "infra",
       "bucket": "data",
       "in_rotation": false,
-      "what_changed": "Ad destination moved from www.tulletogether.app/lp/new-york/ (a page inside the WeWeb app) to go.tulletogether.app/lp/new-york/ (static page, same content, same sign-up links, Meta pixel + Mixpanel lp_viewed / lp_cta_clicked with variant 'standalone')."
+      "what_changed": "Ad destination moved from www.tulletogether.app/lp/new-york/ (a page inside the WeWeb app) to go.tulletogether.app/lp/new-york/ (static page, same content, same sign-up links, Meta pixel + Mixpanel lp_viewed / lp_cta_clicked with variant 'standalone').",
+      "outcome": "shipped",
+      "decided_on": "2026-12-14"
     }
   ],
   "changes": [
