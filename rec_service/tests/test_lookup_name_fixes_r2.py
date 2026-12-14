@@ -46,6 +46,13 @@ ROWS = [
     _row(21, "The Windsor at Hebron Park", "Texas", "Carrollton"),
     _row(22, "The Willow", "Arizona", "Surprise"),
     _row(23, "The Willows", "Pennsylvania", "Villanova"),
+    _row(24, "Castle in the Clouds", "New Hampshire", "Moultonborough"),
+    _row(25, "Harborside Hotel, Spa & Marina", "Maine", "Bar Harbor"),
+    _row(26, "Harborside Hotel", "Maryland", "Oxon Hill"),
+    _row(27, "Black Canyon Inn", "Colorado", "Estes Park"),
+    _row(28, "The Boulders at Black Canyon Inn", "Colorado", "Estes Park"),
+    _row(29, "Claridge's", "International", "London"),
+    _row(30, "Maple Ridge Barn", "Vermont", "Stowe"),
 ]
 CALLS = []
 
@@ -420,3 +427,83 @@ def test_swapped_letters_stated_confidently_before_now_asked():
         assert run(text, False)["status"] == "found"                  # today: stated
         res = run(text)
         assert res["status"] == "dym" and names(res)[0] == right
+
+
+# ---- round 4 defect classes (synthetic examples)
+def test_a_name_holding_in_is_not_split_into_a_place():
+    q = lookup.detect("do you have Castle in the Clouds in Ohio", "", v2=True, guard=True, dym=True, v3=True, edits=True,
+                      strict=True, namefix=True)
+    assert (q["name"], q["location"]) == ("Castle in the Clouds", "Ohio")
+    q = lookup.detect("do you have Harborside Hotel, Spa & Marina in New York", "", v2=True, guard=True, dym=True, v3=True,
+                      edits=True, strict=True, namefix=True)
+    assert q["name"].replace(",", "") == "Harborside Hotel Spa & Marina" and q["location"] == "New York"
+    q = lookup.detect("look up Bacchus in Brooklyn", "", v2=True, guard=True, dym=True, v3=True, edits=True, strict=True, namefix=True)
+    assert (q["name"], q["location"].split(",")[0]) == ("Bacchus", "Brooklyn")      # an ordinary "in <place>" is unchanged
+
+
+def test_wrong_state_names_the_real_venue_not_a_lookalike_in_a_third_state(prod2):
+    j = ask("do you have Harborside Hotel, Spa & Marina in New York")
+    assert j["text"].startswith("Harborside Hotel, Spa & Marina is in Bar Harbor, Maine, not New York."), j["text"]
+    assert j["cards"][0]["name"] == "Harborside Hotel, Spa & Marina" and "in," not in j["text"]
+    j = ask("do you have Castle in the Clouds in Ohio")
+    assert j["text"].startswith("Castle in the Clouds is in Moultonborough, New Hampshire, not Ohio."), j["text"]
+
+
+def test_a_similar_name_in_a_third_state_is_asked_not_stated():
+    res = run("look up Maple Ridge in Texas")
+    assert res["status"] in ("dym", "not_found"), (res["status"], names(res))
+
+
+def test_exact_listing_beats_the_parent_listing_at_the_same_address():
+    res = run("look up The Boulders at Black Canyon Inn")
+    assert res["status"] == "found" and names(res) == ["The Boulders at Black Canyon Inn"]
+    res = run("The Bulders at Black Canyon Inn pricing")
+    assert res["status"] == "dym" and names(res)[0] == "The Boulders at Black Canyon Inn"
+    assert names(res)[0] != "Black Canyon Inn"
+
+
+def test_a_near_miss_of_a_famous_venue_is_asked():
+    assert _stated_first("look up Claridge's") == "Claridge's"
+    res = run("look up Calridge Vineyard")
+    assert res["status"] in ("dym", "not_found"), (res["status"], names(res))
+    res = run("look up Claridgs")
+    assert res["status"] == "dym" and names(res) == ["Claridge's"]
+
+
+def _stated_first(text):
+    res = run(text)
+    return names(res)[0] if res["status"] in ("found", "best") else None
+
+
+@pytest.mark.parametrize("text", ["look up castle in the clouds", "look up Castle in the Clouds!", "castle in the cloud pricing",
+                                  "look up harborside hotel spa and marina", "look up Harborside Hotel Spa Marina",
+                                  "look up CASTLE-IN-THE-CLOUDS", "look up The Boulders at Black Canyon Inn."])
+def test_a_clean_match_just_answers(text):
+    res = run(text)
+    assert res["status"] in ("found", "best") and not res.get("near_miss"), (text, res["status"], names(res))
+
+
+def test_did_you_mean_leads_with_the_question_for_a_near_miss(prod2):
+    j = ask("look up Claridgs")
+    assert j["text"].startswith("Did you mean Claridge's (London, International)") or j["text"].startswith("Did you mean Claridge"), j["text"]
+    assert "We don't have" not in j["text"]
+
+
+def test_question_miss_skips_the_vendor_type_searches_and_waits_less(prod2, monkeypatch):
+    seen = []
+    monkeypatch.setattr(xano, "name_search", lambda term, token="", **kw: seen.append(kw.get("category", "Venue")) or
+                        fake_search(term, kw.get("category", "Venue")))
+    monkeypatch.setattr(app, "_any_vendor_search", lambda token, cats: (lambda term: seen.append("vendor") or []))
+    j = ask("how much is Zorbulax Pavilion")
+    assert prod2["model"] == 1 and "vendor" not in seen
+    assert app.LOOKUP_QUESTION_TIMEOUT_S < app.LOOKUP_TIMEOUT_S
+    del seen[:]
+    ask("look up Zorbulax Pavilion")          # not a question: the vendor types are still tried (as before)
+    assert "vendor" in seen
+
+
+def test_near_miss_not_one_edit_is_asked_where_today_states_it():
+    for text in ("look up Chiacgo Gaeilc Park", "look up Chicago Gaeilc Prak"):        # two swaps: not one edit
+        off, on = run(text, False), run(text)
+        assert off["status"] == "found" and names(off) == ["Chicago Gaelic Park"]          # today: stated
+        assert on["status"] == "dym" and names(on) == ["Chicago Gaelic Park"]

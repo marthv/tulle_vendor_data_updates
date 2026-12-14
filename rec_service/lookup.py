@@ -428,6 +428,23 @@ _SOFT_REJECT = {"nice", "outdoor", "indoor", "rustic", "elegant", "modern", "boh
                 "cool", "awesome", "open", "top", "best", "close", "like", "sure"}
 
 
+def _is_real_place(p):
+    n = norm(p)
+    return bool(n and (state_of(p) or n in CITY_HINTS or n in PLACES))
+
+
+def _nf_resplit(name, location, comma):
+    """REC_LOOKUP_NAME_FIXES: the first " in " of "Castle in the Clouds in Ohio" / "Harborside Hotel, Spa & Marina in New York" split
+    the venue's own name; the place is what follows the LAST " in " when that is a state or a known city. Else unchanged."""
+    m = re.match(r"^(.*)\s+in\s+(.+)$", location, re.I)
+    if not m:
+        return name, location
+    head, tail = m.group(1).strip(" ,"), m.group(2).strip(" ,.")
+    if head and _is_real_place(tail):
+        return name + (" " if comma else " in ") + head, tail
+    return name, location
+
+
 def _reject_only_soft(check):
     hits = [m.group(0).lower() for m in REJECT.finditer(check)]
     if not hits or any(h not in _SOFT_REJECT for h in hits):
@@ -510,6 +527,10 @@ def detect(text, last_assistant="", v2=False, guard=False, dym=False, v3=False, 
         if m and len(m.group(2).split()) <= 4:
             name, location = m.group(1), m.group(2)
     name = name.strip(" ,.-:")
+    if namefix and location:
+        name, location = _nf_resplit(name, location, "," in s)
+        if "," not in s and _descriptive_only(name) and not _is_real_place(location):
+            name, location = s.strip(" ,.-:"), ""      # "Castle in the Clouds": the split left a bare type word and no place
     # "the Astoria at Houston" - " at " is also part of real names ("The Barn at Forest Hill"), so it is only an
     # alternative reading, tried alongside the full name.
     alt_name, alt_location = "", ""
@@ -528,6 +549,8 @@ def detect(text, last_assistant="", v2=False, guard=False, dym=False, v3=False, 
                 rest = [t for t in tokens(" ".join(nw[:-k])) if t not in GENERIC]   # "Hotel Washington": no alt
                 if rest and (tail in US_STATES or (k == 1 and tail in STATE_ABBR and tail not in _AMBIG_ABBR)):
                     alt_name, alt_location = " ".join(nw[:-k]).strip(" ,.-:"), " ".join(nw[-k:])
+                    if namefix:
+                        alt_name = re.sub(r"(?i)\s+in$", "", alt_name)     # "Castle in the Clouds in Ohio": no trailing "in"
                     break
     if dym:
         if location:
@@ -1363,6 +1386,13 @@ def name_fix(q, res, vendor_retry=False):
     fixed = one_edit_confident_fix(q, res)
     if fixed:
         return fixed
+    place = q.get("location") or q.get("alt_location") or ""
+    if place and res.get("status") in ("found", "best") and res.get("matches") and _is_real_place(place) \
+            and place_fix(q, res).get("status") == "elsewhere":
+        # a venue NAMED differently from what they typed, in a place other than the one they typed: never stated (a similar name in
+        # a third state), only asked about; the exact-name case was answered above ("X is in <town>, <state>, not <place>")
+        ms = list(res["matches"])[:3]
+        return dict(res, status="dym", matches=ms, dym_scores=[0.8] * len(ms))
     if res.get("status") != "not_found":
         return res
     pool = res.get("pool") or []
@@ -1531,9 +1561,31 @@ def real_place(where, venue_name=""):
     return bool(state_of(where) or w in CITY_HINTS or w in PLACES)
 
 
+def _near_miss(q, m):
+    """A typed distinctive word (5+ letters, not a type word) that is a MISSPELLING of a word of the venue's name ("calridge" /
+    "claridges"), with no reading of the typed text matching it cleanly. A typed name that is a joined / split spelling of the
+    name is not one."""
+    ct = set(tokens(m.get("name") or "")) | set(tokens(m.get("google_name") or ""))
+    rks = _row_ckeys(m)
+    near = clean = False
+    for n, _ in _readings(q):
+        if any(t and t in k for t in _ckeys(n) for k in rks):
+            clean = True
+            continue
+        tk = [t for t in tokens(n) if t not in GENERIC and len(t) >= 5]
+        lacking = [t for t in tk if t not in ct and not any(_plural_only(t, u) for u in ct)]
+        if not lacking:
+            clean = True
+        elif any(0.8 <= sim(t, u) < 1 and not _plural_only(t, u) for t in lacking for u in ct):
+            near = True
+    return near and not clean
+
+
 def one_edit_confident_fix(q, res):
-    """Rule 8b: a found / best venue whose name is ONE letter off what they typed (not just a plural, no exact collapsed match
-    for any reading) is asked about, never stated: "The Willowa" is one letter from The Willow and from The Willows."""
+    """Rule 8b: a found / best venue that is a NEAR MISS of what they typed (one letter off, a misspelt word of its name; not just a
+    plural, no exact collapsed match for any reading) is asked about, never stated: "The Willowa" is one letter from The Willow and
+    The Willows; "Calridge Vineyard" is not Claridge's. A pool listing one edit from the typed name beats a parent listing the search
+    ranked first ("The Bulders at Black Canyon Inn" is not "Black Canyon Inn")."""
     if res.get("status") not in ("found", "best") or not res.get("matches"):
         return None
     top = res["matches"][0]
@@ -1543,11 +1595,16 @@ def one_edit_confident_fix(q, res):
     rks = _row_ckeys(top)
     if not tks or tks & rks:
         return None
-    if not any(_osa1(t, k) and not _plural_only(t, k) for t in tks for k in rks):
+    one = [m for m in one_edit_rows(q, res.get("pool") or [])
+           if any(_osa1(t, k) and not _plural_only(t, k) for t in tks for k in _row_ckeys(m))]
+    top_one = any(_osa1(t, k) and not _plural_only(t, k) for t in tks for k in rks)
+    if top_one or _near_miss(q, top):
+        ms = ([top] + [m for m in one if m.get("vendor_id") != top.get("vendor_id")])[:3]
+    elif one:
+        ms = one[:3]
+    else:
         return None
-    others = [m for m in one_edit_rows(q, res.get("pool") or []) if m.get("vendor_id") != top.get("vendor_id")]
-    ms = ([top] + others)[:3]
-    return dict(res, status="dym", matches=ms, dym_scores=[0.85] * len(ms))
+    return dict(res, status="dym", matches=ms, dym_scores=[0.85] * len(ms), near_miss=True)
 
 
 def collapsed_fix(q, res):
@@ -1588,4 +1645,4 @@ def one_edit_fix(q, res):
         return None
     place = q.get("location") or q.get("alt_location") or ""
     cands.sort(key=lambda m: 0 if (place and in_place(m, place)) else 1)
-    return dict(res, status="dym", matches=cands[:3], dym_scores=[0.85] * len(cands[:3]))
+    return dict(res, status="dym", matches=cands[:3], dym_scores=[0.85] * len(cands[:3]), near_miss=True)

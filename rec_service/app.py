@@ -1064,6 +1064,7 @@ def _reused_opening(stored, user, paid, access, rows, feedback_given, tracker, s
 # so the free counters, daily caps, beta check-in and the daily brief's refine count are unchanged); model "lookup"
 # and cost 0 mark the row. Mixpanel rec_server_request kind "lookup". Anything unsure -> None -> the model as before.
 LOOKUP_TIMEOUT_S = 6.0
+LOOKUP_QUESTION_TIMEOUT_S = 3.5   # REC_LOOKUP_NAME_FIXES: a question-phrased ask waits less (a hit took <= 2.8 s in the held-out test)
 LOOKUP_AFTER_QUESTION_TIMEOUT_S = 2.5   # a bare reply to our own question (see lookup.detect after_question)
 LOOKUP_SIMILAR = 3
 # "best" answers (2026-11-07) end with this line + the other matches; a tapped name from it is looked up, not sent to
@@ -1146,7 +1147,8 @@ def _find_and_price(q, token, full, prefer=()):
             other = lookup.resolve(q, lookup.find(_nf_vendor(q), _any_vendor_search(token, OTHER_VENDOR_CATS), quick=True), prefer)
             if other["status"] == "found" and lookup.holds_all(q, other["matches"][0]):
                 res = other
-        elif res["status"] == "not_found" and not lookup.destination_in(q["name"]):
+        elif res["status"] == "not_found" and not lookup.destination_in(q["name"]) and not q.get("nf_question"):
+            # (a question-phrased ask the venue search missed goes straight to the model: no 6 x 13 vendor searches first)
             # Not a venue we have: maybe a photographer, florist, caterer ... by name (one more parallel round).
             other = lookup.resolve(q, lookup.find(_nf_vendor(q), _any_vendor_search(token, OTHER_VENDOR_CATS), spell=False), prefer)
             if other["status"] != "not_found" and not (       # REC_GAP_KIND_GUARD: "sapphire estate" is not "Sapphire Orchestra"
@@ -1303,7 +1305,8 @@ def _lookup_fast(token, user, text, last_assistant="", chat_id=0, tracker=None, 
     after_q = bool(q.get("after_question"))
     try:
         # A reply to our own question gets a short wait: when it is not a venue name the model must not be delayed.
-        res = f_find.result(timeout=LOOKUP_AFTER_QUESTION_TIMEOUT_S if after_q else LOOKUP_TIMEOUT_S)
+        res = f_find.result(timeout=LOOKUP_AFTER_QUESTION_TIMEOUT_S if after_q else (
+            LOOKUP_QUESTION_TIMEOUT_S if q.get("nf_question") else LOOKUP_TIMEOUT_S))
     except Exception as e:   # Xano down / slow: never say "we don't have it" because of our own failure
         print("lookup fell back to the model:", repr(e)[:200])
         return None
@@ -1365,6 +1368,9 @@ def _lookup_fast(token, user, text, last_assistant="", chat_id=0, tracker=None, 
         opts = ["%s (%s)" % (c.get("name"), _place_label(c)) for c in cards]
         text_out = ("We don't have “%s” under that name - did you mean %s? Tap it below for its card and pricing PDF."
                     % (name, opts[0] if len(opts) == 1 else ", ".join(opts[:-1]) + " or " + opts[-1]))
+        if q.get("namefix") and res.get("near_miss"):      # a misspelling of a venue we have: lead with the question, not the "no"
+            text_out = ("Did you mean %s? Tap it below for its card and pricing PDF."
+                        % (opts[0] if len(opts) == 1 else ", ".join(opts[:-1]) + " or " + opts[-1]))
         chips = [c.get("name") for c in cards if c.get("name")]
         if cards and cards[0].get("state"):
             filters = {"states": [_state1(cards[0]["state"])]}
