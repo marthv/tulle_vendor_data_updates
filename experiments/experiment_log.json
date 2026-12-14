@@ -7098,6 +7098,13 @@
       ],
       "spec_gaps": [
         "metric.baseline: Forever share of payments and dollars per plans-page viewer not yet pulled; no rate was invented (2026-12-14); pull from table 16 at the first read"
+      ],
+      "changes": [
+        {
+          "date": "2026-12-14",
+          "what": "About 06:50 UTC REC_ASSISTANT_UNPAID_ACCESS set to 'keep' (owner: 'december group keeps it until dec 31'). Accounts with active access and no payment on file (1,331 at the time: 1,297 in the December 2025 group whose access ends 2026-12-31, 34 others) keep Tulle Assistant while access lasts. Planned: set back to 'refuse' on 2027-01-01. The 12-28 read includes this group; the 01-11 read does not. Figures from coordinator brief, not independently verified.",
+          "by": "owner (logged by Claude Code)"
+        }
       ]
     }
   ],
