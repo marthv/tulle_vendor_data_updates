@@ -53,7 +53,19 @@ ROWS = [
     _row(28, "The Boulders at Black Canyon Inn", "Colorado", "Estes Park"),
     _row(29, "Claridge's", "International", "London"),
     _row(30, "Maple Ridge Barn", "Vermont", "Stowe"),
+    _row(31, "Hummingbird House", "Texas", "Austin"),
+    _row(32, "Bluebonnet Pavilion", "Texas", "Waco"),
+    _row(33, "Glenstone Gardens", "Virginia", "Reston"),
+    _row(34, "Willowmere Hall", "Ohio", "Troy"),
+    _row(35, "Sunset Ridge Vineyard", "California", "Napa"),
+    _row(36, "Cortland Mansion", "Maryland", "Cortland"),
+    _row(37, "Pinecrest Lodge", "Colorado", "Estes Park"),
 ]
+# crowded prefixes, ranked ahead of the targets like the real search (20 a page, most clicked first): a bare prefix query cannot
+# reach the venue, only a prefix beside the other typed words can
+FILLER = [_row(1000 + i, "%s Hollow %d" % (w, i), "Texas", "Austin") for w in ("Humming", "Bluebon", "Sunsetter", "Wilburn",
+          "Pinecone", "Glendale") for i in range(22)]
+ROWS = FILLER + ROWS
 CALLS = []
 
 
@@ -147,18 +159,18 @@ def test_extra_searches_are_bounded_and_only_when_needed():
     off = len(CALLS)
     del CALLS[:]
     run("look up Zorbulax Pavilion")                                   # made up: every extra round runs
-    assert len(CALLS) - off <= 8
+    assert len(CALLS) - off <= 12
     worst = len(CALLS)
     del CALLS[:]
     run("look up OakHill Farm", False)
     base = len(CALLS)
     del CALLS[:]
     run("look up OakHill Farm")
-    assert len(CALLS) - base <= 8
+    assert len(CALLS) - base <= 12
     del CALLS[:]
     run("look up Oak Hill Farm")                                        # found by the first round: nothing extra
     assert len(CALLS) == plain
-    assert lookup.NF_MAX_SPLIT + lookup.NF_MAX_TYPO + lookup.NF_MAX_JOIN == 8     # 6 in one round + 2 in a second
+    assert lookup.NF_MAX_SPLIT + lookup.NF_MAX_TYPO + lookup.NF_MAX_PREFIX + lookup.NF_MAX_JOINW + lookup.NF_MAX_JOIN == 12
     assert worst < 40
 
 
@@ -296,7 +308,8 @@ def test_flag_off_find_makes_no_extra_searches():
     off = list(CALLS)
     del CALLS[:]
     run("look up OakHill Farm", True)
-    assert len(CALLS) > len(off) and set(off) <= set(CALLS)      # searches run in parallel: order is not stable
+    assert not {'oak', 'oakh', 'oak hill'} & set(off)          # flag off: none of the extra searches
+    assert {'oak', 'oakh'} & set(CALLS) or 'oak hill' in CALLS
 
 
 # ---- similar-named venue in the asked state: never stated as the venue asked for (synthetic fixtures)
@@ -507,3 +520,54 @@ def test_near_miss_not_one_edit_is_asked_where_today_states_it():
         off, on = run(text, False), run(text)
         assert off["status"] == "found" and names(off) == ["Chicago Gaelic Park"]          # today: stated
         assert on["status"] == "dym" and names(on) == ["Chicago Gaelic Park"]
+
+
+# ---- round 5 classes: a letter dropped / changed, words run together or split, a trailing zip (names chosen for these tests)
+def _first(text):
+    res = run(text)
+    return res["status"], names(res)[:1]
+
+
+CLASS_CASES = [
+    ("look up Humminbird House", "Hummingbird House"),          # letter dropped
+    ("Bluebonet Pavilion pricing", "Bluebonnet Pavilion"),
+    ("look up Sunset Rdge Vineyard", "Sunset Ridge Vineyard"),
+    ("look up Hummingbord House", "Hummingbird House"),         # letter changed
+    ("look up Willowmare Hall", "Willowmere Hall"),
+    ("Pinecrast Lodge pricing", "Pinecrest Lodge"),
+    ("look up sunsetridge vineyard", "Sunset Ridge Vineyard"),  # run together, lower case
+    ("look up willowmerehall", "Willowmere Hall"),
+    ("look up pinecrestlodge", "Pinecrest Lodge"),
+    ("look up Glenst one Gardens", "Glenstone Gardens"),        # one word split in two
+    ("look up Willow mere Hall", "Willowmere Hall"),
+    ("pricing for Cortland Mansion MD. 21742", "Cortland Mansion"),   # trailing state and zip
+    ("look up Cortland Mansion, MD 21742", "Cortland Mansion"),
+]
+
+
+@pytest.mark.parametrize("text,right", CLASS_CASES)
+def test_round5_classes_find_the_venue_first(text, right):
+    st, nm = _first(text)
+    assert st in ("found", "best", "choices", "dym") and nm == [right], (st, nm)
+
+
+@pytest.mark.parametrize("text,right", CLASS_CASES[:9])
+def test_round5_classes_were_misses_before_the_flag(text, right):
+    off = run(text, False)
+    assert not (off["status"] in ("found", "best") and names(off)[:1] == [right])
+
+
+@pytest.mark.parametrize("text", ["look up Hummingtree House", "look up Bluebell Pavilion", "look up Sunset Ridgeway Vineyard",
+                                  "look up Willowmoor Castle", "look up Pinecone Lodge Inn", "look up Glenmore Gardens",
+                                  "look up sunsetbeach vineyard", "look up humming house"])
+def test_round5_near_names_are_never_stated(text):
+    res = run(text)
+    assert res["status"] not in ("found", "best", "elsewhere"), (text, res["status"], names(res))
+
+
+def test_round5_made_up_still_cost_at_most_12_extra_searches():
+    run("look up Zorbulax Pavilion", False)
+    off = len(CALLS)
+    del CALLS[:]
+    run("look up Zorbulax Pavilion")
+    assert len(CALLS) - off <= 12

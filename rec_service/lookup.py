@@ -510,6 +510,8 @@ def detect(text, last_assistant="", v2=False, guard=False, dym=False, v3=False, 
         # the name because the prefix list expects "pricing for" at the start.
         s = re.sub(r"^the\s+(?:pricing|prices?|costs?|price list|info|details|rates)\s+(?:for|of|at|on)\s+", "", s,
                    flags=re.I).strip(" ,.-:")
+    if namefix:
+        s = re.sub(r"[\s,]+\d{5}(?:-\d{4})?$", "", s).strip(" ,.-:")      # "Cortland Mansion MD. 21742": the zip is no part of a name
     if not s:
         return None
     # Location: "Bacchus, Brooklyn" / "Il Sereno, the hotel in Torno on Lake Como, Italy" / "Bacchus in Brooklyn".
@@ -762,7 +764,18 @@ def find(q, search, workers=6, spell=True, quick=False):
     run(terms)
     ranked = _rank(rows, q)
     status, matches = decide(ranked)
-    if status != "found" and not quick:
+    nf_early = bool(q.get("namefix") and not q.get("nf_no_rounds") and status != "found" and not quick)
+    if nf_early:
+        # REC_LOOKUP_NAME_FIXES: the run-together / one-letter / split-word searches run BEFORE the spelling rounds (they stop as soon
+        # as the pool holds the name), so they fit the time budget; a pool hit makes the later rounds unnecessary.
+        try:
+            for extra in namefix_rounds(q, rows, done):
+                run(extra)
+        except LookupFailed:
+            pass
+        ranked = _rank(rows, q)
+        status, matches = decide(ranked)
+    if status != "found" and not quick and not (nf_early and (exact_rows(q, rows) or one_edit_rows(q, rows))):
         extra = typo_queries(q["name"], done)
         if q.get("typo_cap"):
             extra = extra[:q["typo_cap"]]     # REC_LOOKUP_NAME_FIXES: the other-vendor round (x6 types) keeps 3 spelling searches
@@ -790,16 +803,6 @@ def find(q, search, workers=6, spell=True, quick=False):
                 pass
             ranked = _rank(rows, q)
             status, matches = decide(ranked)
-    if q.get("namefix") and not q.get("nf_no_rounds") and status != "found" and not quick:
-        # REC_LOOKUP_NAME_FIXES: run-together words and one-letter typos (see namefix_rounds). Never turns a lookup failure
-        # into a miss: the earlier rounds already answered.
-        try:
-            for extra in namefix_rounds(q, rows, done):
-                run(extra)
-        except LookupFailed:
-            pass
-        ranked = _rank(rows, q)
-        status, matches = decide(ranked)
     status, matches = _promote_single(q, status, matches)
     out = {"status": status, "matches": matches, "queries": list(done),
            "scores": [round(s, 3) for s, _ in ranked[:5]],
@@ -1418,6 +1421,8 @@ def name_fix(q, res, vendor_retry=False):
 #   8. one letter off (swap / missing / extra / wrong) in a name of 5+ letters, when 6 found nothing: ASKED ("did you mean"), never stated.
 #   9. the name matches a real venue but the couple named another state / city: said plainly first (app.py: "X is in <town>, <state>, not <place>").
 NF_MAX_SPLIT = 4      # round 1: splits / prefixes of the one unknown long word
+NF_MAX_PREFIX = 2     # round 1: first letters of a long word that may have a letter wrong
+NF_MAX_JOINW = 2      # round 1: two neighbouring typed words joined
 NF_MAX_JOIN = 2       # round 2: "<first word of a returned row> <rest of the unknown word>"
 NF_MAX_TYPO = 2       # round 3: the name without one suspect word
 NF_MIN_KEY = 5        # letters in a collapsed key before it may be compared
@@ -1515,8 +1520,8 @@ def split_queries(raw, done=()):
 
 def namefix_rounds(q, rows, done):
     """Generator of search rounds (lists of terms) for find(); `rows` is extended by the caller between rounds. Nothing is
-    yielded once a collapsed or one-edit match is in the pool. HARD CAP: NF_MAX_SPLIT + NF_MAX_TYPO searches in ONE parallel
-    round, then at most NF_MAX_JOIN more in a second round = 8 searches, 2 rounds, only on the venue lookup (never on the
+    yielded once a collapsed or one-edit match is in the pool. HARD CAP: NF_MAX_SPLIT + NF_MAX_TYPO + NF_MAX_PREFIX + NF_MAX_JOINW searches in ONE
+    parallel round, then at most NF_MAX_JOIN more in a second round = 12 searches, 2 rounds, only on the venue lookup (never on the
     six other-vendor types) and only when everything else found nothing."""
     def have():
         return bool(exact_rows(q, rows) or one_edit_rows(q, rows))
@@ -1527,13 +1532,27 @@ def namefix_rounds(q, rows, done):
     # a mistyped word: the name without it finds the venue ("retreat peak" -> Retreat on Charleston Peak). Same round.
     n = q.get("name") or ""
     ws = [t for t in norm(n).split() if t not in STOP]
-    long_ = sorted((t for t in ws if t not in GENERIC and len(t) >= 5), key=len, reverse=True)[:NF_MAX_TYPO]
+    long_ = sorted((t for t in ws if t not in GENERIC and len(t) >= 4), key=len, reverse=True)[:NF_MAX_TYPO]
     typo = []
     for t in long_:
         rest = [u for u in ws if u != t]
         if len(rest) >= 1 and any(len(u) >= 4 for u in rest):
             typo.append(" ".join(rest))
-    first = [x for x in dict.fromkeys(first + typo) if x not in done]
+    # a letter dropped / changed in a long word: the word's first letters, with the other typed words (the search matches word
+    # prefixes) - "hummi house" finds Hummingbird House for "Humminbird House"
+    words = _words_of(_unique(rows))
+    pre = []
+    for t in sorted((t for t in ws if t not in GENERIC and len(t) >= 5), key=len, reverse=True)[:2]:
+        if t in words:
+            continue
+        others = [u for u in ws if u != t]
+        for k in dict.fromkeys([3 if others else 4, max(4, round(len(t) * 0.65))]):
+            if k < len(t):
+                pre.append(" ".join(others + [t[:k]]))
+    pre = pre[:NF_MAX_PREFIX]
+    # a word split in two ("glenst one gardens"): neighbouring words joined
+    joins = [a + b for a, b in zip(ws, ws[1:]) if min(len(a), len(b)) <= 4 and len(a + b) >= 6][:NF_MAX_JOINW]
+    first = [x for x in dict.fromkeys(first + typo + pre + joins) if x not in done]
     if first:
         yield first
     if raw and not have():
