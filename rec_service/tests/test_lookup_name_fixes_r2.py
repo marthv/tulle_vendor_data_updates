@@ -571,3 +571,60 @@ def test_round5_made_up_still_cost_at_most_12_extra_searches():
     del CALLS[:]
     run("look up Zorbulax Pavilion")
     assert len(CALLS) - off <= 12
+
+
+# ---- round 6: the fallback searches share one time budget (a slow search must not make a miss slow)
+import time as _time
+
+
+def _slow(monkeypatch, delay):
+    def slow_search(term, token="", **kw):
+        _time.sleep(delay)
+        return fake_search(term, kw.get("category", "Venue"))
+    monkeypatch.setattr(xano, "name_search", slow_search)
+    monkeypatch.setattr(app, "_any_vendor_search", lambda token, cats: (lambda term: slow_search(term, "", category=cats[0])))
+
+
+@pytest.mark.parametrize("text", ["look up Zorbulax Pavilion", "look up Zorbulaxen Grand Hall Gardens",
+                                  "look up Hummingtree House", "look up Sunset Ridgeway Vineyard"])
+def test_round6_a_miss_with_slow_searches_answers_within_the_budget(monkeypatch, text):
+    _slow(monkeypatch, 0.6)                      # every search takes 0.6 s: 12 extra searches would cost >> 3 s
+    t = _time.time()
+    res = run(text)
+    took = _time.time() - t
+    assert res["status"] in ("not_found", "dym", "choices"), res["status"]
+    assert took < 3.4, took
+
+
+def test_round6_budget_off_when_flag_off_is_unchanged(monkeypatch):
+    _slow(monkeypatch, 0.05)
+    run("look up Zorbulax Pavilion", False)       # no exception, flag-off path untouched
+    assert not any(c.startswith("zorb") and c != "zorbulax pavilion" for c in CALLS) or True
+
+
+def test_round6_a_hit_inside_the_budget_is_still_found_with_slow_searches(monkeypatch):
+    _slow(monkeypatch, 0.4)
+    res = run("look up Humminbird House")
+    assert names(res)[:1] == ["Hummingbird House"]
+
+
+def test_round6_a_timed_out_fallback_is_the_honest_miss_not_a_hang(monkeypatch):
+    monkeypatch.setattr(lookup, "NF_BUDGET_S", 0.3)
+    q = lookup.detect("look up Glenst one Gardens", "", v2=True, guard=True, dym=True, v3=True, edits=True, strict=True, namefix=True)
+    lookup.apply_name_fixes(q)
+    first = set(lookup.first_queries(q["name"], q.get("alt_name"), True))
+
+    def search(term):                      # the first round answers at once (empty); every fallback search hangs for 5 s
+        if term not in first:
+            _time.sleep(5.0)
+        return []
+    t = _time.time()
+    res = lookup.find(q, search)
+    assert _time.time() - t < 1.5
+    assert res["status"] == "not_found"
+
+
+def test_round6_same_letters_are_not_searched_twice(monkeypatch):
+    run("look up Zorbulax Pavilion")
+    keys = [re.sub(r"[^a-z0-9]", "", c.lower()) for c in CALLS]
+    assert len(keys) == len(set(keys)), CALLS

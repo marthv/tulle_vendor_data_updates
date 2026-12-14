@@ -1120,6 +1120,8 @@ def _find_and_price(q, token, full, prefer=()):
     name comes back as a found lookup and is priced then."""
     hint = q.get("category") or ""
     res = None
+    if q.get("namefix"):
+        q = dict(q, nf_t0=time.time())     # REC_LOOKUP_NAME_FIXES: one time budget for every search of this lookup
     if hint and hint != "Venue":      # "Bloom florist", "Jane Doe Photography": that type only
         res = lookup.resolve(q, lookup.find(_nf_vendor(q, False), _any_vendor_search(token, (hint,)), spell=False), prefer)
         if q.get("v3") and res["status"] == "not_found":

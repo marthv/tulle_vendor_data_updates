@@ -14,8 +14,9 @@ Pure functions except find(), which takes the search function as an argument (te
 """
 import difflib
 import re
+import time
 import unicodedata
-from concurrent.futures import ThreadPoolExecutor
+from concurrent.futures import ThreadPoolExecutor, as_completed, TimeoutError as FutTimeout
 
 # ---------------------------------------------------------------- normalizing + similarity
 
@@ -737,10 +738,19 @@ def find(q, search, workers=6, spell=True, quick=False):
     confident, so a correctly spelled name costs one parallel round of Xano calls."""
     q = dict(q, solo=(not q.get("cue")) and q.get("words", 2) == 1)
     rows, done = [], []
+    t_start = time.time()
+    nf = bool(q.get("namefix"))
+    # one clock for the whole lookup (app sets nf_t0): the venue find and the vendor-type finds that follow share it
+    budget_end = (q.get("nf_t0") or t_start) + NF_BUDGET_S + (NF_VENDOR_EXTRA_S if q.get("nf_no_rounds") else 0) if nf else None
+    seen_keys = set()
 
-    def run(terms):
+    def run(terms, extra=False, stop=None):
         """One parallel round. Raises LookupFailed when EVERY search in it failed (Xano down): the caller then
-        falls back to the model - "we don't have it" must never be said because our own lookup broke."""
+        falls back to the model - "we don't have it" must never be said because our own lookup broke.
+        REC_LOOKUP_NAME_FIXES: an `extra` round (everything after the first) shares one time budget (NF_BUDGET_S from the start of
+        find): searches not back by then are abandoned (the pool answers with what it holds, i.e. the honest "we don't have it"),
+        a term already searched (same letters) is not searched again, and the round stops as soon as `stop()` says the pool holds
+        the name."""
         errors = []
 
         def one(term):
@@ -749,6 +759,28 @@ def find(q, search, workers=6, spell=True, quick=False):
             except Exception as e:
                 errors.append(e)
                 return []
+        if nf and extra:
+            terms = [t for t in terms if _nf_key(t) not in seen_keys]
+            remaining = budget_end - time.time()
+            if not terms or remaining <= 0.05:
+                return
+            seen_keys.update(_nf_key(t) for t in terms)
+            ex = ThreadPoolExecutor(max_workers=max(1, min(workers, len(terms))))
+            futs = [ex.submit(one, t) for t in terms]
+            try:
+                for f in as_completed(futs, timeout=remaining):
+                    rows.extend(f.result())
+                    if stop and stop():
+                        break
+            except FutTimeout:
+                pass
+            finally:
+                ex.shutdown(wait=False, cancel_futures=True)
+            done.extend(terms)
+            if errors and len(errors) == len(terms):
+                raise LookupFailed(str(errors[0])[:200])
+            return
+        seen_keys.update(_nf_key(t) for t in terms)
         with ThreadPoolExecutor(max_workers=max(1, min(workers, len(terms)))) as ex:
             for got in ex.map(one, terms):
                 rows.extend(got)
@@ -770,7 +802,7 @@ def find(q, search, workers=6, spell=True, quick=False):
         # as the pool holds the name), so they fit the time budget; a pool hit makes the later rounds unnecessary.
         try:
             for extra in namefix_rounds(q, rows, done):
-                run(extra)
+                run(extra, True, lambda: bool(exact_rows(q, rows) or one_edit_rows(q, rows)))
         except LookupFailed:
             pass
         ranked = _rank(rows, q)
@@ -780,14 +812,14 @@ def find(q, search, workers=6, spell=True, quick=False):
         if q.get("typo_cap"):
             extra = extra[:q["typo_cap"]]     # REC_LOOKUP_NAME_FIXES: the other-vendor round (x6 types) keeps 3 spelling searches
         if extra:
-            run(extra)
+            run(extra, True)
             ranked = _rank(rows, q)
             status, matches = decide(ranked)
     if q.get("v3") and spell and not quick and status != "found" and not any(holds_all(q, m) for m in _unique(rows)):
         extra = spelling_queries(q["name"], done)
         if extra:
             try:
-                run(extra)
+                run(extra, True)
             except LookupFailed:
                 pass
             ranked = _rank(rows, q)
@@ -798,7 +830,7 @@ def find(q, search, workers=6, spell=True, quick=False):
         extra = deletion_queries(q["name"], done)
         if extra:
             try:
-                run(extra)
+                run(extra, True)
             except LookupFailed:
                 pass
             ranked = _rank(rows, q)
@@ -1420,6 +1452,8 @@ def name_fix(q, res, vendor_retry=False):
 #      At most 10 extra searches per ask, only when everything else found nothing (namefix_rounds).
 #   8. one letter off (swap / missing / extra / wrong) in a name of 5+ letters, when 6 found nothing: ASKED ("did you mean"), never stated.
 #   9. the name matches a real venue but the couple named another state / city: said plainly first (app.py: "X is in <town>, <state>, not <place>").
+NF_VENDOR_EXTRA_S = 0.5  # the vendor-type finds (after the venue find) get this much more of the same clock
+NF_BUDGET_S = 1.7      # all fallback searches of one find() share this much time from its start; late ones are abandoned
 NF_MAX_SPLIT = 4      # round 1: splits / prefixes of the one unknown long word
 NF_MAX_PREFIX = 2     # round 1: first letters of a long word that may have a letter wrong
 NF_MAX_JOINW = 2      # round 1: two neighbouring typed words joined
@@ -1552,7 +1586,7 @@ def namefix_rounds(q, rows, done):
     pre = pre[:NF_MAX_PREFIX]
     # a word split in two ("glenst one gardens"): neighbouring words joined
     joins = [a + b for a, b in zip(ws, ws[1:]) if min(len(a), len(b)) <= 4 and len(a + b) >= 6][:NF_MAX_JOINW]
-    first = [x for x in dict.fromkeys(first + typo + pre + joins) if x not in done]
+    first = [x for x in dict.fromkeys(first + pre + joins + typo) if x not in done]
     if first:
         yield first
     if raw and not have():
@@ -1562,6 +1596,10 @@ def namefix_rounds(q, rows, done):
         qs = [x for x in dict.fromkeys("%s %s" % (w, t[len(w):][:5]) for w in ws2) if x not in done][:NF_MAX_JOIN]
         if qs:
             yield qs
+
+
+def _nf_key(t):
+    return "".join(norm(t).split())
 
 
 def _plural_only(a, b):
