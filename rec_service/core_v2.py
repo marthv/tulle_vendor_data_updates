@@ -261,6 +261,30 @@ def not_a_name(text):
     return bool(_CONSTRAINT.search(t) or _VENDOR_IN_PLACE.search(t) or t.endswith("?") or _QUESTION_START.match(t) or _REQUEST_START.match(t))
 
 
+# REC_LOOKUP_NAME_FIXES (2026-12-13): "how much is X", "do you have X", "what does X cost", "tell me about X" are how couples ask for
+# ONE venue; not_a_name sent 45 of 100 such asks straight to the model. This says when a question is only that phrasing (no
+# constraint, no wish, no vendor-in-place); app._lookup_fast then tries the lookup and falls back to the model on a miss.
+_NAME_QUESTION = re.compile(
+    r"^(?:please\s+)?(?:how much\s+(?:is|are|does|do|would|will|for)|what(?:'s|s|\s+is|\s+are|\s+does|\s+do|\s+would|\s+will)"
+    r"|do you(?:\s+guys)?\s+have|tell me about|(?:can|could) you(?:\s+please)?\s+(?:look up|lookup|find|pull up|check)"
+    r"|what about|how about)\b", re.I)
+_NOT_A_NAME_SPAN = re.compile(r"^(?:a|an|any|some|my|our|your|their|the\s+(?:best|cheapest|top|average|typical|cost|price)|how|what|which|who|"
+                              r"where|why|when|if|it|this|that|these|those|there|them|one|ones)\b", re.I)
+
+
+def name_question_ok(text):
+    """True when text is a natural phrasing around a possible venue name and nothing else (the lookup may try it)."""
+    t = " ".join(str(text or "").split())
+    if not t or core_v2c.is_description(t) or _PLACE_PHRASE.search(t) or _CONSTRAINT.search(t) or _VENDOR_IN_PLACE.search(t):
+        return False
+    return bool(_NAME_QUESTION.match(t))
+
+
+def name_span_ok(name):
+    """The extracted name is not an article / quantifier / wh-word start ("a photographer in Texas", "any venues")."""
+    return bool(str(name or "").strip()) and not _NOT_A_NAME_SPAN.match(str(name).strip())
+
+
 def free_leak(text, cards=(), chips=()):
     """Dollar figures in what a FREE couple would see (the check the tests and the replay run over every free turn)."""
     blob = " ".join([str(text or "")] + [str(c.get("reason") or "") + " " + str(c.get("estimate_label") or "") for c in cards or [] if isinstance(c, dict)]

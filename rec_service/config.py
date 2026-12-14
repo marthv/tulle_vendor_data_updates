@@ -137,6 +137,14 @@ LOOKUP_V3 = os.environ.get("REC_LOOKUP_V3", "0").strip() == "1"
 #   + posted a false "Venue not in Tulle". On: the v3 guard "the place is part of the venue's own name" runs without
 #   the rest of v3 (typed name == venue name -> the place word is not a place). Off = exactly as before.
 LOOKUP_OWN_NAME_PLACE = os.environ.get("REC_LOOKUP_OWN_NAME_PLACE", "0").strip() == "1"
+# LOOKUP NAME FIXES (2026-12-13, venue-lookup log table 91: visible venues answered "we don't have it"): joined words from 5
+#   letters and "le/la/el/il" kept in them ("d vine" = D'Vine, "le force" = LeForce); the tail read as a place that is the
+#   venue's own name ("Pleasantdale, Chateau", "Naninas in the park") is not a place; a vendor word at the start ("flower
+#   fields", "le force dj") no longer hides a venue; "<name> <town>" with the venue's own town ("flower fields st James");
+#   a match resting only on a type word ("Inn at Millrace Pond" -> Olde Mill Inn) is dropped. A candidate that is not
+#   word-for-word the venue is OFFERED ("did you mean"), never stated. Implies the joined-words match for these lookups.
+#   Off (default) = exactly as before.
+LOOKUP_NAME_FIXES = os.environ.get("REC_LOOKUP_NAME_FIXES", "0").strip() == "1"
 # PAGE VENUE: the bubble's surface "bubble:/vendors/...?v=<vendor_idx>" + "this venue / this one / here" with no named
 #   venue -> the message is answered about that vendor (table 11 row id -> its name and place).
 PAGE_VENUE = os.environ.get("REC_PAGE_VENUE", "0").strip() == "1"

@@ -1064,6 +1064,7 @@ def _reused_opening(stored, user, paid, access, rows, feedback_given, tracker, s
 # so the free counters, daily caps, beta check-in and the daily brief's refine count are unchanged); model "lookup"
 # and cost 0 mark the row. Mixpanel rec_server_request kind "lookup". Anything unsure -> None -> the model as before.
 LOOKUP_TIMEOUT_S = 6.0
+LOOKUP_QUESTION_TIMEOUT_S = 3.5   # REC_LOOKUP_NAME_FIXES: a question-phrased ask waits less (a hit took <= 2.8 s in the held-out test)
 LOOKUP_AFTER_QUESTION_TIMEOUT_S = 2.5   # a bare reply to our own question (see lookup.detect after_question)
 LOOKUP_SIMILAR = 3
 # "best" answers (2026-11-07) end with this line + the other matches; a tapped name from it is looked up, not sent to
@@ -1106,6 +1107,12 @@ def _any_vendor_search(token, cats):
     return search
 
 
+def _nf_vendor(q, cap=True):
+    """REC_LOOKUP_NAME_FIXES: the searches of the vendor types (x6 each) get no split / typo rounds and 3 spelling searches
+    (not 8): the venue lookup does the name work once. Flag off: q itself."""
+    return (dict(q, nf_no_rounds=True, **({"typo_cap": 3} if cap else {}))) if q.get("namefix") else q
+
+
 def _find_and_price(q, token, full, prefer=()):
     """lookup.find, then the pricing panel of the match in parallel - all while the question is being gated.
     Only a FOUND venue is priced: a "which one did you mean?" list shows names and places, and its pricing was
@@ -1113,27 +1120,39 @@ def _find_and_price(q, token, full, prefer=()):
     name comes back as a found lookup and is priced then."""
     hint = q.get("category") or ""
     res = None
+    if q.get("namefix"):
+        q = dict(q, nf_t0=time.time())     # REC_LOOKUP_NAME_FIXES: one time budget for every search of this lookup
     if hint and hint != "Venue":      # "Bloom florist", "Jane Doe Photography": that type only
-        res = lookup.resolve(q, lookup.find(q, _any_vendor_search(token, (hint,)), spell=False), prefer)
+        res = lookup.resolve(q, lookup.find(_nf_vendor(q, False), _any_vendor_search(token, (hint,)), spell=False), prefer)
         if q.get("v3") and res["status"] == "not_found":
             # "Music Hall", "Edgemont Caterers" may be a venue, or another type: only a name that holds every word they typed
             other = lookup.certain(q, lookup.resolve(q, lookup.find(q, lambda term: xano.name_search(term, token)), prefer))
             if other["status"] in ("found", "best") and lookup.holds_all(q, other["matches"][0]):
                 res = other
+        if q.get("namefix") and res["status"] == "not_found":
+            # REC_LOOKUP_NAME_FIXES: "Le Force DJ", "flower fields st James": the vendor word may be part of a venue's name
+            retry = dict(q, category="", dym=False)
+            raw = lookup.find(retry, lambda term: xano.name_search(term, token), spell=False)
+            vres = lookup.name_fix(q, dict(raw, status="not_found", matches=[]), vendor_retry=True)
+            if vres["status"] in ("found", "dym"):
+                res = lookup.resolve(q, vres, prefer) if vres["status"] == "found" else vres
         res.pop("pool", None)
     else:
         res = lookup.certain(q, lookup.resolve(q, lookup.find(q, lambda term: xano.name_search(term, token)), prefer))
+        if q.get("namefix"):
+            res = lookup.name_fix(q, res)
         venue_res = res
         asked = lookup.did_you_mean(q, venue_res, prefer) if q.get("v3") and res["status"] == "not_found" else None
         if asked and asked["status"] == "dym" and not lookup.destination_in(q["name"]):
             # v3: there is a venue to ask about. A vendor of another type only beats it when the name as typed finds it (one
             # search per type, not up to 100).
-            other = lookup.resolve(q, lookup.find(q, _any_vendor_search(token, OTHER_VENDOR_CATS), quick=True), prefer)
+            other = lookup.resolve(q, lookup.find(_nf_vendor(q), _any_vendor_search(token, OTHER_VENDOR_CATS), quick=True), prefer)
             if other["status"] == "found" and lookup.holds_all(q, other["matches"][0]):
                 res = other
-        elif res["status"] == "not_found" and not lookup.destination_in(q["name"]):
+        elif res["status"] == "not_found" and not lookup.destination_in(q["name"]) and not q.get("nf_question"):
+            # (a question-phrased ask the venue search missed goes straight to the model: no 6 x 13 vendor searches first)
             # Not a venue we have: maybe a photographer, florist, caterer ... by name (one more parallel round).
-            other = lookup.resolve(q, lookup.find(q, _any_vendor_search(token, OTHER_VENDOR_CATS), spell=False), prefer)
+            other = lookup.resolve(q, lookup.find(_nf_vendor(q), _any_vendor_search(token, OTHER_VENDOR_CATS), spell=False), prefer)
             if other["status"] != "not_found" and not (       # REC_GAP_KIND_GUARD: "sapphire estate" is not "Sapphire Orchestra"
                     config.GAP_KIND_GUARD and other.get("matches") and gap_fixes.venue_word_mismatch(q, other["matches"][0])):
                 res = other
@@ -1248,16 +1267,28 @@ def _lookup_fast(token, user, text, last_assistant="", chat_id=0, tracker=None, 
             return None      # "nevermind", "start over", "exclude New York City": never a venue name; the model reads it
     if not config.NAME_LOOKUP:
         return None
+    nf_question = False
     if config.CORE_V2 and (core_v2.not_a_name(text) or core_v2b.format_request(text) or dead_ends.classify(text)):
-        return None          # REC_CORE_V2: a constraint, a question or "<vendor> in <place>" is never a venue name
+        if not (config.LOOKUP_NAME_FIXES and core_v2.name_question_ok(text) and not core_v2b.format_request(text)):
+            return None      # REC_CORE_V2: a constraint, a question or "<vendor> in <place>" is never a venue name
+        nf_question = True   # REC_LOOKUP_NAME_FIXES: "how much is X": the lookup tries it first, the model answers a miss
     q = lookup.detect(text, last_assistant, v2=config.NAME_MATCH_V2, guard=config.LOOKUP_GUARD,
-                      dym=config.DID_YOU_MEAN, v3=config.LOOKUP_V3, edits=config.LOOKUP_EDITS, strict=config.DYM_STRICT)
+                      dym=config.DID_YOU_MEAN, v3=config.LOOKUP_V3, edits=config.LOOKUP_EDITS, strict=config.DYM_STRICT,
+                      namefix=config.LOOKUP_NAME_FIXES)
     if not q:
         return None
+    if nf_question:
+        if q.get("category") or not core_v2.name_span_ok(q.get("name")) or lookup.area_request(text):
+            return None      # "how much is a photographer in Texas", "do you have venues in Austin": a question, not a name
+        q["nf_question"] = True
+        if q.get("soft") not in ("edit", "exact"):
+            q["soft"] = "place"      # a miss (not_found) is never answered here: the model reads it
     if config.GAP_KIND_GUARD and gap_fixes.category_only(q):
         return None          # REC_GAP_KIND_GUARD: "videographer in philadelphia" is a search, not a vendor named "videographer"
     if config.LOOKUP_OWN_NAME_PLACE:
         q["own_name"] = True     # place_fix: a place word that is part of the venue's own name is not a place
+    if config.LOOKUP_NAME_FIXES:
+        lookup.apply_name_fixes(q)   # REC_LOOKUP_NAME_FIXES: lookup.py rules 1-5 (see the block at the end of lookup.py)
     t0 = time.time()
     full = xano.beta_member(user)    # FULL detail = full members, exactly as agent.run's detail="full"
     try:
@@ -1276,13 +1307,16 @@ def _lookup_fast(token, user, text, last_assistant="", chat_id=0, tracker=None, 
     after_q = bool(q.get("after_question"))
     try:
         # A reply to our own question gets a short wait: when it is not a venue name the model must not be delayed.
-        res = f_find.result(timeout=LOOKUP_AFTER_QUESTION_TIMEOUT_S if after_q else LOOKUP_TIMEOUT_S)
+        res = f_find.result(timeout=LOOKUP_AFTER_QUESTION_TIMEOUT_S if after_q else (
+            LOOKUP_QUESTION_TIMEOUT_S if q.get("nf_question") else LOOKUP_TIMEOUT_S))
     except Exception as e:   # Xano down / slow: never say "we don't have it" because of our own failure
         print("lookup fell back to the model:", repr(e)[:200])
         return None
     status = res["status"]
     if status == "unsure":
         return None          # "aspen", "North": several equal venues for one bare word - the model reads it
+    if q.get("nf_question") and status not in ("found", "best", "elsewhere", "choices", "dym"):
+        return None          # REC_LOOKUP_NAME_FIXES: a question the lookup could not place goes to the model, as before
     if status == "not_found" and not q["cue"] and q["words"] == 1:
         return None          # one bare word we can't place: let the model read it
     if config.DEAD_END_FIXES and status == "not_found" and dead_ends.not_a_name(text, q):
@@ -1336,6 +1370,9 @@ def _lookup_fast(token, user, text, last_assistant="", chat_id=0, tracker=None, 
         opts = ["%s (%s)" % (c.get("name"), _place_label(c)) for c in cards]
         text_out = ("We don't have “%s” under that name - did you mean %s? Tap it below for its card and pricing PDF."
                     % (name, opts[0] if len(opts) == 1 else ", ".join(opts[:-1]) + " or " + opts[-1]))
+        if q.get("namefix") and res.get("near_miss"):      # a misspelling of a venue we have: lead with the question, not the "no"
+            text_out = ("Did you mean %s? Tap it below for its card and pricing PDF."
+                        % (opts[0] if len(opts) == 1 else ", ".join(opts[:-1]) + " or " + opts[-1]))
         chips = [c.get("name") for c in cards if c.get("name")]
         if cards and cards[0].get("state"):
             filters = {"states": [_state1(cards[0]["state"])]}
@@ -1350,7 +1387,20 @@ def _lookup_fast(token, user, text, last_assistant="", chat_id=0, tracker=None, 
             # REC_DID_YOU_MEAN: the only match is outside the place they named / their wedding state - say so.
             where = res.get("elsewhere_of") or ""
             where = where if "," in where else (lookup.state_of(where) or where)
-            if res.get("typed_place"):
+            if q.get("namefix") and (res.get("wrong_place") or res.get("typed_place")) and not lookup.real_place(where, vn):
+                venue_request = None      # REC_LOOKUP_NAME_FIXES: the "place" is a spelling of the venue's own name: no "not <place>"
+            elif res.get("wrong_place") or (q.get("namefix") and res.get("typed_place")):
+                # REC_LOOKUP_NAME_FIXES: say plainly where the venue is, before anything else (a skim must not read it as theirs)
+                text_out = "%s is in %s, not %s." % (vn, _place_label(card), where)
+                others = [o for o in res["matches"][1:3] if o.get("name")]
+                if others:
+                    text_out += " We also have %s." % " and ".join("%s (%s)" % (o["name"], _place_label(o)) for o in others)
+                if res.get("similar_here"):
+                    text_out += " Similar names in %s: %s." % (where, ", ".join(
+                        "%s (%s)" % (o["name"], _place_label(o)) for o in res["similar_here"] if o.get("name")))
+                venue_request = {"name": name, "location": q.get("location") or q.get("alt_location") or ""}
+                _POOL.submit(_venue_request_log, user, name, venue_request["location"], text, chat_id, [vn])
+            elif res.get("typed_place"):
                 text_out += " We don't have one in %s - this is the %s we have." % (where, vn)
                 venue_request = {"name": name, "location": q.get("location") or q.get("alt_location") or ""}
                 _POOL.submit(_venue_request_log, user, name, venue_request["location"], text, chat_id, [vn])
