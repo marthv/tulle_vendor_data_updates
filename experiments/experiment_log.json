@@ -5726,7 +5726,7 @@
       "id": "EXP-2026-11-onboarding-try-it",
       "category": "Onboarding",
       "name": "Onboarding: the Planner runs it, instead of two pop-ups and a tour",
-      "status": "live",
+      "status": "shipped",
       "framework_version": 2,
       "owner": "Vivek",
       "launched_by": null,
@@ -5735,7 +5735,7 @@
         "onboarding"
       ],
       "bucket": "onboarding",
-      "in_rotation": true,
+      "in_rotation": false,
       "tldr": "New sign-ups answer Tulle in a chat pop-up, ask it one real question about a venue, instead of two question pop-ups and a tooltip tour. Question: do more open PDFs within a day and come back to the Planner, without fewer finishing?",
       "what_changed": "LIVE since the 2026-11-28 22:24 UTC publish. Everyone who signs up (100%, owner 2026-11-23: sequential before/after, no 50/50) gets a pop-up over the app where the Planner asks stage, source (Other needs details), age, states (all 50 + DC + International + Not Sure), guests (25-500 by 25) and budget ($5K slider + typed, optional), shows three venues, takes one real question (uncounted, once per account, REC_ONBOARDING), then closes. No PDF step (owner 2026-11-24): opening a pricing PDF from a venue card is optional. 'Specific venue' search with a path when Tulle doesn't have it. Replaces both pop-ups and the Discovery tour. ww-planner-chat prop onboardingMode (off | on | preview). Referral step on at launch (owner 2026-11-24); ep270 already credits +3 at the friend's sign-up. Launched at that production publish.",
       "surfaces": [
@@ -5814,9 +5814,9 @@
           "note": "Marked live. Verified live 2026-11-29 15:48 UTC from tulletogether.app: main-B-ms2tJR.js and the page HTML Last-Modified Sat 2026-11-28 22:24:46 UTC (that is the publish time used here), page data cacheVersion 1408. Evidence: Discovery/Planner page data (dae212b5) floating Planner has an onboardingMode formula (PRODUCT_PAGES list, 'on' on product pages, else 'off'); lazy chunk wwElement-Dlc9jdwd.js contains the onboarding-finished event. UNVERIFIED: that the two old pop-ups (bbdfe17d) are gone from Sign Up v2 and Google Sign-In Return, that REC_ONBOARDING=1 on rec-engine, and the flow working end to end for a new sign-up."
         }
       ],
-      "decision": "",
-      "decided_on": null,
-      "outcome": null,
+      "decision": "Owner call 2026-12-14: \"we're going to keep it\". The Planner-run onboarding stays in place of the two pop-ups and the tour. Kept by owner decision; the bar numbers (finish rate, PDF opens within 1 day, paid within 7 days) were not read out as part of this call.",
+      "decided_on": "2026-12-14",
+      "outcome": "shipped",
       "spec_gaps": [
         "who answers 'not on Tulle' requests: nobody yet, so the flow makes no promise"
       ],
