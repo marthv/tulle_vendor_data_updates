@@ -5,6 +5,7 @@ did, in plain words instead of slash commands). Every action is a PROPOSAL card;
   @Tulle Bot hide V5699 venue asked to be removed   -> visibility card (Approve -> Xano ep279, vendor hidden)
   @Tulle Bot unhide V5699                           -> visibility card (Approve -> vendor visible again)
   @Tulle Bot change V13831 website to example.com   -> vendor_edit card (existing staged-edit flow, ep280/281)
+  @Tulle Bot change state to New Jersey             -> same, as a reply under a report that names one vendor
   @Tulle Bot what's waiting for approval?           -> list of open cards (read-only)
   @Tulle Bot what was applied this week?            -> list of applied / rejected cards, last 7 days (read-only)
 
@@ -44,9 +45,10 @@ FIELD_ALIASES = {
     "photography type": "Type_of_Photography", "type of photography": "Type_of_Photography",
     "entertainment type": "Type_of_Entertainment", "type of entertainment": "Type_of_Entertainment",
     "beauty type": "Type_of_Beauty", "type of beauty": "Type_of_Beauty",
+    "state": "State", "location": "State", "address": "Address", "street address": "Address",
 }
 FIELD_LIST = "name, website, description, contact (phone), seated capacity, venue type, photography / entertainment / " \
-             "beauty type"
+             "beauty type, state, address"
 CACHE_NOTE = "Search can keep showing the old result for up to about 2 hours (search cache)."
 
 
@@ -64,6 +66,50 @@ def resolve_field(words: str) -> str | None:
     if w in FIELD_ALIASES:
         return FIELD_ALIASES[w]
     return next((f for f in EDITABLE_FIELDS if f.lower() == w.replace(" ", "_")), None)
+
+
+US_STATES = {
+    "AL": "Alabama", "AK": "Alaska", "AZ": "Arizona", "AR": "Arkansas", "CA": "California", "CO": "Colorado",
+    "CT": "Connecticut", "DE": "Delaware", "FL": "Florida", "GA": "Georgia", "HI": "Hawaii", "ID": "Idaho",
+    "IL": "Illinois", "IN": "Indiana", "IA": "Iowa", "KS": "Kansas", "KY": "Kentucky", "LA": "Louisiana", "ME": "Maine",
+    "MD": "Maryland", "MA": "Massachusetts", "MI": "Michigan", "MN": "Minnesota", "MS": "Mississippi", "MO": "Missouri",
+    "MT": "Montana", "NE": "Nebraska", "NV": "Nevada", "NH": "New Hampshire", "NJ": "New Jersey", "NM": "New Mexico",
+    "NY": "New York", "NC": "North Carolina", "ND": "North Dakota", "OH": "Ohio", "OK": "Oklahoma", "OR": "Oregon",
+    "PA": "Pennsylvania", "RI": "Rhode Island", "SC": "South Carolina", "SD": "South Dakota", "TN": "Tennessee",
+    "TX": "Texas", "UT": "Utah", "VT": "Vermont", "VA": "Virginia", "WA": "Washington", "WV": "West Virginia",
+    "WI": "Wisconsin", "WY": "Wyoming", "DC": "Washington DC"}
+PIN_NOTE = " The map pin does not move with this change: if the pin is in the wrong place too, that still needs fixing."
+
+
+def clean_state(new: str, rows: list[dict]) -> str | None:
+    """The State column's own spelling for what someone typed ("NJ", "new jersey"), or None if we don't use that place.
+    Search filters on the exact text, so only a value already used by some listing is accepted: a typo can't hide a venue."""
+    used = {}
+    for r in rows:
+        v = str(r.get("State") or "").strip()
+        if v:
+            used.setdefault(v.lower(), v)
+    t = " ".join((new or "").replace(".", "").split())
+    return used.get(US_STATES.get(t.upper(), t).lower())
+
+
+THREAD_EDIT = re.compile(POLITE + r"(?:change|set|update|fix|correct)\s+(?:the\s+|its\s+|their\s+)?([a-z][a-z /_]{2,28}?)\s+"
+                         r"(?:to|=|as)\s+(?:be\s+)?(.+?)\s*$", re.I | re.S)
+
+
+def parse_in_thread(question: str, parent_text: str) -> dict | None:
+    """"change state to New Jersey" as a reply under a report that names ONE vendor (V123): the vendor comes from the
+    report. None when the field isn't one we edit, the reply names a vendor itself, or the report names none or several."""
+    q = unslack(question)
+    m = THREAD_EDIT.match(q)
+    vids = {v.upper() for v in VID_ANY.findall(parent_text or "")}
+    if not m or VID_ANY.search(q) or len(vids) != 1 or not resolve_field(m.group(2)):
+        return None
+    new = m.group(3).strip()
+    if m.group("polite"):
+        new = new.rstrip("?").strip()
+    return {"kind": "vendor_edit", "vendor_id": vids.pop(), "field_words": m.group(2).strip(),
+            "field": resolve_field(m.group(2)), "new_value": new.strip("\"'“”").strip()}
 
 
 def parse(question: str) -> dict | None:
@@ -179,7 +225,7 @@ def build_visibility(req: dict, vendor: dict) -> dict | str:
                         "reason": (req.get("reason") or "")[:300]}}
 
 
-def build_edit(req: dict, vendor: dict) -> dict | str:
+def build_edit(req: dict, vendor: dict, rows: list[dict] | None = None) -> dict | str:
     vid, field, new = req["vendor_id"], req.get("field"), (req.get("new_value") or "")
     if not field:
         return (f"I can't change “{esc(req.get('field_words'))}” from Slack. I can change: {FIELD_LIST}. "
@@ -199,6 +245,12 @@ def build_edit(req: dict, vendor: dict) -> dict | str:
     if field == "Website" and not re.fullmatch(r"(https?://)?(www\.)?[a-z0-9-]+(\.[a-z0-9-]+)*\.[a-z]{2,}(/[^\s<>]*)?",
                                                new, re.I):
         return f"“{esc(new)}” doesn't look like a web address."
+    if field == "State":
+        fixed = clean_state(new, rows or [])
+        if not fixed:
+            return (f"“{esc(new)}” isn't a state or country we use on listings, so search couldn't find it. Type one "
+                    "place, spelled out, like `New Jersey`.")
+        new = fixed
     old = "" if vendor.get(field) is None else str(vendor.get(field))
     if old.strip() == new:
         return f"{field.replace('_', ' ')} on {esc(vendor.get('Name') or vid)} ({vid}) is already “{esc(new)}”."
@@ -207,6 +259,7 @@ def build_edit(req: dict, vendor: dict) -> dict | str:
             "what": f"Change *{field}* on *{name}* ({vid}) from “{esc(old[:1000]) or '(empty)'}” to “{esc(new)}”.",
             "why": "Asked for in Slack.",
             "next_steps": ("Approve to update the listing (it goes through the staged-edit flow, which refuses if the "
-                           "value changed in the meantime and keeps the old value for rollback). Reject if it's wrong."),
+                           "value changed in the meantime and keeps the old value for rollback). Reject if it's wrong."
+                           + (PIN_NOTE if field in ("State", "Address") else "")),
             "payload": {"vendor_id": vid, "field": field, "old_value": old, "new_value": new,
                         "note": "from a Slack @-mention"}}

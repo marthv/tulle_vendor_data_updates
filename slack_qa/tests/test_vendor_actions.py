@@ -129,7 +129,8 @@ def test_visibility_stays_dry_unless_flag_explicitly_off(monkeypatch, flag):
 
 @pytest.mark.parametrize("q,needle", [
     ("change V5 price to $5", "Prices are fixed in the pricing data"),
-    ("change V5 state to Ohio", "I can't change"),
+    ("change V5 category to Florist", "I can't change"),
+    ("change V5 state to Ohoi", "isn't a state or country we use"),      # a typo would hide the venue from search
     ("change V5 contact to rose@hall.com", "email addresses"),
     ("change V5 seated capacity to lots", "has to be a number"),
     ("change V5 website to not a site", "doesn't look like a web address"),

@@ -295,6 +295,14 @@ class FeedbackWatcher:
         if len(hits) != 1:
             return f"feedback:vendor_edit:resolve-{len(hits)}"
         v = hits[0]
+        pin = ""
+        if field in ("State", "Address"):
+            import vendor_actions as va
+            pin = va.PIN_NOTE
+        if field == "State":                       # only a place some listing already uses: search matches exact text
+            new = va.clean_state(new, self.directory.rows())
+            if not new:
+                return "feedback:vendor_edit:State-not-recognised"
         old = "" if v.get(field) is None else str(v.get(field))
         if old.strip() == new:
             return "feedback:vendor_edit:already-correct"
@@ -306,7 +314,7 @@ class FeedbackWatcher:
                        "site before approving).",
                 "next_steps": ("Approve to update the listing (it goes through the staged-edit flow, which refuses if "
                                "the value changed in the meantime and keeps the old value for rollback). Reject if "
-                               "the feedback is wrong."),
+                               "the feedback is wrong." + pin),
                 "payload": {"vendor_id": vid, "field": field, "old_value": old, "new_value": new,
                             "note": f"from #feedback: {evidence[:200]}"}}
 

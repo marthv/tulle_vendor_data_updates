@@ -910,6 +910,12 @@ class Bot:
         'what's waiting' / 'what was applied' -> read-only lists. None = not a vendor action. No model call."""
         import vendor_actions as va
         req = va.parse(question)
+        if req is None and ev.get("thread_ts") and ev.get("thread_ts") != ev.get("ts") and va.THREAD_EDIT.match(
+                va.unslack(question)):
+            import feedback_watch
+            first = next(iter(self.slack.replies(ev["channel"], ev["thread_ts"]) or []), {})
+            if first.get("ts") == ev["thread_ts"]:          # the report itself, never a later reply
+                req = va.parse_in_thread(question, feedback_watch.post_text(first))
         if req is None:
             return None
         channel = ev["channel"]
@@ -955,7 +961,8 @@ class Bot:
             self.post(channel, f"{req['vendor_id']} was merged into {hits[0].get('merged_into')}. Make the change on "
                                "that listing instead.", reply_ts, footer=False)
             return f"vendor:{req['kind']}:merged"
-        pr = va.build_visibility(req, hits[0]) if req["kind"] == "visibility" else va.build_edit(req, hits[0])
+        pr = va.build_visibility(req, hits[0]) if req["kind"] == "visibility" else va.build_edit(
+            req, hits[0], self.feedback.directory.rows())
         if isinstance(pr, str):
             self.post(channel, pr, reply_ts, footer=False)
             return f"vendor:{req['kind']}:declined"

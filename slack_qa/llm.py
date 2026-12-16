@@ -316,7 +316,8 @@ def route_report(claude: "Claude", text: str, today: str) -> tuple[dict, float]:
 
 # --- #feedback -> proposed fix (2026-11-20) ---------------------------------------------------------------------
 EDITABLE_FIELDS = ["Name", "Website", "Description", "Contact_Information", "Max_Capacity_Seated", "Venue_Type",
-                   "Type_of_Photography", "Type_of_Entertainment", "Type_of_Beauty"]   # = Xano fn62 whitelist
+                   "Type_of_Photography", "Type_of_Entertainment", "Type_of_Beauty", "State",
+                   "Address"]   # = Xano fn62 whitelist (v2: State and Address; ep281 has a write branch for each)
 
 FIX_SYSTEM = f"""You read one post from Tulle Together's #feedback Slack channel (couples' feedback on the wedding \
 pricing app and its AI Planner, venue requests, thumbs-down comments) and decide whether it maps to ONE concrete fix.
@@ -324,7 +325,10 @@ pricing app and its AI Planner, venue requests, thumbs-down comments) and decide
 kind:
 - "vendor_edit": the post says a vendor's listed info is wrong AND states the correct value (e.g. "their website is \
 now x.com", "capacity is 180 not 300"). Only these fields can be edited: {", ".join(EDITABLE_FIELDS)}. Prices, \
-category, state and visibility CANNOT be edited this way (use "task").
+category and visibility CANNOT be edited this way (use "task"). State = the US state or country the vendor is in: use \
+it when the post says the listed place is wrong and names the right one ("this is in New Jersey, not Vermont" -> State, \
+"New Jersey"). If the post only says a map or search shows the vendor in the wrong place, that is a "task": the listing \
+may already be right. Address needs a full street address in the post.
 - "duplicate": the post says two listings are the same business. Give both names (and Vendor_IDs like V123 if shown).
 - "task": a real, specific product or data problem someone should fix, but not one of the above (a bug, a wrong \
 price, a missing venue to add, a confusing screen). Write a short imperative title and a body with the evidence.
