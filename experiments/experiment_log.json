@@ -8092,6 +8092,16 @@
       ],
       "source": "coordinator brief 2026-12-14",
       "ref": "the fix itself is a measurement change, not an experiment"
+    },
+    {
+      "date": "2026-12-16",
+      "what": "'Beta' label removed around the Tulle Assistant (owner: it is a paid feature now). LIVE on the coded go.tulletogether.app venue and Discovery pages about 15:21 UTC (left menu, phone menu, Discovery no-results banner). The same labels in the WeWeb app are hidden in the editor only: NOT live until the next production publish; add that date here when it happens. May shift clicks into the Assistant; wording only, no change to access or prices.",
+      "affects": [
+        "EXP-2026-12-assistant-forever-only",
+        "EXP-2026-12-planner-members-only"
+      ],
+      "source": "owner request 2026-12-16",
+      "ref": "tulle-landing 0a7e91c; WeWeb editor backup weweb_assistant_beta_pills_pre_remove_2026-12-16.json"
     }
   ]
 }
