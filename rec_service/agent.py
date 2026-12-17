@@ -28,6 +28,7 @@ from concurrent.futures import TimeoutError as FutureTimeout
 import anthropic
 from anthropic import beta_tool
 
+import budget_share
 import config
 import core_v2
 import core_v2b
@@ -259,7 +260,26 @@ def system_prompt(listings=None):
         text += "\n\n" + dead_ends.DEAD_END_RULES
     if config.COMPARE_MEMORY:
         text += "\n\n" + COMPARE_MEMORY_RULES
+    if config.BUDGET_SHARE:
+        text += "\n\n" + BUDGET_SHARE_RULES
     return text
+
+
+# Appended to SYSTEM when config.BUDGET_SHARE (2026-12-17, Des' review of the Tulle Assistant, owner-approved).
+BUDGET_SHARE_RULES = (
+    "BUDGET SPLIT, MINIMUMS AND KINDS OF VENUE (Des' review, owner-approved):\n"
+    "- A budget the couple states as their WHOLE wedding is not their venue budget. About half of it goes to venue, food and drink "
+    "and rentals - a starting point they can change, Des' judgment, so never call it an average or a measured figure. Search "
+    "location first, then capacity, then price against that half. The context gives the figure and the one line that says the split: "
+    "say it once, in that line. A budget stated as venue-only (the venue fee) is used exactly as stated: no split.\n"
+    "- When it is unclear whether an amount means the whole wedding, the venue fee, or venue plus food and drink, ask ONE short "
+    "question (the context gives it) before treating it as any of them.\n"
+    + budget_share.MINIMUM_RULE + "\n"
+    "- Never tell a couple their budget is impossible, too low or unrealistic. Say what it CAN get, then which of guest count, day "
+    "of the week and month, location or venue type would open more venues.\n"
+    "- \"All-inclusive\", \"semi-inclusive\" and \"raw space\" are KINDS of venue, not venue names: filter on them with "
+    "pricing_models (semi-inclusive = rentals and often drinks included, outside catering allowed) and never search them as a "
+    "keyword or say we don't have a venue called that.")
 
 
 # Appended to SYSTEM when config.COMPARE_MEMORY (2026-12-08): a typed follow-up after Compare stays on the compared venues.
@@ -382,6 +402,47 @@ def stated_total_budget(text):
     if not n or not (stated_guest_count(t) or _WHOLE_EVENT.search(t)):
         return 0
     return n
+
+
+_PLACE_WORDS = set(lookup.US_STATES) | set(lookup.CITY_HINTS)   # words of a place ("new york"): not a venue name either
+
+
+_VENUE_FOOD = re.compile(r"\bvenue\b.{0,25}(?:\bfood\b|\bcatering\b|\bf\s?&\s?b\b|\bdrinks?\b|\bbev\w*|\bbar\b)|"
+                         r"(?:\bfood\b|\bcatering\b|\bf\s?&\s?b\b|\bdrinks?\b|\bbeverages?\b)\b.{0,25}\bvenue\b", re.I)
+
+
+def budget_scope(text, earlier=()):
+    """(kind, amount) for the dollar amount the couple stated (REC_BUDGET_SHARE), or ("", 0). kind: "total" (the whole
+    wedding), "venue_food" (venue plus food and drink), "venue_only" (the venue fee), "ambiguous" (an amount with a guest
+    count and no word saying which). `earlier` = the couple's earlier messages: a bare reply to our question ("the whole
+    wedding") takes the amount from the latest earlier message that was ambiguous. Same exclusions as stated_total_budget
+    (profile refresh message, another vendor, a quoted answer)."""
+    t = " ".join(str(text or "").split())
+    if not t:
+        return "", 0
+    reply = budget_share.reply_scope(t)
+    if reply:
+        for prev in reversed([e for e in earlier if isinstance(e, str)]):
+            kind, n = budget_scope(prev)
+            if kind == "ambiguous" and n:
+                return reply, n
+        return "", 0
+    if free_mode._REFRESH_MSG.search(t) or _OTHER_VENDOR.search(t) or re.search("[£€]", t):
+        return "", 0
+    if _QUOTED_ANSWER.search(t) and len(t) > 160:
+        return "", 0
+    n = free_mode.budget_target(t, 0)
+    if not n:
+        return "", 0
+    if _VENUE_FOOD.search(t):
+        return "venue_food", n
+    if _RENTAL_ASK.search(t):
+        return "venue_only", n
+    if _WHOLE_EVENT.search(t):
+        return "total", n
+    if stated_guest_count(t):
+        return "ambiguous", n
+    return "", 0
 
 
 def _misfit(p, guests, max_venue_fee, max_food_per_person, max_total=0):
@@ -1476,17 +1537,25 @@ def run(token, user, paid, messages, profile_override=None, memory_notes=None, o
         budget = 0
 
     stated_g = stated_b = stated_carry = 0
+    stated_kind, _scope_amt = "", 0
     if config.STATED_GUESTS:
         # The couple's own words beat the saved profile for this answer; with none, the count the chat already carries
         # (the last search's filters) stays in force. The profile sheet's refresh message means the profile is now right.
         stated_g = stated_guest_count(last_user)
         stated_b = stated_total_budget(last_user)
+        if config.BUDGET_SHARE:    # REC_BUDGET_SHARE: what the amount MEANS (whole wedding / venue + food / venue fee / unclear)
+            _earlier_u = [m.get("content") for m in (messages or [])[:-1] if isinstance(m, dict) and m.get("role") == "user"]
+            stated_kind, _scope_amt = budget_scope(last_user, _earlier_u)
+            stated_b = _scope_amt if stated_kind in ("total", "venue_food") else 0
         if free_mode._REFRESH_MSG.search(last_user or ""):
             active.pop("guests", None)
             active.pop("stated_budget", None)
-        if not stated_b and not light and active.get("stated_budget"):
+            active.pop("stated_budget_kind", None)
+        if not stated_b and not light and active.get("stated_budget") and not (config.BUDGET_SHARE and stated_kind in ("venue_only", "ambiguous")):
             try:
                 stated_b = int(active["stated_budget"])   # carried from the turn that stated it ("Show more")
+                if config.BUDGET_SHARE:
+                    stated_kind = active.get("stated_budget_kind") or "total"
             except (TypeError, ValueError):
                 pass
         profile_guests = guests
@@ -1503,6 +1572,11 @@ def run(token, user, paid, messages, profile_override=None, memory_notes=None, o
                 pass
         if stated_b and not light:
             budget = stated_b
+    # REC_BUDGET_SHARE: the amount the venue search is held to. A whole-wedding budget gets its venue + food + rentals half;
+    # a venue-plus-food amount is used as it is. 0 = no stated amount to hold the search to (flag off: stated_b, as before).
+    share_cap = 0
+    if config.BUDGET_SHARE and stated_b and not light:
+        share_cap = budget_share.ceiling(stated_b) if stated_kind in ("", "total") else stated_b
     gst = {"n": guests}   # the guest count cards and totals are priced at; search_venues sets it to the count it searched
     guests_default = guests
     # Budget fit (config.FREE_BUDGET_FIT, 2026-11-18): a couple without full figures asking whether venues fit a number
@@ -1623,10 +1697,16 @@ def run(token, user, paid, messages, profile_override=None, memory_notes=None, o
             keyword: optional free text - a city or a venue name. Prefer the tag filters above for styles.
             sort_by: popular_desc (default), recent_desc, capacity_asc or capacity_desc.
         """
+        if config.BUDGET_SHARE and keyword and budget_share.is_offering_only(keyword, _PLACE_WORDS):
+            # "semi-inclusive" is a KIND of venue (Venue_Offering), not a venue's name: filter on it, never keyword-search it
+            pricing_models = list(dict.fromkeys(list(pricing_models or []) + budget_share.offering_models(keyword)))
+            keyword = ""
         # Small-wedding fit (2026-10-04, a 6-guest $10k elopement got 50-guest-minimum and $9,000-food-minimum
         # venues): ep119 can't filter on minimums, so over-fetch and drop venues whose KNOWN minimum doesn't fit.
         # A 0 / missing minimum means "none or not known" and is kept - never treat missing as "no minimum".
         food_cap = budget // 2 if budget > 0 else 0      # venue + food is ~40-50% of the total budget
+        if share_cap:       # REC_BUDGET_SHARE: a food minimum over the whole venue + food share cannot fit
+            food_cap = share_cap
         if stated_g:   # REC_STATED_GUESTS: the count in the couple's message beats what the model passed
             guests = stated_g
         eff = merge_filters({"states": [s for s in (states or []) if s], "guests": int(guests or 0),
@@ -1638,7 +1718,7 @@ def run(token, user, paid, messages, profile_override=None, memory_notes=None, o
         max_venue_fee, max_food_per_person, city = eff["max_venue_fee"], eff["max_food_per_person"], eff["city"]
         if config.STATED_GUESTS:
             gst["n"] = guests or guests_default   # cards are priced at the count that was searched
-        max_total = stated_b if (config.STATED_GUESTS and stated_b and not light) else 0
+        max_total = (share_cap if config.BUDGET_SHARE else stated_b) if (config.STATED_GUESTS and stated_b and not light) else 0
         prog.set(progress_mod.search_label(states or _states_of(profile), city))
         q = dict(states=states, guests=guests, max_venue_fee=max_venue_fee, max_food_per_person=max_food_per_person,
                  venue_types=venue_types, vibes=vibes, pricing_models=pricing_models, keyword=keyword,
@@ -1819,6 +1899,10 @@ def run(token, user, paid, messages, profile_override=None, memory_notes=None, o
             if max_total and (v.get("estimate_total") or 0) > max_total:   # a venue the couple named, shown anyway
                 row["over_stated_budget"] = ("its all-in estimate for %s guests is over the $%s the couple stated: "
                                              "say so plainly, never present it as fitting" % (v.get("estimate_guests"), format(max_total, ",")))
+                if config.BUDGET_SHARE:
+                    row["over_stated_budget"] = ("its all-in estimate for %s guests is $%s, above the $%s set aside for venue, food and drink "
+                                                 "and rentals: say what it costs and what would bring it in; never call the budget too low"
+                                                 % (v.get("estimate_guests"), format(int(v.get("estimate_total") or 0), ","), format(max_total, ",")))
             out.append(row)
         for v in rest:                      # after the top 8, so "Show 3 more" keeps search order
             if v.get("vendor_id") and v["vendor_id"] not in seen:
@@ -1833,6 +1917,9 @@ def run(token, user, paid, messages, profile_override=None, memory_notes=None, o
                  "ids": ids}
         if max_total:
             entry["filters"]["stated_budget"] = max_total   # carried to the chat's next turns
+            if config.BUDGET_SHARE:    # carry what the couple STATED and what it meant, so a later turn halves it once, not twice
+                entry["filters"]["stated_budget"] = stated_b
+                entry["filters"]["stated_budget_kind"] = stated_kind or "total"
         if stated_carry and stated_carry == int(eff.get("guests") or 0):   # only while the search IS at the stated count
             entry["filters"]["stated_guests"] = stated_carry
         searches.append(entry)
@@ -1841,6 +1928,14 @@ def run(token, user, paid, messages, profile_override=None, memory_notes=None, o
                              "limits": (guests, max_venue_fee, max_food_per_person), "gcard": gst["n"],
                              "max_total": max_total})
         res = {"total_matches": r["total_matches"], "venues": out}
+        if config.BUDGET_SHARE and max_total:     # what the budget CAN get, and what would open more - never "impossible"
+            _over = sum(1 for x in out if x.get("over_stated_budget"))
+            _fit = len(out) - _over
+            res["budget_share"] = {"set_aside_for_venue_food_rentals": max_total, "fit_within_it": _fit, "over_it": _over,
+                                   "left_out_over_it": removed.get("total_over_stated_budget", 0),
+                                   "say_this": (budget_share.split_line(stated_b) if stated_kind in ("", "total")
+                                                else budget_share.venue_food_line(stated_b)),
+                                   "if_few": budget_share.levers_note(_fit, _over)}
         if config.CORE_V2:      # the ONE next step the data can answer, chosen here, worded by the model (core_v2.search_steps)
             steps = core_v2.search_steps([{"name": x.get("name"), "estimate_total": (seen.get(x.get("vendor_id")) or {}).get("estimate_total")}
                                           for x in out], detail, int(eff.get("guests") or 0), budget, core_v2.chips_in_messages(messages),
@@ -2691,7 +2786,7 @@ def run(token, user, paid, messages, profile_override=None, memory_notes=None, o
                     + json.dumps(memory_notes))
     if active:
         shown_f = {k: v for k, v in active.items() if not (light and k in ("max_venue_fee", "max_food_per_person"))
-                   and k != "stated_guests"}
+                   and k not in ("stated_guests", "stated_budget_kind")}
         context += ("\nACTIVE FILTERS from this chat's latest search (the couple's stated criteria): "
                     + json.dumps(shown_f) + ". search_venues applies guests, city and price caps automatically when "
                     "you leave them empty; pass relax=[...] only for one the couple changed or dropped, and keep the "
@@ -2701,7 +2796,25 @@ def run(token, user, paid, messages, profile_override=None, memory_notes=None, o
                     "comparison in this answer and say \"for %d guests\"; do not ask them to update their profile."
                     % (guests, "stated in this message" if stated_g else "stated earlier in this chat",
                        profile_guests or "none", guests, guests))
-    if config.STATED_GUESTS and stated_b and not light:
+    if config.BUDGET_SHARE and config.STATED_GUESTS and not light:
+        if share_cap and stated_kind in ("", "total"):
+            context += ("\nBUDGET SPLIT: the couple's $%s is the WHOLE wedding. About half goes to venue, food and drink and rentals - "
+                        "$%s, a starting point they can change (Des' judgment: never call it an average or a measured figure). "
+                        "search_venues holds the search to that $%s: location first, then capacity, then price. Say the split in ONE "
+                        "short line: \"%s\" %s"
+                        % (format(stated_b, ","), format(share_cap, ","), format(share_cap, ","), budget_share.split_line(stated_b),
+                           budget_share.levers_note(None)))
+        elif share_cap:
+            context += ("\nSTATED BUDGET FOR VENUE PLUS FOOD AND DRINK: $%s, used as stated (no split). %s"
+                        % (format(share_cap, ","), budget_share.levers_note(None)))
+        elif stated_kind == "venue_only" and _scope_amt:
+            context += ("\nSTATED VENUE-FEE BUDGET: $%s, used as stated: pass max_venue_fee=%d. Do not split it or treat it as the "
+                        "whole wedding." % (format(_scope_amt, ","), _scope_amt))
+        elif stated_kind == "ambiguous" and _scope_amt:
+            context += ("\nUNCLEAR AMOUNT: the couple said $%s without saying what it covers. Do not search against it yet. Ask ONE short "
+                        "question: \"%s\" (give the three choices as chips), and until they answer, show picks on location and capacity "
+                        "alone with no price judgement." % (format(_scope_amt, ","), budget_share.ask_line(_scope_amt)))
+    if config.STATED_GUESTS and stated_b and not light and not config.BUDGET_SHARE:
         context += ("\nSTATED MAXIMUM BUDGET: $%s. search_venues leaves out venues whose all-in estimate at the guest "
                     "count is over it; a venue marked over_stated_budget is shown only because the couple named it or too few fit - say "
                     "plainly it is over, never call it a fit." % format(stated_b, ","))

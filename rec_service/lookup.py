@@ -18,6 +18,9 @@ import time
 import unicodedata
 from concurrent.futures import ThreadPoolExecutor, as_completed, TimeoutError as FutTimeout
 
+import budget_share
+import config
+
 # ---------------------------------------------------------------- normalizing + similarity
 
 STOP = {"the", "a", "an", "of", "at", "and", "by", "on", "in", "to", "la", "le", "el", "il"}
@@ -485,6 +488,8 @@ def detect(text, last_assistant="", v2=False, guard=False, dym=False, v3=False, 
     raw = " ".join(str(text or "").split())
     if not raw or len(raw) > 200:
         return None
+    if config.BUDGET_SHARE and offering_request(raw):
+        return None          # "semi-inclusive venues in New York": a KIND of venue (Venue_Offering) the model filters on, never a name
     if v2 and area_request(raw):
         return None          # an area / location constraint: the model's area search reads it (chat 2565)
     if guard and non_venue_text(raw):
@@ -972,9 +977,17 @@ def non_venue_text(text):
     return bool(_AREAS.search(t))
 
 
+def offering_request(text):
+    """REC_BUDGET_SHARE: the text only names a kind of venue - semi-inclusive / all-inclusive / raw space / bring-your-own-
+    caterer - plus filler and places. Never a venue's name, so never looked up or logged as a missing venue."""
+    return budget_share.is_offering_only(text, _OFFERING_PLACES)
+
+
 def non_venue_name(name):
     """True when the would-be name holds no word that could name a venue: only need / ask words and descriptors, or
     a state + "city" ("Texas city")."""
+    if config.BUDGET_SHARE and offering_request(name):
+        return True
     ws = tokens(_clean(name))
     if not ws:
         return True
@@ -1011,6 +1024,7 @@ CITY_HINTS = {
     "san diego": "San Diego, California", "charleston": "Charleston, South Carolina", "savannah": "Savannah, Georgia",
     "pittsburgh": "Pittsburgh, Pennsylvania", "baltimore": "Baltimore, Maryland", "detroit": "Detroit, Michigan",
     "minneapolis": "Minneapolis, Minnesota", "orlando": "Orlando, Florida", "tampa": "Tampa, Florida"}
+_OFFERING_PLACES = set(US_STATES) | set(CITY_HINTS)   # place words that may sit beside an offering ("semi-inclusive in new york")
 
 
 def place_hint(location):

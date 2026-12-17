@@ -1630,6 +1630,8 @@ def _source_fast(token, user, text, chat_id=0, tracker=None, history=()):
 
 def _venue_request_log(user, name, location, question, chat_id, near):
     """The missing-venue list for the data team: Mixpanel rec_venue_request (queryable) + a Slack notice."""
+    if config.BUDGET_SHARE and (lookup.offering_request(name) or lookup.offering_request(question)):
+        return      # "semi-inclusive" is a kind of venue (Venue_Offering), never a missing venue
     try:
         xano.mp_track(user["id"], "rec_venue_request", {"venue_name": name, "location": location,
                                                         "question": (question or "")[:300], "chat_id": chat_id,
