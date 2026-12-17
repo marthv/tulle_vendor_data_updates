@@ -270,7 +270,7 @@ def summary(e, budget=0):
                                        "an estimate; never say they are left out, excluded or not included." % ", ".join(out["estimated_lines"]))
     if any(l.get("minimum_only") for l in e.get("lines") or []):
         out["food_is_only_the_minimum"] = "The PDF gives a food minimum and no per-guest price: say food may cost more."
-    if config.BUDGET_SHARE:    # REC_BUDGET_SHARE: the minimum is what decides -> ONE line, and it is never added on top
+    if config.budget_share_on():    # the minimum is what decides -> ONE line, and it is never added on top
         for l in e.get("lines") or []:
             if l.get("item") == "Food and drink" and l.get("minimum_applies") and not l.get("minimum_only") and l.get("per_guest"):
                 out["food_minimum_decides"] = budget_share.minimum_note(l["per_guest"], l.get("guests"), l.get("minimum"))

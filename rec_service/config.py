@@ -403,15 +403,22 @@ STATED_GUESTS = os.environ.get("REC_STATED_GUESTS", "0").strip() == "1"
 # a reply carries ONE extra field, "stated_guests" (int), ONLY when the couple stated a guest count in this chat, so the
 # page can open Compare and Cost at that count. OFF by default: the field is never added and nothing is stored differently.
 GUESTS_TO_TOOLS = os.environ.get("REC_GUESTS_TO_TOOLS", "0").strip() == "1"
-# BUDGET SHARE (2026-12-17, Des' review of the Tulle Assistant, owner-approved): a stated TOTAL wedding budget is not the
-# venue budget. About 50% goes to venue + food and drink + rentals - a starting point the couple can change, Des' judgment,
-# never "an average". With REC_BUDGET_SHARE=1 (and REC_STATED_GUESTS=1, which reads the stated amount) a budget the couple
-# states as the whole wedding is searched against half of it; "venue and food" and "venue fee" amounts are used as they are;
-# an amount that could be any of the three is asked about, not guessed. A venue's food and drink minimum is explained in one
-# line when it decides the total (never added on top). Never says a budget is impossible; names the levers instead.
-# "Semi-inclusive" / "all-inclusive" / "raw space" are kinds of venue (Venue_Offering): they filter and are never logged as a
-# missing venue. OFF by default: with REC_BUDGET_SHARE=0 every response is exactly as before.
+# BUDGET SHARE (2026-12-17, owner-approved after a review of the Tulle Assistant): a stated TOTAL wedding budget is not the venue
+# budget. With REC_BUDGET_SHARE=1 AND REC_STATED_GUESTS=1 search_venues takes two more inputs - budget_amount and budget_covers,
+# read from the couple's words BY THE MODEL - and the code does the arithmetic: a whole-wedding amount is searched at about
+# half of it (a starting point, a rule of thumb, never a measured figure), a venue-plus-food amount as stated, a venue-fee
+# amount as the venue-fee limit; an unclear one applies no limit and returns one question to ask. A venue's food and drink
+# minimum is explained in one line when it decides the total. A keyword that is only a venue type (semi-inclusive, raw space)
+# filters instead of being looked up or logged as a missing venue. Never says a budget is impossible. With either flag off
+# nothing of this exists: no tool input, no prompt text, no result field - every response is exactly as before.
 BUDGET_SHARE = os.environ.get("REC_BUDGET_SHARE", "0").strip() == "1"
+
+
+def budget_share_on():
+    """The feature is live only with BOTH flags: it reads the guest count / budget the couple states (REC_STATED_GUESTS)."""
+    return bool(BUDGET_SHARE and STATED_GUESTS)
+
+
 # FREE "WHAT SHOULD WE STILL BUDGET FOR?" (owner 2026-12-05, "at least answer their question, THEN throw up a paywall"): on a
 # photo-first answer a free couple who asks it gets a line naming the categories not booked yet (no figure: T0-53 holds)
 # above the upgrade card, instead of the upgrade line alone. Members and every other question are untouched. OFF by default.

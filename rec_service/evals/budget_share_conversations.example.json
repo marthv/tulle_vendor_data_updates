@@ -1,0 +1,4 @@
+[
+  {"id": "example-whole", "turns": ["Our wedding budget is $50,000 for 120 guests near Hudson Valley", "What if we do a Friday?"]},
+  {"id": "example-unclear", "turns": ["We want to stay under $40,000 with 100 guests in Ohio", "the whole wedding"]}
+]

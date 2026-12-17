@@ -1,8 +1,11 @@
-"""REC_BUDGET_SHARE (2026-12-17, Des' review of the Tulle Assistant): a stated TOTAL budget is not the venue budget (about half
-goes to venue + food and drink + rentals, a starting point), a food and drink minimum is "whichever is higher" and explained
-in one line, never "your budget is impossible", and semi-inclusive / all-inclusive / raw space are kinds of venue, not names.
-No network, no model. Written by the builder: it checks the code paths; the held-out acceptance test is someone else's."""
+"""REC_BUDGET_SHARE: the model reads what the couple's amount means (search_venues budget_amount / budget_covers) and the code
+does the arithmetic - a whole-wedding amount is searched at about half of it, a venue-plus-food amount as stated, a venue-fee
+amount as the venue-fee limit, an unclear one not at all (one question). The food and drink minimum is "whichever is higher",
+explained in one line. A keyword that is only a venue type filters. No regex reads a budget out of a message. No network, no
+model. Written by the builder: it checks the code paths; the held-out acceptance test is someone else's."""
+import inspect
 import json
+import re
 import types
 
 import pytest
@@ -15,76 +18,137 @@ import lookup
 from test_repeats_and_filters import _Msg, _search_result, present, venue, world  # noqa: F401
 
 
-# ---------------------------------------------------------------- pure helpers
-def test_flag_default_off():
-    assert config.BUDGET_SHARE is False
+def on(monkeypatch):
+    monkeypatch.setattr(config, "STATED_GUESTS", True)
+    monkeypatch.setattr(config, "BUDGET_SHARE", True)
 
 
-@pytest.mark.parametrize("total,cap", [(50000, 25000), (40000, 20000), (33333, 16700), (0, 0), (None, 0)])
+# ---------------------------------------------------------------- pure arithmetic
+@pytest.mark.parametrize("total,cap", [(50000, 25000), (40000, 20000), (33333, 16700), (0, 0), (None, 0), ("x", 0)])
 def test_ceiling_is_half_rounded_to_100(total, cap):
     assert bs.ceiling(total) == cap
 
 
-def test_split_line_is_one_hedged_line_never_an_average():
+def test_split_line_is_one_hedged_line():
     line = bs.split_line(50000)
     assert "$50,000" in line and "$25,000" in line and "whole wedding" in line and "starting point you can change" in line
-    assert "average" not in line.lower() and "\n" not in line
+    assert "\n" not in line
 
 
-@pytest.mark.parametrize("text,kind,n", [
-    ("my all-in wedding budget is $40k, 160 guests in the hudson valley", "total", 40000),
-    ("We are hoping to stay under $50,000 total for our wedding", "total", 50000),
-    ("our wedding budget is $50,000 for 200 guests in Brooklyn", "total", 50000),
-    ("my budget for venue and food is $25k, 100 guests", "venue_food", 25000),
-    ("venue fee under $10k", "venue_only", 10000),
-    ("I would like a rental under 8k", "venue_only", 8000),
-    ("under $40,000 for 120 guests", "ambiguous", 40000),
-    ("we have $60k all in for 120 guests near Hartford", "total", 60000),
-])
-def test_scope_of_a_stated_amount(text, kind, n):
-    assert agent.budget_scope(text) == (kind, n)
+def test_no_model_facing_text_calls_the_split_an_average_or_names_a_person():
+    texts = [bs.split_line(50000), bs.venue_food_line(25000), bs.ask_line(40000), bs.levers_note(0, 0), bs.levers_note(None),
+            bs.MINIMUM_RULE, agent.BUDGET_SHARE_RULES, bs.resolve(40000, "unclear")["ask"]]
+    for t in texts:
+        assert "average" not in t.lower() and not re.search(r"\bDes\b", t), t
 
 
-@pytest.mark.parametrize("text", ["Show me barn venues in Texas", "Can you show me photographers with packages under $2000",
-                                  "I updated my wedding details (budget: $10K → $2K, guests: 100 → 120).", "", None])
-def test_no_scope_without_a_venue_amount(text):
-    assert agent.budget_scope(text) == ("", 0)
+def test_resolve_whole_wedding_halves_once():
+    r = bs.resolve(50000, "whole_wedding")
+    assert (r["kind"], r["cap"], r["venue_fee_limit"], r["carried"]) == ("whole_wedding", 25000, 0, False)
+    assert "$25,000" in r["line"]
 
 
-def test_a_bare_reply_takes_the_amount_from_the_ambiguous_question():
-    earlier = ["under $40,000 for 120 guests", "ok"]
-    assert agent.budget_scope("the whole wedding", earlier) == ("total", 40000)
-    assert agent.budget_scope("just the venue fee", earlier) == ("venue_only", 40000)
-    assert agent.budget_scope("venue and food", earlier) == ("venue_food", 40000)
-    assert agent.budget_scope("the whole wedding", ["show me barns"]) == ("", 0)    # nothing was ambiguous: no amount to apply
+def test_resolve_venue_food_drink_is_as_stated():
+    r = bs.resolve(25000, "venue_food_drink")
+    assert (r["kind"], r["cap"], r["venue_fee_limit"]) == ("venue_food_drink", 25000, 0)
 
 
-def test_ask_line_offers_the_three_meanings():
-    q = bs.ask_line(40000)
-    assert "$40,000" in q and "whole wedding" in q and "venue fee" in q and "food and drink" in q
+def test_resolve_venue_fee_only_is_the_fee_limit_not_a_cap():
+    r = bs.resolve(10000, "venue_fee_only")
+    assert (r["kind"], r["cap"], r["venue_fee_limit"]) == ("venue_fee_only", 0, 10000)
+
+
+@pytest.mark.parametrize("covers", ["unclear", "", None, "total", "who knows"])
+def test_resolve_an_amount_with_no_valid_meaning_is_unclear_no_limit_and_one_question(covers):
+    r = bs.resolve(40000, covers)
+    assert (r["kind"], r["cap"], r["venue_fee_limit"]) == ("unclear", 0, 0)
+    assert "whole wedding budget, just the venue fee, or venue plus food and drink" in r["ask"]
+
+
+def test_resolve_accepts_the_kind_in_other_spellings():
+    assert bs.resolve(50000, "Whole-Wedding")["cap"] == 25000 and bs.resolve(50000, "whole wedding")["cap"] == 25000
+
+
+def test_resolve_carried_pair_is_used_when_nothing_new_is_passed_and_halved_once():
+    r = bs.resolve(0, "", 50000, "whole_wedding")
+    assert r["carried"] and r["cap"] == 25000
+    assert bs.resolve(0, "", r["amount"], r["kind"])["cap"] == 25000       # a later turn re-reads the stated amount, never the cap
+
+
+def test_resolve_latest_statement_wins_over_the_carried_one():
+    r = bs.resolve(30000, "venue_food_drink", 50000, "whole_wedding")
+    assert (r["kind"], r["cap"], r["carried"]) == ("venue_food_drink", 30000, False)
+
+
+def test_resolve_does_not_carry_an_amount_with_no_clear_meaning():
+    assert bs.resolve(0, "", 50000, "")["amount"] == 0 and bs.resolve(0, "", 50000, "unclear")["amount"] == 0
+
+
+@pytest.mark.parametrize("amount", [0, None, "", "abc", 120, 9999999999, -5])
+def test_resolve_ignores_an_amount_that_is_not_a_budget(amount):
+    assert bs.resolve(amount, "whole_wedding")["amount"] == 0
 
 
 def test_minimum_note_only_when_the_minimum_decides_and_never_adds_on_top():
     n = bs.minimum_note(150, 100, 20000)
     assert "$150 per person x 100 guests is $15,000" in n and "$20,000 is what you'd pay" in n and "not added on top" in n
-    assert bs.minimum_note(150, 100, 12000) == ""          # per-person x guests is higher: nothing to explain
+    assert bs.minimum_note(150, 100, 12000) == ""
     assert bs.minimum_note(0, 100, 20000) == "" and bs.minimum_note(150, 0, 20000) == ""
 
 
-@pytest.mark.parametrize("text,models", [
-    ("semi-inclusive venues", ["Semi-Inclusive"]), ("Semi inclusive", ["Semi-Inclusive"]),
-    ("all inclusive", ["All-Inclusive"]), ("raw space", ["Raw Space"]),
-    ("we want to bring our own caterer", ["Raw Space", "Semi-Inclusive"]), ("a barn", [])])
-def test_offering_models(text, models):
-    assert bs.offering_models(text) == models
+# ---------------------------------------------------------------- a keyword that is only a venue type
+PLACES = lookup.PLACE_WORDS
 
 
-def test_offering_only_vs_a_named_venue():
-    places = set(lookup.US_STATES) | set(lookup.CITY_HINTS)
-    assert bs.is_offering_only("semi-inclusive venues in New York City", places)
-    assert bs.is_offering_only("Let's look at the ones that are semi-inclusive", places)
-    assert not bs.is_offering_only("is Oheka all inclusive?", places)          # Oheka may be a venue name
-    assert not bs.is_offering_only("a barn in Texas", places)
+@pytest.mark.parametrize("text,models", [("semi-inclusive", ["Semi-Inclusive"]), ("Semi inclusive", ["Semi-Inclusive"]),
+                                         ("all inclusive", ["All-Inclusive"]), ("raw space", ["Raw Space"]), ("a barn", [])])
+def test_type_models(text, models):
+    assert bs.type_models(text) == models
+
+
+@pytest.mark.parametrize("text", ["semi-inclusive", "Semi inclusive venues in New York City", "raw space in brooklyn",
+                                  "all-inclusive venues near Austin", "semi inclusive venue"])
+def test_venue_type_only_true(text):
+    assert bs.is_venue_type_only(text, PLACES)
+
+
+@pytest.mark.parametrize("text", ["Oheka all inclusive", "is Oheka all inclusive?", "Madonna Inn semi-inclusive",
+                                  "let's look at the ones that are semi-inclusive", "Raw Space Studios", "a barn in Texas",
+                                  "bring our own caterer"])
+def test_venue_type_with_other_words_is_still_a_name(text):
+    assert not bs.is_venue_type_only(text, PLACES)
+
+
+def test_lookup_guards_need_both_flags(monkeypatch):
+    t = "semi-inclusive venues in New York City"
+    for flags in ((False, False), (True, False), (False, True)):
+        monkeypatch.setattr(config, "BUDGET_SHARE", flags[0])
+        monkeypatch.setattr(config, "STATED_GUESTS", flags[1])
+        assert not lookup.non_venue_name("semi-inclusive")
+    on(monkeypatch)
+    assert lookup.detect(t) is None and lookup.non_venue_name("semi-inclusive") and not lookup.slack_worthy("semi inclusive", t)
+    assert not lookup.non_venue_name("Oheka all inclusive")
+
+
+def test_a_real_venue_question_still_looks_up(monkeypatch):
+    on(monkeypatch)
+    q = lookup.detect("Oheka Castle pricing")
+    assert q and "oheka" in q["name"].lower()
+
+
+def test_venue_request_log_skips_a_venue_type_only_with_both_flags(monkeypatch):
+    import app
+    import xano
+    sent = []
+    monkeypatch.setattr(xano, "mp_track", lambda *a, **k: sent.append(a))
+    monkeypatch.setattr(config, "BUDGET_SHARE", True)
+    app._venue_request_log({"id": 1}, "semi-inclusive", "", "semi-inclusive venues", 1, [])
+    assert len(sent) == 1                      # REC_STATED_GUESTS off: the feature is not on, as before
+    on(monkeypatch)
+    app._venue_request_log({"id": 1}, "semi-inclusive", "", "semi-inclusive venues", 1, [])
+    assert len(sent) == 1
+    app._venue_request_log({"id": 1}, "Madonna Inn", "", "Madonna Inn pricing", 1, [])
+    assert len(sent) == 2
 
 
 # ---------------------------------------------------------------- estimate: the minimum is "whichever is higher"
@@ -99,27 +163,52 @@ def test_estimate_takes_the_higher_of_per_person_and_minimum_never_both():
     assert next(l for l in e2["lines"] if l["item"] == "Food and drink")["amount"] == 25000
 
 
-def test_summary_explains_the_minimum_only_with_the_flag_and_only_when_it_decides(monkeypatch):
+def test_summary_explains_the_minimum_only_with_both_flags_and_only_when_it_decides(monkeypatch):
     e = estimate.compute(INP, 100)
-    assert "food_minimum_decides" not in estimate.summary(e)                       # flag off: exactly as before
+    assert "food_minimum_decides" not in estimate.summary(e)
     monkeypatch.setattr(config, "BUDGET_SHARE", True)
+    assert "food_minimum_decides" not in estimate.summary(e)                        # REC_STATED_GUESTS off: not on
+    on(monkeypatch)
     assert "not added on top" in estimate.summary(e)["food_minimum_decides"]
     assert "food_minimum_decides" not in estimate.summary(estimate.compute(INP, 250))
 
 
-def test_prompt_rules_only_with_the_flag(monkeypatch):
-    assert "BUDGET SPLIT, MINIMUMS" not in agent.system_prompt()
+# ---------------------------------------------------------------- what exists only with both flags
+def test_flag_default_off():
+    assert config.BUDGET_SHARE is False and config.budget_share_on() is False
+
+
+def test_prompt_rules_need_both_flags(monkeypatch):
+    base = agent.system_prompt()
     monkeypatch.setattr(config, "BUDGET_SHARE", True)
+    assert agent.system_prompt() == base                                            # REC_STATED_GUESTS off: nothing, prompt included
+    monkeypatch.setattr(config, "BUDGET_SHARE", False)
+    monkeypatch.setattr(config, "STATED_GUESTS", True)
+    assert agent.system_prompt() == base
+    on(monkeypatch)
     p = agent.system_prompt()
-    assert "BUDGET SPLIT, MINIMUMS" in p and "never call it an average" in p and "impossible, too low" in p
+    assert "BUDGET INPUTS, MINIMUMS" in p and "the amount they are working to now" in p
+    assert "Never tell a couple their budget is impossible" in p and "budget_covers" in p
 
 
-# ---------------------------------------------------------------- agent.run: the search is held to the share
-INPUTS = {"V1": {"rental": 5000, "pp_fb": 100, "service_pct": 20},    # 100 guests: (5000+10000) x 1.2 = 18,000
-          "V2": {"rental": 8000, "pp_fb": 160, "service_pct": 20},    # 100 guests: 28,800  (over half of $50k)
-          "V3": {"rental": 6000, "pp_fb": 120, "service_pct": 20},    # 100 guests: 21,600
-          "V4": {"rental": 9000, "pp_fb": 200, "service_pct": 20}}    # 100 guests: 34,800
-ASK_TOTAL = "our wedding budget is $50,000 for 100 guests in New York"
+def _tools_given(w, monkeypatch):
+    seen = []
+
+    class Runner:
+        def __iter__(self):
+            yield _Msg()
+
+    class Client:
+        def __init__(self):
+            def runner(**kw):
+                seen.append(kw)
+                return Runner()
+            self.beta = types.SimpleNamespace(messages=types.SimpleNamespace(tool_runner=runner))
+    monkeypatch.setattr(agent.anthropic, "Anthropic", Client, raising=False)
+    agent.run("tok", {"id": 0}, True, [{"role": "user", "content": "hello"}])
+    kw = seen[0]
+    sv = next(t for t in kw["tools"] if (getattr(t, "name", None) or getattr(t, "__name__", None)) == "search_venues")
+    return kw, sv
 
 
 @pytest.fixture
@@ -134,175 +223,165 @@ def w(world, monkeypatch):                                             # noqa: F
     return world
 
 
-def _on(monkeypatch):
-    monkeypatch.setattr(config, "STATED_GUESTS", True)
+def test_the_tool_has_the_budget_inputs_only_with_both_flags(w, monkeypatch):
+    def params(sv):
+        return list(inspect.signature(getattr(sv, "func", sv)).parameters)
+    _, sv = _tools_given(w, monkeypatch)
+    assert "budget_amount" not in params(sv) and "budget_covers" not in params(sv)
     monkeypatch.setattr(config, "BUDGET_SHARE", True)
+    _, sv = _tools_given(w, monkeypatch)
+    assert "budget_amount" not in params(sv)
+    on(monkeypatch)
+    _, sv = _tools_given(w, monkeypatch)
+    assert params(sv)[-2:] == ["budget_amount", "budget_covers"] and "relax" in params(sv)
+    doc = (getattr(sv, "func", sv)).__doc__
+    assert "budget_covers: what budget_amount covers" in doc and "Not money" in doc and "latest statement wins" in doc
+    assert re.search(r"\bDes\b", doc) is None and "average" not in doc.lower()
 
 
-def test_total_budget_is_searched_against_half_of_it(w, monkeypatch):
-    _on(monkeypatch)
-    res, _ = w["run"]([("search_venues", {"states": ["New York"]}), present(["V1", "V3", "V2", "V4"])], ask=ASK_TOTAL)
+# ---------------------------------------------------------------- agent.run: the code applies what the model read
+INPUTS = {"V1": {"rental": 5000, "pp_fb": 100, "service_pct": 20},    # 100 guests: 18,000
+          "V2": {"rental": 8000, "pp_fb": 160, "service_pct": 20},    # 28,800
+          "V3": {"rental": 6000, "pp_fb": 120, "service_pct": 20},    # 21,600
+          "V4": {"rental": 9000, "pp_fb": 200, "service_pct": 20}}    # 34,800
+ASK = "our wedding budget is $50,000 for 100 guests in New York"
+WHOLE = {"states": ["New York"], "budget_amount": 50000, "budget_covers": "whole_wedding"}
+
+
+def _ids(r):
+    return [v["vendor_id"] for v in r["venues"]]
+
+
+def test_whole_wedding_is_searched_against_half_of_it(w, monkeypatch):
+    on(monkeypatch)
+    w["run"]([("search_venues", WHOLE), present(["V1", "V3", "V2", "V4"])], ask=ASK)
     r = _search_result(w["log"])
-    ids = [v["vendor_id"] for v in r["venues"]]
-    assert ids[:2] == ["V1", "V3"] and "V4" not in ids        # $18,000 and $21,600 fit $25,000; $34,800 is left out
-    v2 = next(v for v in r["venues"] if v["vendor_id"] == "V2")
-    assert "above the $25,000" in v2["over_stated_budget"]      # fewer than 3 fit: the closest is kept, flagged, never hidden
-    bsr = r["budget_share"]
-    assert bsr["set_aside_for_venue_food_rentals"] == 25000 and bsr["fit_within_it"] == 2 and bsr["over_it"] == 1
-    assert "$50,000" in bsr["say_this"] and "$25,000" in bsr["say_this"] and "starting point" in bsr["say_this"]
-    assert "Never say the budget is impossible" in bsr["if_few"] and "guest count" in bsr["if_few"]
+    assert _ids(r)[:2] == ["V1", "V3"] and "V4" not in _ids(r)       # $18,000 and $21,600 fit $25,000; $34,800 is left out
+    v2 = next(v for v in r["venues"] if v["vendor_id"] == "V2")       # only 2 fit: the closest is kept, flagged, never hidden
+    assert "above the $25,000" in v2["over_stated_budget"] and "never call the budget too low" in v2["over_stated_budget"]
+    b = r["budget_share"]
+    assert (b["covers"], b["amount_stated"], b["searched_against"], b["fit_within_it"], b["over_it"]) == ("whole_wedding", 50000, 25000, 2, 1)
+    assert "$50,000" in b["say_this"] and "$25,000" in b["say_this"] and "starting point" in b["say_this"]
+    assert "Never say the budget is impossible" in b["if_few"] and "guest count" in b["if_few"]
 
 
-def test_flag_off_the_total_is_the_venue_cap_as_before(w, monkeypatch):
-    monkeypatch.setattr(config, "STATED_GUESTS", True)
-    w["run"]([("search_venues", {"states": ["New York"]}), present(["V1", "V2", "V3", "V4"])], ask=ASK_TOTAL)
+def test_nothing_changes_with_either_flag_off(w, monkeypatch):
+    monkeypatch.setattr(config, "STATED_GUESTS", True)               # BUDGET_SHARE off: the old reading, as on main
+    w["run"]([("search_venues", {"states": ["New York"]}), present(["V1", "V2", "V3", "V4"])], ask=ASK)
     r = _search_result(w["log"])
-    assert sorted(v["vendor_id"] for v in r["venues"]) == ["V1", "V2", "V3", "V4"] and "budget_share" not in r  # all under $50,000
+    assert sorted(_ids(r)) == ["V1", "V2", "V3", "V4"] and "budget_share" not in r     # all under $50,000: the old whole-total cap
+    assert w["calls"][0].get("max_venue_fee", 0) == 0
 
 
-def test_few_fit_keeps_the_closest_flagged_with_no_impossible_wording(w, monkeypatch):
-    _on(monkeypatch)
-    ask = "our wedding budget is $30,000 for 100 guests in New York"      # share $15,000: nothing fits ($18,000 is the cheapest)
-    res, _ = w["run"]([("search_venues", {"states": ["New York"]}), present(["V1", "V3", "V2"])], ask=ask)
+def test_few_fit_keeps_the_closest_three_with_no_impossible_wording(w, monkeypatch):
+    on(monkeypatch)
+    w["run"]([("search_venues", {"states": ["New York"], "budget_amount": 30000, "budget_covers": "whole_wedding"}),
+              present(["V1", "V3", "V2"])], ask="our wedding budget is $30,000 for 100 guests in New York")   # share $15,000: none fit
     r = _search_result(w["log"])
     over = [v for v in r["venues"] if v.get("over_stated_budget")]
-    assert len(r["venues"]) == 3 and len(over) == 3                         # never hide pricing: the closest three, flagged
-    assert all("never call the budget too low" in v["over_stated_budget"] and "$15,000" in v["over_stated_budget"] for v in over)
+    assert len(r["venues"]) == 3 and len(over) == 3
     assert r["budget_share"]["fit_within_it"] == 0 and "no venue fits yet" in r["budget_share"]["if_few"]
-    assert "impossible" not in json.dumps(over).replace("never say", "")    # the only use of the word is the instruction not to
+    assert "impossible" not in json.dumps(over)
 
 
-def test_venue_plus_food_amount_is_used_as_it_is(w, monkeypatch):
-    _on(monkeypatch)
-    w["run"]([("search_venues", {"states": ["New York"]}), present(["V1", "V3"])],
-             ask="my budget for venue and food is $25k, 100 guests in New York")
+def test_venue_plus_food_is_used_as_stated(w, monkeypatch):
+    on(monkeypatch)
+    w["run"]([("search_venues", {"states": ["New York"], "budget_amount": 25000, "budget_covers": "venue_food_drink"}),
+              present(["V1", "V3"])], ask="my budget for venue and food is 25k, 100 guests in New York")
     r = _search_result(w["log"])
-    assert r["budget_share"]["set_aside_for_venue_food_rentals"] == 25000
-    ids = [v["vendor_id"] for v in r["venues"]]
-    assert ids[:2] == ["V1", "V3"] and "V4" not in ids      # used as $25,000, not halved to $12,500 (which would fit none)
+    assert _ids(r)[:2] == ["V1", "V3"] and "V4" not in _ids(r) and r["budget_share"]["searched_against"] == 25000
     assert "whole wedding" not in r["budget_share"]["say_this"]
 
 
-def test_an_unclear_amount_is_not_applied_and_is_asked_about(w, monkeypatch):
-    _on(monkeypatch)
-    w["run"]([("search_venues", {"states": ["New York"]}), present(["V1", "V2", "V3", "V4"])],
-             ask="under $40,000 for 100 guests in New York")
+def test_venue_fee_only_becomes_the_venue_fee_limit_in_code(w, monkeypatch):
+    on(monkeypatch)
+    w["run"]([("search_venues", {"states": ["New York"], "budget_amount": 10000, "budget_covers": "venue_fee_only"}),
+              present(["V1"])], ask="venue fee under 10k, 100 guests in New York")
+    assert w["calls"][0]["max_venue_fee"] == 10000
     r = _search_result(w["log"])
-    assert "budget_share" not in r and sorted(v["vendor_id"] for v in r["venues"]) == ["V1", "V2", "V3", "V4"]
+    assert r["budget_share"]["applied_as"] == "venue-fee limit" and "searched_against" not in r["budget_share"]
+    assert sorted(_ids(r)) == ["V1", "V2", "V3", "V4"]               # no all-in cap was applied
 
 
-def test_venue_only_amount_is_not_split(w, monkeypatch):
-    _on(monkeypatch)
-    w["run"]([("search_venues", {"states": ["New York"]}), present(["V1"])], ask="venue fee under $10k, 100 guests in New York")
-    assert "budget_share" not in _search_result(w["log"])
+def test_unclear_applies_no_limit_and_returns_the_one_question(w, monkeypatch):
+    on(monkeypatch)
+    w["run"]([("search_venues", {"states": ["New York"], "budget_amount": 40000, "budget_covers": "unclear"}),
+              present(["V1", "V2", "V3", "V4"])], ask="under $40,000 for 100 guests in New York")
+    r = _search_result(w["log"])
+    assert sorted(_ids(r)) == ["V1", "V2", "V3", "V4"] and not any(v.get("over_stated_budget") for v in r["venues"])
+    b = r["budget_share"]
+    assert b["limit_applied"] is False and "whole wedding budget, just the venue fee, or venue plus food and drink" in b["ask"]
+    assert "No price limit was applied" in b["instruction"]
+    assert w["calls"][0].get("max_venue_fee", 0) == 0
 
 
-def test_total_is_halved_once_across_turns(w, monkeypatch):
-    _on(monkeypatch)
-    w["run"]([("search_venues", {"states": ["New York"]}), present(["V1", "V3"])], ask=ASK_TOTAL)
-    t1 = _search_result(w["log"])
-    # the stored filters of that answer ride into the next turn; the follow-up states no amount
-    active = {"states": ["New York"], "guests": 100, "stated_budget": 50000, "stated_budget_kind": "total"}
+def test_a_dollar_figure_in_the_message_sets_no_limit_when_the_model_passes_none(w, monkeypatch):
+    on(monkeypatch)
+    w["run"]([("search_venues", {"states": ["New York"]}), present(["V1", "V2", "V3", "V4"])], ask=ASK)
+    r = _search_result(w["log"])
+    assert sorted(_ids(r)) == ["V1", "V2", "V3", "V4"] and "budget_share" not in r and "total_over_stated_budget" not in json.dumps(r)
+
+
+def test_the_pair_is_carried_and_halved_once_across_turns(w, monkeypatch):
+    on(monkeypatch)
+    w["run"]([("search_venues", WHOLE), present(["V1", "V3"])], ask=ASK)
+    r1 = _search_result(w["log"])
+    # the stored filters of that answer ride into the next turn; the model passes no amount on "more"
+    active = {"states": ["New York"], "guests": 100, "stated_budget": 50000, "stated_budget_kind": "whole_wedding"}
     w["run"]([("search_venues", {"states": ["New York"]}), present(["V1"])], ask="show more", active=active)
-    t2 = _search_result(w["log"])
-    assert t1["budget_share"]["set_aside_for_venue_food_rentals"] == t2["budget_share"]["set_aside_for_venue_food_rentals"] == 25000
+    r2 = _search_result(w["log"])
+    assert r1["budget_share"]["searched_against"] == r2["budget_share"]["searched_against"] == 25000
+    assert r2["budget_share"]["amount_stated"] == 50000
+
+
+def test_the_search_stores_the_stated_amount_and_kind_not_the_limit(w, monkeypatch):
+    on(monkeypatch)
+    res, _ = w["run"]([("search_venues", WHOLE), present(["V1", "V3"])], ask=ASK)
+    f = res["search_filters"]
+    assert f["stated_budget"] == 50000 and f["stated_budget_kind"] == "whole_wedding"
+
+
+def test_a_new_amount_replaces_the_carried_one(w, monkeypatch):
+    on(monkeypatch)
+    active = {"states": ["New York"], "guests": 100, "stated_budget": 50000, "stated_budget_kind": "whole_wedding"}
+    w["run"]([("search_venues", {"states": ["New York"], "budget_amount": 60000, "budget_covers": "whole_wedding"}),
+              present(["V1"])], ask="actually our budget is 60k", active=active)
+    assert _search_result(w["log"])["budget_share"]["searched_against"] == 30000
+
+
+def test_a_carried_amount_from_the_old_reading_is_not_trusted(w, monkeypatch):
+    on(monkeypatch)
+    active = {"states": ["New York"], "guests": 100, "stated_budget": 50000}          # stored by main: no kind
+    w["run"]([("search_venues", {"states": ["New York"]}), present(["V1", "V2", "V3", "V4"])], ask="show more", active=active)
+    r = _search_result(w["log"])
+    assert "budget_share" not in r and sorted(_ids(r)) == ["V1", "V2", "V3", "V4"]
 
 
 def test_free_couple_gets_no_budget_figures(w, monkeypatch):
-    _on(monkeypatch)
-    res, _ = w["run"]([("search_venues", {"states": ["New York"]}), present(["V1"])], ask=ASK_TOTAL, detail="light")
+    on(monkeypatch)
+    w["run"]([("search_venues", WHOLE), present(["V1"])], ask=ASK, detail="light")
     assert "budget_share" not in json.dumps(w["log"])
 
 
-def test_offering_keyword_becomes_a_filter_not_a_name(w, monkeypatch):
-    _on(monkeypatch)
-    w["run"]([("search_venues", {"states": ["New York"], "keyword": "semi-inclusive"}), present(["V1"])],
-             ask="semi-inclusive venues in New York")
+def test_a_type_only_keyword_becomes_a_filter(w, monkeypatch):
+    on(monkeypatch)
+    w["run"]([("search_venues", {"states": ["New York"], "keyword": "semi-inclusive"}), present(["V1"])], ask="semi-inclusive")
     call = w["calls"][0]
     assert call["pricing_models"] == ["Semi-Inclusive"] and not call.get("keyword")
 
 
-def test_offering_keyword_untouched_with_the_flag_off(w):
-    w["run"]([("search_venues", {"states": ["New York"], "keyword": "semi-inclusive"}), present(["V1"])],
-             ask="semi-inclusive venues in New York")
+def test_a_keyword_with_a_name_in_it_stays_a_keyword(w, monkeypatch):
+    on(monkeypatch)
+    w["run"]([("search_venues", {"states": ["New York"], "keyword": "Oheka all inclusive"}), present(["V1"])], ask="x")
+    assert w["calls"][0].get("keyword") == "Oheka all inclusive" and not w["calls"][0].get("pricing_models")
+
+
+def test_type_only_keyword_untouched_with_the_flags_off(w):
+    w["run"]([("search_venues", {"states": ["New York"], "keyword": "semi-inclusive"}), present(["V1"])], ask="x")
     assert w["calls"][0].get("keyword") == "semi-inclusive"
 
 
-# ---------------------------------------------------------------- semi-inclusive is never looked up or logged as a venue
-@pytest.mark.parametrize("text", ["semi-inclusive", "Semi inclusive venues in New York City", "raw space in brooklyn",
-                                  "let's look at the ones that are semi-inclusive in nyc"])
-def test_offering_text_is_not_a_lookup_and_not_a_missing_venue(text, monkeypatch):
-    assert lookup.detect(text) is not None or True                          # flag off: whatever it did before
-    monkeypatch.setattr(config, "BUDGET_SHARE", True)
-    assert lookup.detect(text) is None
-    assert lookup.non_venue_name(text) and not lookup.slack_worthy(text, text)
-
-
-def test_a_real_venue_question_still_looks_up(monkeypatch):
-    monkeypatch.setattr(config, "BUDGET_SHARE", True)
-    q = lookup.detect("Oheka Castle pricing")
-    assert q and "oheka" in q["name"].lower()
-
-
-def test_venue_request_log_skips_a_kind_of_venue(monkeypatch):
-    import app
-    import xano
-    sent = []
-    monkeypatch.setattr(xano, "mp_track", lambda *a, **k: sent.append(a))
-    monkeypatch.setattr(config, "BUDGET_SHARE", True)
-    app._venue_request_log({"id": 1}, "semi-inclusive", "", "semi-inclusive venues", 1, [])
-    assert sent == []
-    app._venue_request_log({"id": 1}, "Madonna Inn", "", "Madonna Inn pricing", 1, [])
-    assert len(sent) == 1
-
-
-# ---------------------------------------------------------------- what the model is told
-def _given(w, monkeypatch, ask, earlier=()):
-    seen = []
-
-    class Runner:
-        def __iter__(self):
-            yield _Msg()
-
-    class Client:
-        def __init__(self):
-            def runner(**kw):
-                seen.append(json.dumps(kw.get("messages")))
-                return Runner()
-            self.beta = types.SimpleNamespace(messages=types.SimpleNamespace(tool_runner=runner))
-    monkeypatch.setattr(agent.anthropic, "Anthropic", Client, raising=False)
-    msgs = [m for e in earlier for m in ({"role": "user", "content": e}, {"role": "assistant", "content": "ok"})]
-    agent.run("tok", {"id": 0}, True, msgs + [{"role": "user", "content": ask}])
-    return seen[0]
-
-
-def test_context_total_says_the_split_once_as_a_starting_point(w, monkeypatch):
-    _on(monkeypatch)
-    ctx = _given(w, monkeypatch, ASK_TOTAL)
-    assert "BUDGET SPLIT" in ctx and "$25,000" in ctx and "never call it an average" in ctx
-    assert "UNCLEAR AMOUNT" not in ctx and "STATED MAXIMUM BUDGET" not in ctx
-
-
-def test_context_unclear_amount_asks_the_one_question(w, monkeypatch):
-    _on(monkeypatch)
-    ctx = _given(w, monkeypatch, "under $40,000 for 100 guests in New York")
-    assert "UNCLEAR AMOUNT" in ctx and "whole wedding budget, just the venue fee, or venue plus food and drink" in ctx
-    assert "BUDGET SPLIT" not in ctx
-
-
-def test_context_reply_to_the_question_applies_the_earlier_amount(w, monkeypatch):
-    _on(monkeypatch)
-    ctx = _given(w, monkeypatch, "the whole wedding", earlier=["under $40,000 for 100 guests in New York"])
-    assert "BUDGET SPLIT" in ctx and "$20,000" in ctx
-
-
-def test_context_venue_only_is_not_split(w, monkeypatch):
-    _on(monkeypatch)
-    ctx = _given(w, monkeypatch, "venue fee under $10k, 100 guests in New York")
-    assert "STATED VENUE-FEE BUDGET: $10,000" in ctx and "max_venue_fee=10000" in ctx and "BUDGET SPLIT" not in ctx
-
-
-def test_context_unchanged_with_the_flag_off(w, monkeypatch):
-    monkeypatch.setattr(config, "STATED_GUESTS", True)
-    ctx = _given(w, monkeypatch, ASK_TOTAL)
-    assert "STATED MAXIMUM BUDGET: $50,000" in ctx and "BUDGET SPLIT" not in ctx
+def test_no_budget_text_in_what_the_model_is_given_with_the_flags_off(w, monkeypatch):
+    kw, _ = _tools_given(w, monkeypatch)
+    blob = json.dumps(kw["messages"]) + json.dumps(kw["system"])
+    assert "budget_covers" not in blob and "BUDGET INPUTS" not in blob
