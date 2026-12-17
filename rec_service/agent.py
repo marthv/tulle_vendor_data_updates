@@ -432,6 +432,8 @@ def budget_scope(text, earlier=()):
     if _QUOTED_ANSWER.search(t) and len(t) > 160:
         return "", 0
     n = free_mode.budget_target(t, 0)
+    if not n and _WHOLE_EVENT.search(t):
+        n = free_mode.budget_target("budget " + t, 0)     # "we have $60k all in": the whole-wedding wording is the budget word
     if not n:
         return "", 0
     if _VENUE_FOOD.search(t):

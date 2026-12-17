@@ -39,6 +39,7 @@ def test_split_line_is_one_hedged_line_never_an_average():
     ("venue fee under $10k", "venue_only", 10000),
     ("I would like a rental under 8k", "venue_only", 8000),
     ("under $40,000 for 120 guests", "ambiguous", 40000),
+    ("we have $60k all in for 120 guests near Hartford", "total", 60000),
 ])
 def test_scope_of_a_stated_amount(text, kind, n):
     assert agent.budget_scope(text) == (kind, n)
