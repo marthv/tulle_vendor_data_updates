@@ -122,8 +122,8 @@ def minimum_note(pp, guests, minimum):
     base = pp * guests
     if minimum <= base:
         return ""
-    return ("%s per person x %d guests is %s, below the venue's %s food and drink minimum, so %s is what you'd pay - "
-            "the minimum is not added on top." % (_money(pp), guests, _money(base), _money(minimum), _money(minimum)))
+    return ("Food and drink comes to the venue's %s minimum here, because %s x %d guests is %s; the minimum replaces that, "
+            "it is not added." % (_money(minimum), _money(pp), guests, _money(base)))
 
 
 # ---- a name or keyword that is NOTHING BUT a venue type is a filter, not a venue name ---------------------------------
@@ -149,52 +149,102 @@ def type_models(text):
 
 
 def is_venue_type_only(text, places=()):
-    """True when the text is just a venue type with filler around it ("semi inclusive please", "looking for semi-inclusive",
-    "show me raw space options near me") and optionally a place AFTER a joiner ("in New York City"). False when any other word
-    is present: "Oheka all inclusive" is a name. Two name-shaped cases are resolved as names: a text that opens with a
-    capitalised "The" before the type ("The Raw Space Brooklyn" - a venue-style title), and a place with no joiner before it
-    ("Raw Space Brooklyn" - a name with its town on the end, not "raw space in Brooklyn")."""
+    """True when the text is a venue type with filler around it ("semi inclusive please", "show me raw space options near me")
+    and optionally a KNOWN place: after a joiner ("in New York City") or straight after the type ("semi-inclusive new york",
+    "raw space bushwick", "Raw Space Brooklyn"). False - so it is looked up as a name - when any other word is present
+    ("Oheka all inclusive", "Raw Space Studios"), when it opens with "The" and a place follows the type with no joiner ("The Raw Space
+    Brooklyn": a venue-style title; "The semi-inclusive ones please" is still a type request), or when a place comes BEFORE the type with no joiner ("Hudson Raw Space")."""
     t = str(text or "").strip()
     if not type_models(t):
         return False
-    if re.match(r"The\s", t) and any(m.group(0)[:1].isupper() for _, rx in _TYPES for m in [rx.search(t)] if m):
-        return False
+    lead_the = bool(re.match(r"the\s", t, re.I))
+    if re.match(r"The\s", t) and any(m and m.group(0)[:1].isupper() for m in (rx.search(t) for _, rx in _TYPES)):
+        return False                  # "The Raw Space": a capitalised title, a name
     pl = set(w for p in places for w in re.sub(r"[^a-z0-9 ]+", " ", str(p).lower()).split())
     for _, rx in _TYPES:
         t = rx.sub(" T ", t)
     words = [w for w in re.sub(r"[^A-Za-z0-9' ]+", " ", t).split() if not w.isdigit()]
-    in_place = False
+    in_place, seen_type = False, False
     for w in words:
         lw = w.lower()
         if w == "T":
-            in_place = False
+            in_place, seen_type = False, True
         elif lw in _JOINERS:
             in_place = True
         elif lw in _FILLER:
             pass
         elif lw in pl or (in_place and lw in _PLACE_TAIL):
-            if not in_place:
-                return False          # a place with no joiner before it: a name with its town on the end
+            if lead_the and not in_place:
+                return False          # "The Raw Space Brooklyn": a venue-style title with its town on the end
+            if not in_place and not seen_type:
+                return False          # a place before the type with no joiner: a name ("Hudson Raw Space")
         else:
             return False
     return True
 
 
 # ---- price framing and unsupported quality claims -------------------------------------------------------------------
+# Neutral "best option / best fit / best match / best pick" are NOT matched: they claim no price or quality.
 _FRAMING = re.compile(
     r"\b(?:best|great|good|excellent|incredible)\s+(?:value|deal|bargain|price)\b|\bbargain\b|\ba steal\b|\bvalue for money\b|"
     r"\bmost\s+(?:elegant|beautiful|romantic|stunning|luxurious|charming|gorgeous|impressive|prestigious)\b|"
-    r"\b(?:nicest|prettiest|finest|classiest)\b|\bbest (?:venue|choice|option|pick)\b", re.I)
+    r"\b(?:nicest|prettiest|finest|classiest)\b", re.I)
+_FIG = re.compile(r"\$\s?\d")
+_QUAL = r"(?:most\s+(?:elegant|beautiful|romantic|stunning|luxurious|charming|gorgeous|impressive|prestigious)|nicest|prettiest|finest|classiest)"
+_DEAL = r"(?:best|great|good|excellent|incredible)\s+(?:value|deal|bargain|price)"
+# phrase removals that leave a clean sentence; tried in order
+_CLEAN = [
+    # "is the best value at about $9,000" -> "is about $9,000"
+    (re.compile(r"\b(is|are|was|were)\s+(?:the |an? )?" + _DEAL + r"\s+(?:at|around|for|of)\s+(?=(?:about|around|roughly|approximately|only|just)?\s*\$)", re.I), r"\1 "),
+    # ", the best deal in the area," / ", which is a bargain" / " - a steal" as a trailing or parenthetical clause
+    (re.compile(r"\s*[,;\u2013\u2014-]\s*(?:which is |and is |and it'?s |making it |so it'?s |it'?s )?(?:the |an? )?(?:" + _DEAL + r"|bargain|steal|" + _QUAL + r")\b[^,.;?!$]*?(?=[,.;?!]|$)", re.I), ""),
+    # " and the most elegant option" at the end of a list
+    (re.compile(r"\s+and\s+(?:the |an? )?" + _QUAL + r"(?:\s+\w+)?(?=[,.;?!]|$)", re.I), ""),
+]
+_SENT = re.compile(r"(?<=[.!?])\s+(?=[A-Z$\"(0-9])")
 
 
-def drop_framing(text):
-    """(text, dropped_sentences): sentences that frame a price as a good or bad deal ("best value", "best deal") or make a
-    quality claim the data does not hold ("most elegant"). A reply that would be left empty is returned untouched."""
+def _clean_sentence(sent):
+    t = sent
+    for rx, rep in _CLEAN:
+        t = rx.sub(rep, t)
+    t = re.sub(r"\s{2,}", " ", t).strip()
+    t = re.sub(r"\s+([,.;?!])", r"\1", t)
+    return t
+
+
+def drop_framing(text, names=()):
+    """(text, dropped_sentences, for_review). Price framing ("best value", "best deal", "a steal") and quality claims the data does
+    not hold ("most elegant") are taken out, never a sentence that carries a venue name or a dollar figure: there only the offending
+    phrase is removed ("is the best value at about $9,000" -> "is about $9,000"); if that cannot be done cleanly the sentence is
+    kept and listed in for_review. A sentence with neither is dropped whole. Never a leading blank line; a reply that would be left
+    empty or only a question is returned untouched."""
     t = str(text or "")
-    kept, dropped = [], []
+    low_names = [str(n).lower() for n in names if n]
+    dropped, review, out_pars = [], [], []
     for par in t.split("\n"):
-        parts = re.split(r"(?<=[.!?])\s+(?=[A-Z$\"(0-9])", par) if par.strip() else [par]
-        for sent in parts:
-            (dropped if _FRAMING.search(sent) else kept).append(sent)
-    out = "\n".join(kept) if "\n" in t else " ".join(kept)
-    return (out, dropped) if out.strip() else (t, [])
+        if not par.strip():
+            out_pars.append(par)
+            continue
+        keep = []
+        for sent in _SENT.split(par):
+            if not _FRAMING.search(sent):
+                keep.append(sent)
+                continue
+            carries = bool(_FIG.search(sent)) or any(n in sent.lower() for n in low_names)
+            fixed = _clean_sentence(sent)
+            if fixed and not _FRAMING.search(fixed) and (fixed[-1:] in ".?!" or not sent.rstrip()[-1:] in ".?!"):
+                keep.append(fixed)
+                dropped.append(sent)
+            elif carries:
+                keep.append(sent)
+                review.append(sent)
+            else:
+                dropped.append(sent)
+        out_pars.append(" ".join(keep))
+    out = "\n".join(out_pars)
+    out = re.sub(r"\n{3,}", "\n\n", out).strip()
+    only_q = out and all(x.rstrip().endswith("?") for x in _SENT.split(out.replace("\n", " ")) if x.strip())
+    if not out.strip() or only_q:
+        return t, [], [x for x in dropped]
+    return out, dropped, review

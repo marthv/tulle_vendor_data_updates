@@ -410,23 +410,36 @@ def stated_total_budget(text):
 
 def _attach_minimum_notes(text, cards):
     """REC_BUDGET_SHARE: for each shown venue whose food and drink minimum decides its total, the one-line explanation is in the
-    reply. The model usually writes it; when the reply does not already say that venue's minimum figure, the code adds the
-    line for that venue, before a closing question when there is one."""
-    low = str(text or "").lower()
+    reply. The model usually writes it; when the reply does not already state that venue's minimum figure, the code adds the
+    line for that venue, with the venue's all-in estimate when the reply does not already carry it, always BEFORE the reply's
+    closing question (the last sentence ending in "?", even in a one-paragraph reply), never after it."""
+    body = str(text or "")
     add = []
     for c in cards or []:
         note = (c or {}).get("food_minimum_note")
-        m = re.search(r"(\$[\d,]+) food and drink minimum", note or "")
-        if not (note and m) or (m.group(1) in str(text) and "minimum" in low):
+        m = re.search(r"venue's (\$[\d,]+) minimum", note or "")
+        if not (note and m) or (m.group(1) in body and "minimum" in body.lower()):
             continue
-        add.append("For %s: %s" % (c.get("name") or "this venue", note))
+        parts = []
+        tot = (c or {}).get("estimate_total")
+        label = (c or {}).get("estimate_label")
+        if label and not (tot and ("$%s" % format(int(round(float(tot))), ",")) in body):
+            parts.append(str(label).rstrip(".") + ".")
+        parts.append(note)
+        add.append("For %s: %s" % (c.get("name") or "this venue", " ".join(parts)))
     if not add:
         return text
-    paras = [p for p in str(text or "").split("\n\n")]
     extra = " ".join(add)
-    if paras and paras[-1].rstrip().endswith("?") and len(paras) > 1:
-        return "\n\n".join(paras[:-1] + [extra, paras[-1]])
-    return str(text or "").rstrip() + "\n\n" + extra
+    sents = re.split(r"(?<=[.!?])(\s+)(?=[A-Z$\"(0-9])", body.rstrip())
+    # sents alternates sentence, whitespace, sentence ...
+    if len(sents) >= 1 and sents[-1].rstrip().endswith("?"):
+        k = len(sents) - 1
+        head = "".join(sents[:k]).rstrip()
+        sep = "\n\n" if head and "\n" in sents[k - 1] else (" " if head and "\n" not in sents[k - 1] else "")
+        if head:
+            return head + ("\n\n" if sep == "\n\n" else " ") + extra + sep + sents[k]
+        return extra + "\n\n" + sents[k]
+    return body.rstrip() + "\n\n" + extra
 
 
 def _misfit(p, guests, max_venue_fee, max_food_per_person, max_total=0):
@@ -3264,9 +3277,12 @@ def run(token, user, paid, messages, profile_override=None, memory_notes=None, o
         usage["core_kind"] = flags.get("core_kind")
         usage["core_steps"] = [s.get("id") for s in flags.get("core_steps") or []]
     if share_on and not light:      # REC_BUDGET_SHARE + REC_STATED_GUESTS: price-framing sentences off, the minimum line attached by code
-        text, _framed = budget_share.drop_framing(text)
+        text, _framed, _fr_review = budget_share.drop_framing(
+            text, [c.get("name") for c in list(cards) + list(seen.values()) if isinstance(c, dict)])
         if _framed:
             usage["price_framing_dropped"] = _framed
+        if _fr_review:
+            usage["price_framing_for_review"] = _fr_review      # kept: the sentence carries a venue name or a figure
         text = _attach_minimum_notes(text, cards)
     result = {"text": text, "cards": cards, "chips": chips_out, "sources": final.get("sources") or [],
               **({"chip_ids": usage.get("chip_ids") or [], "closing_kind": usage.get("closing_kind") or "", "v2_diag": usage.get("v2_diag") or {}} if config.CORE_V2 else {}),
