@@ -1024,13 +1024,7 @@ CITY_HINTS = {
     "san diego": "San Diego, California", "charleston": "Charleston, South Carolina", "savannah": "Savannah, Georgia",
     "pittsburgh": "Pittsburgh, Pennsylvania", "baltimore": "Baltimore, Maryland", "detroit": "Detroit, Michigan",
     "minneapolis": "Minneapolis, Minnesota", "orlando": "Orlando, Florida", "tampa": "Tampa, Florida"}
-_NEIGHBOURHOODS = {   # no such list existed in this module: common NYC / NJ / Hudson Valley areas people type beside a venue type
-    "bushwick", "williamsburg", "greenpoint", "dumbo", "red hook", "gowanus", "park slope", "bed stuy", "bedford stuyvesant",
-    "crown heights", "prospect heights", "sunset park", "bay ridge", "coney island", "long island city", "astoria", "flushing",
-    "jamaica", "harlem", "soho", "tribeca", "chelsea", "midtown", "downtown", "uptown", "east village", "west village",
-    "lower east side", "upper east side", "upper west side", "financial district", "hoboken", "jersey city", "hudson",
-    "poughkeepsie", "beacon", "kingston", "rhinebeck", "saugerties", "new paltz", "montauk", "north fork", "south fork"}
-PLACE_WORDS = set(US_STATES) | set(PLACES) | set(CITY_HINTS) | _NEIGHBOURHOODS   # places that may sit beside a venue type ("semi-inclusive in new york")
+PLACE_WORDS = set(US_STATES) | set(PLACES) | set(CITY_HINTS)   # places that may sit beside a venue type ("semi-inclusive in new york")
 
 
 def place_hint(location):

@@ -57,6 +57,7 @@ from fastapi.middleware.cors import CORSMiddleware
 from pydantic import BaseModel, Field, field_validator
 
 import agent
+import budget_share
 import core_v2
 import core_v2c
 import core_v2f
@@ -1313,6 +1314,10 @@ def _lookup_fast(token, user, text, last_assistant="", chat_id=0, tracker=None, 
         print("lookup fell back to the model:", repr(e)[:200])
         return None
     status = res["status"]
+    if config.budget_share_on() and status not in ("found", "best", "elsewhere") and (
+            budget_share.type_models(text) or budget_share.type_models(q.get("name"))):
+        return None          # "semi-inclusive ithaca": a venue TYPE in the phrase and no confident venue match - the model filters on
+        #                      the type (pricing_models); never "We don't have X yet", never a missing-venue log
     if status == "unsure":
         return None          # "aspen", "North": several equal venues for one bare word - the model reads it
     if q.get("nf_question") and status not in ("found", "best", "elsewhere", "choices", "dym"):

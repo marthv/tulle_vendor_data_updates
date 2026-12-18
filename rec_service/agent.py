@@ -408,38 +408,80 @@ def stated_total_budget(text):
     return n
 
 
+_FIG = re.compile(r"(\$\s?)?(\d[\d,]*(?:\.\d+)?)\s*(k\b|thousand\b|dollars?\b)?", re.I)
+_APPLIES = re.compile(r"\b(?:replaces?|replaced|applies|apply|decides?|decided|higher of|not added|instead of|rather than|"
+                      r"pay the minimum|minimum wins|takes? over)\b", re.I)
+_ABBR = re.compile(r"(?:\b(?:St|Mt|Ft|Dr|Mr|Mrs|Ms|Jr|Sr|vs|Inc|No|Ave|Rd|Co)\.)$")
+
+
+def _figures(text):
+    """Every dollar-looking figure in a text as a number: $18,000 / $18k / 18,000 dollars / $9.4k / 18000."""
+    out = []
+    for m in _FIG.finditer(str(text or "")):
+        try:
+            v = float(m.group(2).replace(",", ""))
+        except ValueError:
+            continue
+        if m.group(3) and m.group(3).lower().startswith(("k", "t")):
+            v *= 1000
+        if m.group(1) or m.group(3) or v >= 1000:
+            out.append(v)
+    return out
+
+
+def _states_figure(text, amount, tol):
+    return bool(amount) and any(abs(v - float(amount)) <= tol * float(amount) for v in _figures(text))
+
+
+def _split_sentences(line):
+    """Sentences of one line, never splitting after an abbreviation such as "St."."""
+    out, start = [], 0
+    for m in re.finditer(r"(?<=[.!?])\s+(?=[A-Z$\"(0-9])", line):
+        if _ABBR.search(line[start:m.start()]):
+            continue
+        out.append(line[start:m.start()])
+        start = m.end()
+    out.append(line[start:])
+    return out
+
+
 def _attach_minimum_notes(text, cards):
     """REC_BUDGET_SHARE: for each shown venue whose food and drink minimum decides its total, the one-line explanation is in the
-    reply. The model usually writes it; when the reply does not already state that venue's minimum figure, the code adds the
-    line for that venue, with the venue's all-in estimate when the reply does not already carry it, always BEFORE the reply's
-    closing question (the last sentence ending in "?", even in a one-paragraph reply), never after it."""
-    body = str(text or "")
+    reply. Skipped for a venue only when the reply already explains it: its minimum figure (any common form) together with wording
+    that the minimum applies INSTEAD of the per-person total. A bare "check the $6,000 minimum" does not count. The venue's all-in
+    estimate is added only when the reply does not already state it (within 2%). Placement: before the closing question - the last
+    sentence, when it ends in "?" - after any list, never at the top; with no closing question, as the last paragraph."""
+    body = str(text or "").rstrip()
     add = []
     for c in cards or []:
         note = (c or {}).get("food_minimum_note")
         m = re.search(r"venue's (\$[\d,]+) minimum", note or "")
-        if not (note and m) or (m.group(1) in body and "minimum" in body.lower()):
+        if not (note and m):
+            continue
+        minimum = float(m.group(1).replace("$", "").replace(",", ""))
+        if _states_figure(body, minimum, 0.005) and _APPLIES.search(body):
             continue
         parts = []
-        tot = (c or {}).get("estimate_total")
-        label = (c or {}).get("estimate_label")
-        if label and not (tot and ("$%s" % format(int(round(float(tot))), ",")) in body):
+        label, tot = (c or {}).get("estimate_label"), (c or {}).get("estimate_total")
+        if label and not _states_figure(body, tot, 0.02):
             parts.append(str(label).rstrip(".") + ".")
         parts.append(note)
         add.append("For %s: %s" % (c.get("name") or "this venue", " ".join(parts)))
     if not add:
         return text
-    extra = " ".join(add)
-    sents = re.split(r"(?<=[.!?])(\s+)(?=[A-Z$\"(0-9])", body.rstrip())
-    # sents alternates sentence, whitespace, sentence ...
-    if len(sents) >= 1 and sents[-1].rstrip().endswith("?"):
-        k = len(sents) - 1
-        head = "".join(sents[:k]).rstrip()
-        sep = "\n\n" if head and "\n" in sents[k - 1] else (" " if head and "\n" not in sents[k - 1] else "")
-        if head:
-            return head + ("\n\n" if sep == "\n\n" else " ") + extra + sep + sents[k]
-        return extra + "\n\n" + sents[k]
-    return body.rstrip() + "\n\n" + extra
+    extra = "\n\n".join(add) if len(add) > 1 else add[0]
+    lines = body.split("\n")
+    last = lines[-1]
+    sents = _split_sentences(last)
+    if not sents[-1].rstrip().endswith("?"):
+        return body + "\n\n" + extra                       # no closing question: the note is the last paragraph
+    q = sents[-1]
+    head_last = " ".join(sents[:-1]).strip()
+    before = "\n".join(lines[:-1]).rstrip()
+    if len(lines) == 1 and head_last:                       # a one-paragraph reply: inline, before the question
+        return head_last + " " + extra.replace("\n\n", " ") + " " + q
+    pieces = [x for x in (before, head_last, extra, q) if x]
+    return "\n\n".join(pieces)
 
 
 def _misfit(p, guests, max_venue_fee, max_food_per_person, max_total=0):
@@ -3276,13 +3318,10 @@ def run(token, user, paid, messages, profile_override=None, memory_notes=None, o
         usage["closing_kind"] = core_v2c.question_kind(core_v2c.closing_question(text))
         usage["core_kind"] = flags.get("core_kind")
         usage["core_steps"] = [s.get("id") for s in flags.get("core_steps") or []]
-    if share_on and not light:      # REC_BUDGET_SHARE + REC_STATED_GUESTS: price-framing sentences off, the minimum line attached by code
-        text, _framed, _fr_review = budget_share.drop_framing(
-            text, [c.get("name") for c in list(cards) + list(seen.values()) if isinstance(c, dict)])
-        if _framed:
-            usage["price_framing_dropped"] = _framed
+    if share_on and not light:      # REC_BUDGET_SHARE + REC_STATED_GUESTS: price framing recorded (never edited), the minimum line attached by code
+        _fr_review = budget_share.framing_matches(text)
         if _fr_review:
-            usage["price_framing_for_review"] = _fr_review      # kept: the sentence carries a venue name or a figure
+            usage["price_framing_for_review"] = _fr_review      # recorded only: this guard never changes the reply
         text = _attach_minimum_notes(text, cards)
     result = {"text": text, "cards": cards, "chips": chips_out, "sources": final.get("sources") or [],
               **({"chip_ids": usage.get("chip_ids") or [], "closing_kind": usage.get("closing_kind") or "", "v2_diag": usage.get("v2_diag") or {}} if config.CORE_V2 else {}),

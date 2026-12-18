@@ -183,68 +183,20 @@ def is_venue_type_only(text, places=()):
     return True
 
 
-# ---- price framing and unsupported quality claims -------------------------------------------------------------------
-# Neutral "best option / best fit / best match / best pick" are NOT matched: they claim no price or quality.
+# ---- price framing and unsupported quality claims: DETECTION ONLY -----------------------------------------------------
+# The prompt rule does the work. This only records what slipped through so it can be measured; no reply text is ever changed.
+# Neutral "best option / best fit / best match / best pick" are not matched.
 _FRAMING = re.compile(
-    r"\b(?:best|great|good|excellent|incredible)\s+(?:value|deal|bargain|price)\b|\bbargain\b|\ba steal\b|\bvalue for money\b|"
+    r"\b(?:best|better|great|good|excellent|incredible)\s+(?:value|deal|bargain|price)\b|\bbargain\b|\ba steal\b|\bvalue for money\b|"
     r"\bmost\s+(?:elegant|beautiful|romantic|stunning|luxurious|charming|gorgeous|impressive|prestigious)\b|"
     r"\b(?:nicest|prettiest|finest|classiest)\b", re.I)
-_FIG = re.compile(r"\$\s?\d")
-_QUAL = r"(?:most\s+(?:elegant|beautiful|romantic|stunning|luxurious|charming|gorgeous|impressive|prestigious)|nicest|prettiest|finest|classiest)"
-_DEAL = r"(?:best|great|good|excellent|incredible)\s+(?:value|deal|bargain|price)"
-# phrase removals that leave a clean sentence; tried in order
-_CLEAN = [
-    # "is the best value at about $9,000" -> "is about $9,000"
-    (re.compile(r"\b(is|are|was|were)\s+(?:the |an? )?" + _DEAL + r"\s+(?:at|around|for|of)\s+(?=(?:about|around|roughly|approximately|only|just)?\s*\$)", re.I), r"\1 "),
-    # ", the best deal in the area," / ", which is a bargain" / " - a steal" as a trailing or parenthetical clause
-    (re.compile(r"\s*[,;\u2013\u2014-]\s*(?:which is |and is |and it'?s |making it |so it'?s |it'?s )?(?:the |an? )?(?:" + _DEAL + r"|bargain|steal|" + _QUAL + r")\b[^,.;?!$]*?(?=[,.;?!]|$)", re.I), ""),
-    # " and the most elegant option" at the end of a list
-    (re.compile(r"\s+and\s+(?:the |an? )?" + _QUAL + r"(?:\s+\w+)?(?=[,.;?!]|$)", re.I), ""),
-]
 _SENT = re.compile(r"(?<=[.!?])\s+(?=[A-Z$\"(0-9])")
 
 
-def _clean_sentence(sent):
-    t = sent
-    for rx, rep in _CLEAN:
-        t = rx.sub(rep, t)
-    t = re.sub(r"\s{2,}", " ", t).strip()
-    t = re.sub(r"\s+([,.;?!])", r"\1", t)
-    return t
-
-
-def drop_framing(text, names=()):
-    """(text, dropped_sentences, for_review). Price framing ("best value", "best deal", "a steal") and quality claims the data does
-    not hold ("most elegant") are taken out, never a sentence that carries a venue name or a dollar figure: there only the offending
-    phrase is removed ("is the best value at about $9,000" -> "is about $9,000"); if that cannot be done cleanly the sentence is
-    kept and listed in for_review. A sentence with neither is dropped whole. Never a leading blank line; a reply that would be left
-    empty or only a question is returned untouched."""
-    t = str(text or "")
-    low_names = [str(n).lower() for n in names if n]
-    dropped, review, out_pars = [], [], []
-    for par in t.split("\n"):
-        if not par.strip():
-            out_pars.append(par)
-            continue
-        keep = []
-        for sent in _SENT.split(par):
-            if not _FRAMING.search(sent):
-                keep.append(sent)
-                continue
-            carries = bool(_FIG.search(sent)) or any(n in sent.lower() for n in low_names)
-            fixed = _clean_sentence(sent)
-            if fixed and not _FRAMING.search(fixed) and (fixed[-1:] in ".?!" or not sent.rstrip()[-1:] in ".?!"):
-                keep.append(fixed)
-                dropped.append(sent)
-            elif carries:
-                keep.append(sent)
-                review.append(sent)
-            else:
-                dropped.append(sent)
-        out_pars.append(" ".join(keep))
-    out = "\n".join(out_pars)
-    out = re.sub(r"\n{3,}", "\n\n", out).strip()
-    only_q = out and all(x.rstrip().endswith("?") for x in _SENT.split(out.replace("\n", " ")) if x.strip())
-    if not out.strip() or only_q:
-        return t, [], [x for x in dropped]
-    return out, dropped, review
+def framing_matches(text):
+    """The sentences of a reply that frame a price as a good or bad deal or make a quality claim the data does not hold. For
+    usage["price_framing_for_review"] only: the reply is never edited."""
+    out = []
+    for par in str(text or "").split("\n"):
+        out.extend(x for x in _SENT.split(par) if _FRAMING.search(x))
+    return out

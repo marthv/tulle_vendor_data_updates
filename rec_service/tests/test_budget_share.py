@@ -423,7 +423,7 @@ def test_the_reply_gets_the_line_when_the_model_left_it_out_and_not_when_it_wrot
                        present(["V1"], msg="Venue V1 is a fit.\n\nWant me to look at Fridays?")], ask="venues")
     assert re.search(r"For Venue V1: About \$30,000 for 100 guests before tax and gratuity\. " + NOTE_RX, res["text"])
     assert res["text"].endswith("Want me to look at Fridays?") and res["text"].count("minimum here") == 1
-    said = "Venue V1: $100 x 100 guests is $10,000, but its $20,000 food and drink minimum is what you'd pay, not both."
+    said = "Venue V1: $100 x 100 guests is $10,000, but its $20,000 food and drink minimum replaces that, not both."
     res2, _ = w["run"]([("search_venues", {"states": ["New York"]}), present(["V1"], msg=said)], ask="venues")
     assert res2["text"] == said                                              # already said: nothing added
 
@@ -488,28 +488,6 @@ def test_the_result_carries_that_instruction_when_nothing_fits(w, monkeypatch):
     assert b["fit_within_it"] == 0 and "MUST include one explicit sentence" in b["if_few"]
 
 
-@pytest.mark.parametrize("bad", ["This is the best value in town.", "It's the best deal we have.", "A great deal for the area.",
-                                 "The most elegant venue on the list.", "It is a steal.", "The nicest of the three."])
-def test_framing_sentences_are_dropped(bad):
-    out, dropped, review = bs.drop_framing("Venue V1 seats 200. %s Want to see Fridays?" % bad)
-    assert bad not in out and dropped == [bad] and "seats 200" in out and "Fridays?" in out and not out.startswith(("\n", " "))
-
-
-def test_framing_guard_leaves_plain_replies_and_never_empties_one():
-    plain = "Venue V1 seats 200 and costs about $18,000 for 100 guests."
-    assert bs.drop_framing(plain) == (plain, [], [])
-    only = "This is the best value."
-    assert bs.drop_framing(only)[0] == only
-
-
-def test_the_framing_guard_runs_only_with_both_flags(w, monkeypatch):
-    msg = "Venue V1 seats 200. This is the best value in town."
-    res, _ = w["run"]([("search_venues", {"states": ["New York"]}), present(["V1"], msg=msg)], ask="v")
-    assert "best value" in res["text"]
-    on(monkeypatch)
-    res, _ = w["run"]([("search_venues", {"states": ["New York"]}), present(["V1"], msg=msg)], ask="v")
-    assert "best value" not in res["text"] and "seats 200" in res["text"]
-    assert "best value" in agent.BUDGET_SHARE_RULES and "most " in agent.BUDGET_SHARE_RULES
 
 
 # ---------------------------------------------------------------- round 3: wording, framing phrases, place after the type
@@ -547,35 +525,8 @@ def test_estimate_is_not_repeated_when_the_reply_has_it_and_nothing_added_when_m
     assert agent._attach_minimum_notes(said, [_card()]) == said
 
 
-def test_framing_removes_the_phrase_not_a_sentence_with_a_name_or_a_figure():
-    names = ["Venue V1"]
-    out, dropped, review = bs.drop_framing("Venue V1 is the best value at about $9,000. Want Fridays?", names)
-    assert out == "Venue V1 is about $9,000. Want Fridays?" and not review
-    out, _, _ = bs.drop_framing("Venue V1 is lovely, the most elegant option.", names)
-    assert out == "Venue V1 is lovely."
-    out, dropped, review = bs.drop_framing("Venue V1 is a bargain. Want more?", names)
-    assert "Venue V1 is a bargain." in out and review == ["Venue V1 is a bargain."] and dropped == []
-    out, dropped, review = bs.drop_framing("It costs $9,000, a steal for the area. Want more?", names)
-    assert "$9,000" in out and "steal" not in out
-    out, dropped, _ = bs.drop_framing("Great deal here.\n\nVenue V1 seats 100.", names)
-    assert out == "Venue V1 seats 100." and dropped == ["Great deal here."]
-
-
-@pytest.mark.parametrize("neutral", ["Venue V1 is the best option for you.", "It is the best fit for 100 guests.",
-                                     "That is the best match.", "My best pick is Venue V1."])
-def test_neutral_best_is_left_alone(neutral):
-    assert bs.drop_framing(neutral + " Want more?", ["Venue V1"]) == (neutral + " Want more?", [], [])
-
-
-def test_framing_never_leaves_a_leading_blank_or_only_a_question():
-    out, _, _ = bs.drop_framing("This is a great deal.\n\nVenue V1 seats 100.\nWant more?", [])
-    assert not out.startswith(("\n", " ")) and "great deal" not in out
-    only_q = "Great deal. Want more?"
-    assert bs.drop_framing(only_q)[0] == only_q
-
-
-@pytest.mark.parametrize("text", ["semi-inclusive new york", "raw space bushwick", "all inclusive hudson valley",
-                                  "Raw Space Brooklyn", "semi inclusive williamsburg please", "semi-inclusive in Texas"])
+@pytest.mark.parametrize("text", ["semi-inclusive new york", "all inclusive hudson valley",
+                                  "Raw Space Brooklyn", "semi-inclusive in Texas"])
 def test_a_type_then_a_known_place_is_a_type_request(text):
     assert bs.is_venue_type_only(text, PLACES)
 
@@ -594,6 +545,151 @@ def test_type_plus_place_is_never_logged_as_a_missing_venue_with_either_lookup_f
     for flags in ({}, {"VENUE_LOG": True}, {"VENUE_REQUEST_SLACK": True}):
         for k, v in flags.items():
             monkeypatch.setattr(config, k, v, raising=False)
-        app._venue_request_log({"id": 1}, "raw space bushwick", "", "raw space bushwick", 1, [])
+        app._venue_request_log({"id": 1}, "raw space brooklyn", "", "raw space brooklyn", 1, [])
         app._venue_request_log({"id": 1}, "x", "", "semi-inclusive new york", 1, [])
     assert sent == [] and lookup.detect("semi-inclusive new york") is None
+
+
+# ---------------------------------------------------------------- round 4: framing is detection only
+@pytest.mark.parametrize("bad", ["This is the best value in town.", "It's the best deal we have.", "A better value than the others.",
+                                 "The most elegant venue on the list.", "It is a steal.", "The nicest of the three."])
+def test_framing_is_detected(bad):
+    assert bs.framing_matches("Venue V1 seats 200. %s Want to see Fridays?" % bad) == [bad]
+
+
+@pytest.mark.parametrize("neutral", ["Venue V1 is the best option for you.", "It is the best fit for 100 guests.",
+                                     "That is the best match.", "My best pick is Venue V1.", "Venue V1 seats 200."])
+def test_neutral_wording_is_not_detected(neutral):
+    assert bs.framing_matches(neutral) == []
+
+
+def test_the_reply_is_never_changed_by_the_framing_check_and_the_match_is_recorded(w, monkeypatch):
+    msg = "Venue V1 is the best value at about $9,000. This is a bargain.\n\nWant Fridays?"
+    on(monkeypatch)
+    res, _ = w["run"]([("search_venues", {"states": ["New York"]}), present(["V1"], msg=msg)], ask="v")
+    assert res["text"] == msg
+    assert not hasattr(bs, "drop_framing")
+
+
+# ---------------------------------------------------------------- round 4: a type term and no confident match goes to the model
+import app as _app  # noqa: E402
+import xano as _xano  # noqa: E402
+
+
+def _lookup_world(monkeypatch, status, logged):
+    monkeypatch.setattr(_app, "_find_and_price", lambda q, token, full, prefer: {"status": status, "matches": [], "near": []})
+    monkeypatch.setattr(_app, "_gate", lambda *a, **k: (True, True, [], False, False, {}))
+    monkeypatch.setattr(_xano, "beta_member", lambda u: True)
+    monkeypatch.setattr(_xano, "profile_of", lambda u: {})
+    monkeypatch.setattr(_app, "_venue_request_log", lambda *a, **k: logged.append(a))
+    monkeypatch.setattr(config, "NAME_LOOKUP", True, raising=False)
+
+
+FLAGSETS = [{}, {"CORE_V2": True}, {"NAME_MATCH_V2": True, "LOOKUP_GUARD": True},
+            {"LOOKUP_V3": True, "DID_YOU_MEAN": True, "DEAD_END_FIXES": True}, {"LOOKUP_NAME_FIXES": True, "VENUE_LOG": True}]
+
+
+@pytest.mark.parametrize("text", ["semi-inclusive ithaca", "semi-inclusive in rhinecliff", "raw spaces in asbury park",
+                                  "all inclusive Bushwick", "looking for semi inclusive near Saugerties"])
+@pytest.mark.parametrize("flags", FLAGSETS)
+@pytest.mark.parametrize("status", ["not_found", "dym", "choices", "unsure"])
+def test_type_term_without_a_confident_match_goes_to_the_model_and_logs_nothing(monkeypatch, text, flags, status):
+    on(monkeypatch)
+    for k, v in flags.items():
+        monkeypatch.setattr(config, k, v, raising=False)
+    logged = []
+    _lookup_world(monkeypatch, status, logged)
+    out = _app._lookup_fast("tok", {"id": 7}, text)
+    assert out is None and logged == []
+
+
+def test_a_confident_match_on_a_real_name_with_type_words_still_returns_the_venue(monkeypatch):
+    on(monkeypatch)
+    row = {"vendor_id": "V9", "name": "The Raw Space Brooklyn", "state": "New York", "category": "Venue", "google_name": ""}
+    for status in ("found", "best"):
+        monkeypatch.setattr(_app, "_find_and_price", lambda q, token, full, prefer, s=status: {
+            "status": s, "matches": [row], "near": [], "vendor_kind": "Venue"})
+        monkeypatch.setattr(_app, "_gate", lambda *a, **k: (True, True, [], False, False, {}))
+        monkeypatch.setattr(_xano, "beta_member", lambda u: True)
+        monkeypatch.setattr(_xano, "profile_of", lambda u: {})
+        monkeypatch.setattr(config, "NAME_LOOKUP", True, raising=False)
+        called = []
+        monkeypatch.setattr(_app, "_price_or_none", lambda *a, **k: called.append(1) or None, raising=False)
+        try:
+            out = _app._lookup_fast("tok", {"id": 7}, "The Raw Space Brooklyn")
+        except Exception:
+            out = "reached the venue branch"          # past the hand-off point: the fake world stops further in
+        assert out is not None
+
+
+def test_the_hand_off_is_off_with_either_flag_off(monkeypatch):
+    logged = []
+    _lookup_world(monkeypatch, "not_found", logged)
+    monkeypatch.setattr(config, "BUDGET_SHARE", True)               # REC_STATED_GUESTS still off
+    try:
+        out = _app._lookup_fast("tok", {"id": 7}, "semi-inclusive ithaca")
+    except Exception:
+        out = "reached the miss branch"
+    assert out is not None
+
+
+def test_no_hand_written_neighbourhood_list_remains():
+    assert not hasattr(lookup, "_NEIGHBOURHOODS")
+
+
+# ---------------------------------------------------------------- round 4: minimum note attachment
+def test_the_skip_needs_the_figure_in_any_form_and_wording_that_it_applies_instead():
+    for said in ("Venue V1 is about $23,000; its $18,000 minimum replaces $14,000 of food.",
+                 "Venue V1: the $18k minimum applies, not the per-person total.",
+                 "Venue V1: 18,000 dollars is the higher of the two, so food is not added on top.",
+                 "At Venue V1 you'd pay the minimum of $18,000, not the per-person figure."):
+        assert agent._attach_minimum_notes(said, [_card()]) == said, said
+
+
+def test_a_bare_minimum_mention_does_not_count():
+    said = "Venue V1 is about $23,000. Check the $18,000 minimum before you book."
+    assert "Food and drink comes to" in agent._attach_minimum_notes(said, [_card()])
+    other = "Venue V1 is about $23,000. Its minimum replaces something, the venue says."
+    assert "Food and drink comes to" in agent._attach_minimum_notes(other, [_card()])
+
+
+@pytest.mark.parametrize("stated", ["$23,000", "$23k", "about $23,000", "$22.8k", "$23,400"])
+def test_the_total_is_not_repeated_when_stated_within_two_percent(stated):
+    out = agent._attach_minimum_notes("Venue V1 comes to %s. Want more?" % stated, [_card()])
+    assert "About $23,000" not in out and "Food and drink comes to" in out
+
+
+def test_the_total_is_added_when_far_from_the_figure_stated():
+    out = agent._attach_minimum_notes("Venue V1 comes to about $19,000. Want more?", [_card()])
+    assert "About $23,000 for 100 guests" in out
+
+
+def test_a_list_reply_gets_the_note_after_the_list_and_before_the_closing_question():
+    body = "Here are two:\n- Venue V1, $23,000\n- Venue V2, $25,000\nWant me to narrow by month?"
+    out = agent._attach_minimum_notes(body, [_card()])
+    assert out.startswith("Here are two:") and out.endswith("Want me to narrow by month?")
+    assert out.index("- Venue V2") < out.index("Food and drink comes to") < out.index("Want me to narrow")
+    assert out.split("\n\n")[-2].startswith("For Venue V1:")
+
+
+def test_a_closing_question_sharing_the_last_line_is_split_off():
+    out = agent._attach_minimum_notes("Line one.\nVenue V2 is close by. Want Fridays?", [_card()])
+    assert out.endswith("Want Fridays?") and out.index("Food and drink") < out.index("Want Fridays?")
+    assert out.index("Venue V2 is close by.") < out.index("For Venue V1:")
+
+
+def test_abbreviations_do_not_split_sentences():
+    out = agent._attach_minimum_notes("Venue V1 is near St. James and Mt. Kisco. Want Fridays?", [_card()])
+    assert "near St. James and Mt. Kisco." in out and out.endswith("Want Fridays?")
+    assert agent._split_sentences("Go to St. Louis. Then Mt. Hood.") == ["Go to St. Louis.", "Then Mt. Hood."]
+
+
+def test_no_closing_question_puts_the_note_last_as_its_own_paragraph():
+    out = agent._attach_minimum_notes("Venue V1 is a fit.\n\nIt seats 200.", [_card()])
+    assert out.endswith("it is not added.") and out.split("\n\n")[-1].startswith("For Venue V1:")
+    mid_q = agent._attach_minimum_notes("Want Fridays? It seats 200.", [_card()])
+    assert mid_q.startswith("Want Fridays? It seats 200.") and mid_q.split("\n\n")[-1].startswith("For Venue V1:")
+
+
+def test_figures_parser():
+    assert agent._figures("$18,000 and $18k and 18,000 dollars and $9.4k and 18000 and 12 guests") == [18000, 18000, 18000, 9400, 18000]
