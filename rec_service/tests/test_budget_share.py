@@ -420,7 +420,7 @@ def test_the_reply_gets_the_line_when_the_model_left_it_out_and_not_when_it_wrot
         "lines": [{"line": "Rental fee", "source": "venue", "vs_market": "typical", "amount": 5000, "pct": None, "detail": ""}]})
     on(monkeypatch)
     res, _ = w["run"]([("search_venues", {"states": ["New York"]}),
-                       present(["V1"], msg="Venue V1 is a fit.\n\nWant me to look at Fridays?")], ask="venues")
+                       present(["V1"], msg="Venue V1 is a fit, with a $5,000 rental fee.\n\nWant me to look at Fridays?")], ask="venues")
     assert re.search(r"For Venue V1: About \$30,000 for 100 guests before tax and gratuity\. " + NOTE_RX, res["text"])
     assert res["text"].endswith("Want me to look at Fridays?") and res["text"].count("minimum here") == 1
     said = "Venue V1: $100 x 100 guests is $10,000, but its $20,000 food and drink minimum replaces that, not both."
@@ -506,16 +506,16 @@ def _card(**kw):
 
 
 def test_appended_note_carries_the_all_in_estimate_and_sits_before_the_closing_question():
-    one_par = "Venue V1 is a fit. Want me to look at Fridays?"
+    one_par = "Venue V1 is a fit at about $19,000. Want me to look at Fridays?"
     out = agent._attach_minimum_notes(one_par, [_card()])
     assert out.index("About $23,000") < out.index("Food and drink comes to") < out.index("Want me to look at Fridays?")
-    assert out.endswith("Want me to look at Fridays?") and out.startswith("Venue V1 is a fit. For Venue V1:")
-    two_par = agent._attach_minimum_notes("Venue V1 is a fit.\n\nWant me to look at Fridays?", [_card()])
+    assert out.endswith("Want me to look at Fridays?") and out.startswith("Venue V1 is a fit at about $19,000. For Venue V1:")
+    two_par = agent._attach_minimum_notes("Venue V1 is a fit at $19,000.\n\nWant me to look at Fridays?", [_card()])
     assert two_par.endswith("\n\nWant me to look at Fridays?") and "\n\nFood" not in two_par.split("Want me")[0][-10:]
-    no_q = agent._attach_minimum_notes("Venue V1 is a fit.", [_card()])
+    no_q = agent._attach_minimum_notes("Venue V1 is a fit at $19,000.", [_card()])
     assert no_q.endswith("it is not added.")
     only_q = agent._attach_minimum_notes("Want me to look at Fridays?", [_card()])
-    assert only_q.endswith("Fridays?") and only_q.startswith("For Venue V1:")
+    assert only_q == "Want me to look at Fridays?"           # the venue is not in the reply: no note
 
 
 def test_estimate_is_not_repeated_when_the_reply_has_it_and_nothing_added_when_minimum_said():
@@ -673,9 +673,9 @@ def test_a_list_reply_gets_the_note_after_the_list_and_before_the_closing_questi
 
 
 def test_a_closing_question_sharing_the_last_line_is_split_off():
-    out = agent._attach_minimum_notes("Line one.\nVenue V2 is close by. Want Fridays?", [_card()])
+    out = agent._attach_minimum_notes("Line one.\nVenue V1 is close by at $19,000. Want Fridays?", [_card()])
     assert out.endswith("Want Fridays?") and out.index("Food and drink") < out.index("Want Fridays?")
-    assert out.index("Venue V2 is close by.") < out.index("For Venue V1:")
+    assert out.index("close by at $19,000.") < out.index("For Venue V1:")
 
 
 def test_abbreviations_do_not_split_sentences():
@@ -685,11 +685,97 @@ def test_abbreviations_do_not_split_sentences():
 
 
 def test_no_closing_question_puts_the_note_last_as_its_own_paragraph():
-    out = agent._attach_minimum_notes("Venue V1 is a fit.\n\nIt seats 200.", [_card()])
+    out = agent._attach_minimum_notes("Venue V1 is a fit at $19,000.\n\nIt seats 200.", [_card()])
     assert out.endswith("it is not added.") and out.split("\n\n")[-1].startswith("For Venue V1:")
-    mid_q = agent._attach_minimum_notes("Want Fridays? It seats 200.", [_card()])
-    assert mid_q.startswith("Want Fridays? It seats 200.") and mid_q.split("\n\n")[-1].startswith("For Venue V1:")
+    mid_q = agent._attach_minimum_notes("Venue V1 is $19,000. Want Fridays? It seats 200.", [_card()])
+    assert mid_q.startswith("Venue V1 is $19,000. Want Fridays? It seats 200.") and mid_q.split("\n\n")[-1].startswith("For Venue V1:")
 
 
 def test_figures_parser():
     assert agent._figures("$18,000 and $18k and 18,000 dollars and $9.4k and 18000 and 12 guests") == [18000, 18000, 18000, 9400, 18000]
+
+
+# ---------------------------------------------------------------- round 5 (first real-data run)
+def _card2(name, total, label=None):
+    return {"name": name, "estimate_total": total, "estimate_label": label or "About $%s for 100 guests before tax and gratuity" % format(total, ","),
+            "food_minimum_note": bs.minimum_note(140, 100, 18000)}
+
+
+def test_the_couples_own_limit_is_not_taken_for_the_venues_total():
+    body = "I searched against $25,000. Venue V1 comes to about $19,000 with food. Want Fridays?"
+    out = agent._attach_minimum_notes(body, [_card2("Venue V1", 24800)])
+    assert "About $24,800 for 100 guests" in out            # $25,000 is within 2% of 24,800 but sits in another sentence
+    tied = agent._attach_minimum_notes("Venue V1 comes to about $25,000. Want Fridays?", [_card2("Venue V1", 24800)])
+    assert "About $24,800" not in tied                       # in its own sentence, within 2%: the total is already stated
+
+
+def test_a_list_item_is_the_venues_own_unit():
+    body = "Limit: $25,000.\n- Venue V1: $24,900 all in\n- Venue V2: $20,000"
+    out = agent._attach_minimum_notes(body, [_card2("Venue V1", 24800)])
+    assert "About $24,800" not in out and "Food and drink comes to" in out
+
+
+def test_a_venue_named_in_passing_or_without_a_price_gets_no_note():
+    body = "Venue V1 and Venue V2 are both in Brooklyn. Venue V2 comes to $20,000. Want Fridays?"
+    out = agent._attach_minimum_notes(body, [_card2("Venue V1", 24800), _card2("Venue V2", 20000)])
+    assert "For Venue V1" not in out and "For Venue V2" in out
+    assert agent._attach_minimum_notes("Venue V1 is lovely.", [_card2("Venue V1", 24800)]) == "Venue V1 is lovely."
+
+
+def test_a_leading_the_is_optional_and_two_notes_make_one_paragraph_and_a_third_is_left_out():
+    body = ("The Beekman comes to $20,000. Venue V2 comes to $21,000. Venue V3 comes to $22,000.\n\nWant Fridays?")
+    cards = [_card2("The Beekman", 20100), _card2("Venue V2", 30000), _card2("Venue V3", 30000)]
+    out = agent._attach_minimum_notes(body, cards)
+    para = [p for p in out.split("\n\n") if p.startswith("For ")]
+    assert len(para) == 1 and para[0].count("For ") == 2 and "For Venue V3" not in out
+    assert "About $20,100" not in out and out.endswith("Want Fridays?")
+
+
+def test_the_search_row_says_a_rental_fee_is_not_a_total_with_both_flags(w, monkeypatch):
+    on(monkeypatch)
+    monkeypatch.setattr(estimate, "compute", lambda *a, **k: None)          # a venue with no all-in total
+    w["run"]([("search_venues", {"states": ["New York"]}), present(["V1"], msg="x")], ask="v")
+    rows = _search_result(w["log"])["venues"]
+    nt = [v for v in rows if "total_not_known" in v]
+    assert nt and all(not (v.get("pricing") or {}).get("estimate") for v in nt)
+    assert "RENTAL FEE ONLY" in nt[0]["total_not_known"] and "as if it were a total" in nt[0]["total_not_known"]
+
+
+def test_a_row_with_a_total_carries_no_total_note(w, monkeypatch):
+    on(monkeypatch)
+    w["run"]([("search_venues", {"states": ["New York"]}), present(["V1"], msg="x")], ask="v")
+    rows = _search_result(w["log"])["venues"]
+    assert any((v.get("pricing") or {}).get("estimate") for v in rows) and all("total_not_known" not in v for v in rows)
+
+
+def test_the_search_row_has_no_total_note_with_the_flags_off(w):
+    w["run"]([("search_venues", {"states": ["New York"]}), present(["V1"], msg="x")], ask="v")
+    assert all("total_not_known" not in v for v in _search_result(w["log"])["venues"])
+
+
+def test_end_with_question_cases():
+    ask = bs.ask_line(15000)
+    assert agent._end_with_question("Here are venues.", ask) == ("Here are venues.\n\n" + ask, True)
+    kept = "Here are venues.\n\nIs $15,000 your whole wedding budget, or just the venue fee?"
+    assert agent._end_with_question(kept, ask) == (kept, False)
+    swapped, added = agent._end_with_question("Here are venues. Want Fridays?", ask)
+    assert added and swapped.endswith(ask) and "Fridays" not in swapped and swapped.startswith("Here are venues.")
+    assert agent._end_with_question("", ask) == (ask, True)
+
+
+def test_unclear_amount_reply_always_ends_with_the_one_question(w, monkeypatch):
+    on(monkeypatch)
+    res, _ = w["run"]([("search_venues", {"states": ["New York"], "budget_amount": 15000, "budget_covers": "unclear"}),
+                       present(["V1"], msg="Here is a venue near your budget.")], ask="our budget is like 15")
+    assert res["text"].endswith(bs.ask_line(15000)) and res["text"].count("?") == 1
+    res2, _ = w["run"]([("search_venues", {"states": ["New York"], "budget_amount": 15000, "budget_covers": "unclear"}),
+                        present(["V1"], msg="Here is a venue.\n\n" + bs.ask_line(15000))], ask="our budget is like 15")
+    assert res2["text"].count(bs.ask_line(15000)) == 1
+    res3, _ = w["run"]([("search_venues", {"states": ["New York"], "budget_amount": 15000, "budget_covers": "whole_wedding"}),
+                        present(["V1"], msg="Here is a venue.")], ask="our whole budget is 15000")
+    assert "whole wedding budget, just the venue fee" not in res3["text"]
+
+
+def test_no_question_is_forced_with_the_flags_off(w, monkeypatch):
+    res, _ = w["run"]([("search_venues", {"states": ["New York"]}), present(["V1"], msg="Here is a venue.")], ask="x")
+    assert res["text"] == "Here is a venue."

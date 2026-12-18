@@ -445,31 +445,80 @@ def _split_sentences(line):
     return out
 
 
+_ASK_WORDS = re.compile(r"whole wedding|venue fee|venue plus food|just the venue|food and drink", re.I)
+
+
+def _end_with_question(text, ask):
+    """REC_BUDGET_SHARE: a stated amount whose meaning is unclear (budget_covers "unclear") gets ONE question at the end of the reply.
+    Already there (the last sentence is a question about what the amount covers): untouched. Another closing question: replaced by
+    this one (a reply asks one thing). None: this question is the last paragraph. Returns (text, added)."""
+    body = str(text or "").rstrip()
+    if not body:
+        return ask, True
+    lines = body.split("\n")
+    sents = _split_sentences(lines[-1])
+    last = sents[-1].rstrip()
+    if last.endswith("?") and _ASK_WORDS.search(last):
+        return text, False
+    if last.endswith("?"):
+        head = " ".join(sents[:-1]).strip()
+        pieces = ["\n".join(lines[:-1]).rstrip(), head, ask]
+        return "\n\n".join(x for x in pieces if x), True
+    return body + "\n\n" + ask, True
+
+
+_LISTLINE = re.compile(r"^\s*(?:[-*\u2022]|\d+[.)])\s+")
+
+
+def _venue_units(body, name):
+    """The parts of a reply that are ABOUT one venue: each sentence that holds its name (with or without a leading "The"), or the
+    whole line when it is a list item. A figure counts as that venue's only when it sits in one of these."""
+    n = str(name or "").strip().lower()
+    short = n[4:] if n.startswith("the ") else n
+    out = []
+    for line in str(body or "").split("\n"):
+        low = line.lower()
+        if not n or (n not in low and short not in low):
+            continue
+        if _LISTLINE.match(line):
+            out.append(line)
+        else:
+            out.extend(x for x in _split_sentences(line) if n in x.lower() or short in x.lower())
+    return out
+
+
 def _attach_minimum_notes(text, cards):
-    """REC_BUDGET_SHARE: for each shown venue whose food and drink minimum decides its total, the one-line explanation is in the
-    reply. Skipped for a venue only when the reply already explains it: its minimum figure (any common form) together with wording
-    that the minimum applies INSTEAD of the per-person total. A bare "check the $6,000 minimum" does not count. The venue's all-in
-    estimate is added only when the reply does not already state it (within 2%). Placement: before the closing question - the last
-    sentence, when it ends in "?" - after any list, never at the top; with no closing question, as the last paragraph."""
+    """REC_BUDGET_SHARE: the one-line explanation of a food and drink minimum, added by code for a venue ONLY when the reply presents
+    that venue with a price (a figure in a sentence or list item that names it - never one named in passing), at most two venues,
+    joined into one short paragraph. Skipped for a venue when the reply already explains it: its minimum figure (any common form)
+    in its own sentence together with wording that the minimum applies INSTEAD of the per-person total. The venue's all-in estimate
+    is added only when no figure within 2% of it sits in that venue's own sentences (the couple's budget or limit never counts).
+    Placement: before the closing question (the last sentence, when it ends in "?"), after any list, never at the top; with no closing
+    question, as the last paragraph."""
     body = str(text or "").rstrip()
     add = []
     for c in cards or []:
+        if len(add) == 2:
+            break
         note = (c or {}).get("food_minimum_note")
         m = re.search(r"venue's (\$[\d,]+) minimum", note or "")
         if not (note and m):
             continue
+        units = " ".join(_venue_units(body, c.get("name")))
+        if not _figures(units):
+            continue                                         # named in passing, or not priced in the reply: no note
         minimum = float(m.group(1).replace("$", "").replace(",", ""))
-        if _states_figure(body, minimum, 0.005) and _APPLIES.search(body):
+        if _states_figure(units, minimum, 0.005) and _APPLIES.search(units):
             continue
         parts = []
         label, tot = (c or {}).get("estimate_label"), (c or {}).get("estimate_total")
-        if label and not _states_figure(body, tot, 0.02):
+        if label and not _states_figure(units, tot, 0.02):
             parts.append(str(label).rstrip(".") + ".")
         parts.append(note)
         add.append("For %s: %s" % (c.get("name") or "this venue", " ".join(parts)))
     if not add:
         return text
-    extra = "\n\n".join(add) if len(add) > 1 else add[0]
+    extra = " ".join(add)
     lines = body.split("\n")
     last = lines[-1]
     sents = _split_sentences(last)
@@ -479,7 +528,7 @@ def _attach_minimum_notes(text, cards):
     head_last = " ".join(sents[:-1]).strip()
     before = "\n".join(lines[:-1]).rstrip()
     if len(lines) == 1 and head_last:                       # a one-paragraph reply: inline, before the question
-        return head_last + " " + extra.replace("\n\n", " ") + " " + q
+        return head_last + " " + extra + " " + q
     pieces = [x for x in (before, head_last, extra, q) if x]
     return "\n\n".join(pieces)
 
@@ -1736,6 +1785,7 @@ def run(token, user, paid, messages, profile_override=None, memory_notes=None, o
         if share_on and not light:
             # REC_BUDGET_SHARE: the model read what the amount means; the code does the arithmetic (budget_share.resolve)
             bres = budget_share.resolve(budget_amount, budget_covers, bud["amount"], bud["kind"])
+            bud["ask"] = bres["ask"] if bres["kind"] == "unclear" else ""     # the reply must end with this one question (enforced in run)
             if bres["amount"]:
                 bud.update(amount=bres["amount"], kind=bres["kind"])
             if bres["venue_fee_limit"]:
@@ -1942,6 +1992,10 @@ def run(token, user, paid, messages, profile_override=None, memory_notes=None, o
                 row["venue_fee_range"] = "rental not in this venue's PDF"
             if i < len(prices) and prices[i]:
                 row["pricing"] = prices[i]
+            if share_on and not light and not (v.get("estimate_total") or ((row.get("pricing") or {}).get("estimate") or {}).get("total_before_tax_and_gratuity")):
+                row["total_not_known"] = ("No all-in total is known for this venue: its venue_fee_range is the RENTAL FEE ONLY, "
+                                          "not a total. Never compare it with the couple's budget or the set-aside figure as if it "
+                                          "were a total; say the total is not known and give the rental fee as the rental fee.")
             if v.get("budget_fit"):
                 row["budget_fit"] = v["budget_fit"]   # REC_FREE_BUDGET_FIT: a verdict word, never a figure
             if max_total and (v.get("estimate_total") or 0) > max_total:   # a venue the couple named, shown anyway
@@ -3323,6 +3377,10 @@ def run(token, user, paid, messages, profile_override=None, memory_notes=None, o
         if _fr_review:
             usage["price_framing_for_review"] = _fr_review      # recorded only: this guard never changes the reply
         text = _attach_minimum_notes(text, cards)
+        if bud.get("ask"):
+            text, _asked = _end_with_question(text, bud["ask"])
+            if _asked:
+                usage["unclear_budget_question_added"] = True
     result = {"text": text, "cards": cards, "chips": chips_out, "sources": final.get("sources") or [],
               **({"chip_ids": usage.get("chip_ids") or [], "closing_kind": usage.get("closing_kind") or "", "v2_diag": usage.get("v2_diag") or {}} if config.CORE_V2 else {}),
               "more_cards": more_cards(pool, {**extra, **seen}, cards, prior),
