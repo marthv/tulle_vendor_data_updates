@@ -259,6 +259,15 @@ def _share(out, total, budget):
         out["share_of_budget_pct"] = round(100.0 * total / budget)
 
 
+def minimum_line(e):
+    """The one-line explanation when the venue's food and drink MINIMUM is what decides its total, else ''. Worded to read
+    naturally once for the venue it belongs to; the code attaches it wherever that venue's total is returned."""
+    for l in (e or {}).get("lines") or []:
+        if l.get("item") == "Food and drink" and l.get("minimum_applies") and not l.get("minimum_only") and l.get("per_guest"):
+            return budget_share.minimum_note(l["per_guest"], l.get("guests"), l.get("minimum"))
+    return ""
+
+
 def summary(e, budget=0):
     """The short version a search row carries (the model quotes these figures, it doesn't compute them)."""
     if not e:
@@ -271,9 +280,9 @@ def summary(e, budget=0):
     if any(l.get("minimum_only") for l in e.get("lines") or []):
         out["food_is_only_the_minimum"] = "The PDF gives a food minimum and no per-guest price: say food may cost more."
     if config.budget_share_on():    # the minimum is what decides -> ONE line, and it is never added on top
-        for l in e.get("lines") or []:
-            if l.get("item") == "Food and drink" and l.get("minimum_applies") and not l.get("minimum_only") and l.get("per_guest"):
-                out["food_minimum_decides"] = budget_share.minimum_note(l["per_guest"], l.get("guests"), l.get("minimum"))
+        note = minimum_line(e)
+        if note:
+            out["food_minimum_decides"] = note
     if budget:
         _share(out, e["total_before_tax_and_gratuity"], budget)
     if e.get("priced_at_guest_minimum"):

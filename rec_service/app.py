@@ -1408,6 +1408,8 @@ def _lookup_fast(token, user, text, last_assistant="", chat_id=0, tracker=None, 
                 text_out += " It's outside %s, where you're planning - tell me if you meant a different one." % where
         if full and card.get("estimate_label"):
             text_out += " %s." % card["estimate_label"]
+            if config.budget_share_on() and card.get("food_minimum_note"):
+                text_out += " %s" % card["food_minimum_note"]
         verdict = (p or {}).get("verdict") or ""
         if verdict and (full or (access and not agent._DIGITS.search(verdict))):
             text_out += " " + verdict.rstrip(".") + "."

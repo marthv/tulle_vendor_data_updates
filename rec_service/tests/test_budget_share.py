@@ -262,7 +262,7 @@ def test_whole_wedding_is_searched_against_half_of_it(w, monkeypatch):
     b = r["budget_share"]
     assert (b["covers"], b["amount_stated"], b["searched_against"], b["fit_within_it"], b["over_it"]) == ("whole_wedding", 50000, 25000, 2, 1)
     assert "$50,000" in b["say_this"] and "$25,000" in b["say_this"] and "starting point" in b["say_this"]
-    assert "Never say the budget is impossible" in b["if_few"] and "guest count" in b["if_few"]
+    assert "Never say the budget is impossible" in b["if_few"] and "fewer guests" in b["if_few"]
 
 
 def test_nothing_changes_with_either_flag_off(w, monkeypatch):
@@ -385,3 +385,128 @@ def test_no_budget_text_in_what_the_model_is_given_with_the_flags_off(w, monkeyp
     kw, _ = _tools_given(w, monkeypatch)
     blob = json.dumps(kw["messages"]) + json.dumps(kw["system"])
     assert "budget_covers" not in blob and "BUDGET INPUTS" not in blob
+
+
+# ---------------------------------------------------------------- fix 1: the code attaches the minimum line
+MININP = {"rental": 5000, "pp_fb": 100, "fb_min": 20000, "service_pct": 20}      # at 100 guests the $20,000 minimum decides
+NOTE_RX = r"\$100 per person x 100 guests is \$10,000, below the venue's \$20,000 food and drink minimum"
+
+
+def test_minimum_line_helper():
+    assert re.search(NOTE_RX, estimate.minimum_line(estimate.compute(MININP, 100)))
+    assert estimate.minimum_line(estimate.compute(MININP, 250)) == "" and estimate.minimum_line(None) == ""
+
+
+def test_the_card_and_the_search_row_carry_the_note_only_with_both_flags(w, monkeypatch):
+    import xano
+    monkeypatch.setattr(xano, "venue_pricing", lambda tok, vid, paid: {
+        "guest_minimum": 0, "verdict": "", "headline": "", "source_note": "", "cost_inputs": MININP,
+        "lines": [{"line": "Rental fee", "source": "venue", "vs_market": "typical", "amount": 5000, "pct": None, "detail": ""}]})
+    w["run"]([("search_venues", {"states": ["New York"]}), present(["V1"], msg="Venue V1 looks good. Want more?")], ask="venues")
+    r = _search_result(w["log"])
+    assert all("food_minimum_note" not in v for v in r["venues"])
+    on(monkeypatch)
+    res, _ = w["run"]([("search_venues", {"states": ["New York"]}), present(["V1"], msg="Venue V1 looks good.")], ask="venues")
+    row = next(v for v in _search_result(w["log"])["venues"] if v["vendor_id"] == "V1")
+    assert re.search(NOTE_RX, row["food_minimum_note"]) and "food_minimum_decides" in row["pricing"]["estimate"]
+    card = res["cards"][0]
+    assert re.search(NOTE_RX, card["food_minimum_note"])
+
+
+def test_the_reply_gets_the_line_when_the_model_left_it_out_and_not_when_it_wrote_it(w, monkeypatch):
+    import xano
+    monkeypatch.setattr(xano, "venue_pricing", lambda tok, vid, paid: {
+        "guest_minimum": 0, "verdict": "", "headline": "", "source_note": "", "cost_inputs": MININP,
+        "lines": [{"line": "Rental fee", "source": "venue", "vs_market": "typical", "amount": 5000, "pct": None, "detail": ""}]})
+    on(monkeypatch)
+    res, _ = w["run"]([("search_venues", {"states": ["New York"]}),
+                       present(["V1"], msg="Venue V1 is a fit.\n\nWant me to look at Fridays?")], ask="venues")
+    assert re.search(r"For Venue V1: " + NOTE_RX, res["text"])
+    assert res["text"].endswith("Want me to look at Fridays?") and res["text"].count("food and drink minimum") == 1
+    said = "Venue V1: $100 x 100 guests is $10,000, but its $20,000 food and drink minimum is what you'd pay, not both."
+    res2, _ = w["run"]([("search_venues", {"states": ["New York"]}), present(["V1"], msg=said)], ask="venues")
+    assert res2["text"] == said                                              # already said: nothing added
+
+
+def test_the_reply_gets_nothing_added_with_the_flags_off(w, monkeypatch):
+    res, _ = w["run"]([("search_venues", {"states": ["New York"]}), present(["V1"], msg="Venue V1 is a fit.")], ask="venues")
+    assert res["text"] == "Venue V1 is a fit." and "food_minimum_note" not in res["cards"][0]
+
+
+def test_lookup_text_carries_the_note(monkeypatch):
+    import app
+    src = open(app.__file__, encoding="utf-8").read()
+    assert 'card.get("food_minimum_note")' in src and "config.budget_share_on()" in src.split('card.get("food_minimum_note")')[0][-200:]
+
+
+# ---------------------------------------------------------------- fix 2: filler is tolerated, names are not swallowed
+@pytest.mark.parametrize("text", ["semi inclusive please", "looking for semi-inclusive", "show me raw space options near me",
+                                  "any all-inclusive places in Texas", "I'd like semi-inclusive", "find semi-inclusive venues",
+                                  "The semi-inclusive ones please", "Semi inclusive venues in New York City"])
+def test_filler_around_a_venue_type_is_still_type_only(text):
+    assert bs.is_venue_type_only(text, PLACES)
+
+
+@pytest.mark.parametrize("text", ["The Raw Space Brooklyn", "The Raw Space", "Raw Space Brooklyn", "the raw space brooklyn",
+                                  "Raw Space Studios", "Oheka all inclusive", "Madonna Inn semi-inclusive",
+                                  "semi-inclusive Hudson Barn", "please show me The Semi Inclusive Hall"])
+def test_a_name_word_beyond_type_filler_joiners_and_places_is_a_name(text):
+    assert not bs.is_venue_type_only(text, PLACES)
+
+
+def test_the_guard_in_lookup_and_the_log_follow_it(monkeypatch):
+    import app
+    import xano
+    on(monkeypatch)
+    for t in ("semi inclusive please", "looking for semi-inclusive"):
+        assert lookup.detect(t) is None and lookup.non_venue_name(t)
+    sent = []
+    monkeypatch.setattr(xano, "mp_track", lambda *a, **k: sent.append(a))
+    app._venue_request_log({"id": 1}, "semi inclusive please", "", "semi inclusive please", 1, [])
+    assert sent == []
+    app._venue_request_log({"id": 1}, "The Raw Space Brooklyn", "", "The Raw Space Brooklyn", 1, [])
+    assert len(sent) == 1                                                    # a venue-style name is still logged as a miss
+    assert not lookup.non_venue_name("The Raw Space Brooklyn")
+
+
+# ---------------------------------------------------------------- fix 3: small budgets and framing
+def test_nothing_fits_requires_the_one_explicit_lever_sentence_and_no_raise():
+    n = bs.levers_note(0, 3)
+    assert "MUST include one explicit sentence" in n
+    for lever in ("fewer guests", "a different day or month", "a nearby area", "a different venue type"):
+        assert lever in n
+    assert "never suggest raising it" in n and "impossible" in n
+    few = bs.levers_note(1, 2)
+    assert "MUST" not in few and "never suggest raising it" in few
+
+
+def test_the_result_carries_that_instruction_when_nothing_fits(w, monkeypatch):
+    on(monkeypatch)
+    w["run"]([("search_venues", {"states": ["New York"], "budget_amount": 30000, "budget_covers": "whole_wedding"}),
+              present(["V1", "V3", "V2"])], ask="x")
+    b = _search_result(w["log"])["budget_share"]
+    assert b["fit_within_it"] == 0 and "MUST include one explicit sentence" in b["if_few"]
+
+
+@pytest.mark.parametrize("bad", ["This is the best value in town.", "It's the best deal we have.", "A great deal for the area.",
+                                 "The most elegant venue on the list.", "It is a steal.", "The nicest of the three."])
+def test_framing_sentences_are_dropped(bad):
+    out, dropped = bs.drop_framing("Venue V1 seats 200. %s Want to see Fridays?" % bad)
+    assert bad not in out and dropped == [bad] and "seats 200" in out and "Fridays?" in out
+
+
+def test_framing_guard_leaves_plain_replies_and_never_empties_one():
+    plain = "Venue V1 seats 200 and costs about $18,000 for 100 guests."
+    assert bs.drop_framing(plain) == (plain, [])
+    only = "This is the best value."
+    assert bs.drop_framing(only) == (only, [])
+
+
+def test_the_framing_guard_runs_only_with_both_flags(w, monkeypatch):
+    msg = "Venue V1 seats 200. This is the best value in town."
+    res, _ = w["run"]([("search_venues", {"states": ["New York"]}), present(["V1"], msg=msg)], ask="v")
+    assert "best value" in res["text"]
+    on(monkeypatch)
+    res, _ = w["run"]([("search_venues", {"states": ["New York"]}), present(["V1"], msg=msg)], ask="v")
+    assert "best value" not in res["text"] and "seats 200" in res["text"]
+    assert "best value" in agent.BUDGET_SHARE_RULES and "most " in agent.BUDGET_SHARE_RULES

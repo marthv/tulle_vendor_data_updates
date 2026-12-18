@@ -277,6 +277,8 @@ BUDGET_SHARE_RULES = (
     "statement wins; for a range pass the top of it and say you did. If you cannot tell whether an amount is the whole wedding, "
     "the venue fee, or venue plus food and drink, pass budget_covers \"unclear\" and ask the one question the result gives.\n"
     + budget_share.MINIMUM_RULE + "\n"
+    "- Never frame a price as a good or bad deal (\"best value\", \"best deal\", \"a steal\") and never call a venue \"the most "
+    "elegant\", \"the nicest\" or any other quality superlative the data does not hold.\n"
     "- Never tell a couple their budget is impossible, too low or unrealistic. Say what it CAN get, then which of guest count, day "
     "of the week and month, location or venue type would open more venues.\n"
     "- \"All-inclusive\", \"semi-inclusive\" and \"raw space\" are KINDS of venue, not venue names: filter on them with "
@@ -406,6 +408,27 @@ def stated_total_budget(text):
     return n
 
 
+def _attach_minimum_notes(text, cards):
+    """REC_BUDGET_SHARE: for each shown venue whose food and drink minimum decides its total, the one-line explanation is in the
+    reply. The model usually writes it; when the reply does not already say that venue's minimum figure, the code adds the
+    line for that venue, before a closing question when there is one."""
+    low = str(text or "").lower()
+    add = []
+    for c in cards or []:
+        note = (c or {}).get("food_minimum_note")
+        m = re.search(r"(\$[\d,]+) food and drink minimum", note or "")
+        if not (note and m) or (m.group(1) in str(text) and "minimum" in low):
+            continue
+        add.append("For %s: %s" % (c.get("name") or "this venue", note))
+    if not add:
+        return text
+    paras = [p for p in str(text or "").split("\n\n")]
+    extra = " ".join(add)
+    if paras and paras[-1].rstrip().endswith("?") and len(paras) > 1:
+        return "\n\n".join(paras[:-1] + [extra, paras[-1]])
+    return str(text or "").rstrip() + "\n\n" + extra
+
+
 def _misfit(p, guests, max_venue_fee, max_food_per_person, max_total=0):
     """Why a priced venue can't be shown for these limits (the left_out_for_minimums key), or None. A venue whose
     pricing failed (p None) has no known minimum or rental and is kept, as before."""
@@ -502,6 +525,10 @@ def _with_rental(v, p, guests=0, budget=0):
     if e:
         v = dict(v, estimate_label=estimate.label(e, budget), estimate_total=e["total_before_tax_and_gratuity"],
                  estimate_guests=e["guests"])
+        if config.budget_share_on():     # the code, not the model, attaches why the minimum is what you'd pay
+            note = estimate.minimum_line(e)
+            if note:
+                v["food_minimum_note"] = note
     return v
 
 
@@ -556,7 +583,7 @@ def price_band(v):
 def _light_card(v):
     band = price_band(v) if config.LIGHT_PRICE_BANDS else None
     out = {k: val for k, val in v.items()
-           if k not in ("venue_fee_range", "food_minimum", "estimate_label", "estimate_total", "estimate_guests")}
+           if k not in ("venue_fee_range", "food_minimum", "estimate_label", "estimate_total", "estimate_guests", "food_minimum_note")}
     if band:
         out["price_band"] = band
     return out
@@ -1852,6 +1879,8 @@ def run(token, user, paid, messages, profile_override=None, memory_notes=None, o
             row = {k: v.get(k) for k in ("vendor_id", "name", "state", "address", "venue_type",
                                          "max_capacity_seated", "venue_fee_range", "description",
                                          "distance_miles", "price_band") if k in v}
+            if share_on and not light and v.get("food_minimum_note"):
+                row["food_minimum_note"] = v["food_minimum_note"]   # say it once for this venue, in these words
             if not light and not any(row.get("venue_fee_range") or []):
                 # never read a 0 placeholder as "$0". Not for LIGHT (2026-11-07): its cards carry no rental at all,
                 # and every LIGHT venue was being described to the model as "rental not in this venue's PDF".
@@ -3234,6 +3263,11 @@ def run(token, user, paid, messages, profile_override=None, memory_notes=None, o
         usage["closing_kind"] = core_v2c.question_kind(core_v2c.closing_question(text))
         usage["core_kind"] = flags.get("core_kind")
         usage["core_steps"] = [s.get("id") for s in flags.get("core_steps") or []]
+    if share_on and not light:      # REC_BUDGET_SHARE + REC_STATED_GUESTS: price-framing sentences off, the minimum line attached by code
+        text, _framed = budget_share.drop_framing(text)
+        if _framed:
+            usage["price_framing_dropped"] = _framed
+        text = _attach_minimum_notes(text, cards)
     result = {"text": text, "cards": cards, "chips": chips_out, "sources": final.get("sources") or [],
               **({"chip_ids": usage.get("chip_ids") or [], "closing_kind": usage.get("closing_kind") or "", "v2_diag": usage.get("v2_diag") or {}} if config.CORE_V2 else {}),
               "more_cards": more_cards(pool, {**extra, **seen}, cards, prior),

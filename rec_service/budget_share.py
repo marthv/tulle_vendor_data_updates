@@ -16,7 +16,7 @@ import re
 
 SHARE = 0.50
 KINDS = ("whole_wedding", "venue_fee_only", "venue_food_drink", "unclear")
-LEVERS = ("guest count", "day of the week and month", "location", "venue type")
+LEVERS = ("fewer guests", "a different day or month", "a nearby area", "a different venue type")
 MIN_AMOUNT, MAX_AMOUNT = 500, 5000000        # an amount outside this is a typo or a guest count, not a budget
 
 
@@ -52,14 +52,19 @@ def ask_line(amount):
 
 
 def levers_note(shown=0, over=0):
-    """What to say when the figure leaves few or no venues: what it CAN get, then what would open more."""
+    """What to say when the figure leaves few or no venues: what it CAN get, then what would open more. Never 'impossible',
+    never 'raise the budget'. With nothing within the figure ONE explicit sentence naming the lever is required."""
     if shown is None:
         got = "what it can get, with real examples"
     else:
         got = ("%d venue%s fit" % (shown, "" if shown == 1 else "s")) if shown else "no venue fits yet"
-    return ("Say what this budget CAN get (%s). Then name what would open more, from: %s - e.g. a lower guest count, a Friday, "
-            "Sunday or off-peak month, a nearby area, or a restaurant, raw space or all-inclusive venue. Never say the budget is "
-            "impossible, too low or unrealistic." % (got, ", ".join(LEVERS)))
+    base = ("Say what this budget CAN get (%s). Never say the budget is impossible, too low or unrealistic, and never suggest "
+            "raising it. " % got)
+    if shown == 0:
+        return (base + "Nothing fits within it, so your reply MUST include one explicit sentence that names which of %s would "
+                "open more venues - e.g. \"A lower guest count or a Friday or off-peak month would open more\" - chosen from what "
+                "fits this couple, not a list of everything." % ", ".join(LEVERS))
+    return base + "Then name what would open more, from: %s." % ", ".join(LEVERS)
 
 
 def _amount(v):
@@ -102,8 +107,8 @@ def resolve(budget_amount, budget_covers, carried_amount=0, carried_kind=""):
 
 MINIMUM_RULE = ("FOOD AND DRINK MINIMUM: the venue charges whichever is HIGHER of (price per person x guests) and its food and "
                 "drink minimum - never both added together. The totals you are given already do this. When the minimum is what "
-                "decides, say so in ONE line (\"$X per person x N guests is $Y, below the venue's $Z minimum, so $Z is what you'd "
-                "pay\"). Never add the minimum on top of the per-person cost.")
+                "decides, the venue's figures carry food_minimum_note (also food_minimum_decides): say that line ONCE for that venue, in "
+                "those words (the code adds it for you if you leave it out). Never add the minimum on top of the per-person cost.")
 
 
 def minimum_note(pp, guests, minimum):
@@ -129,7 +134,13 @@ _TYPES = (
     ("All-Inclusive", re.compile(r"\b(?:all|fully)[\s-]*inclusive\b", re.I)),
     ("Raw Space", re.compile(r"\braw[\s-]+spaces?\b", re.I)),
 )
-_JOINERS = {"a", "an", "the", "in", "near", "at", "around", "for", "venue", "venues"}
+_JOINERS = {"in", "near", "around", "at", "of", "by", "within"}      # a place only counts after one of these
+_PLACE_TAIL = {"city", "county", "area", "region", "state", "town"}
+# Filler a person types around a venue type. Anything else is a name word and the text is looked up as a name.
+_FILLER = set(("a an the some any please pls plz thanks thank you looking look for show me find options option places place "
+               "spots spot venue venues ones one kind kinds type types style styles only just i'm im i we we're i'd we'd want "
+               "wants need needs like would love prefer interested check see list give us my can could with that are is be "
+               "to and or").split())
 
 
 def type_models(text):
@@ -138,13 +149,52 @@ def type_models(text):
 
 
 def is_venue_type_only(text, places=()):
-    """True when the text is just a venue type, optionally with joiners ('venues', 'in') and a place: 'semi-inclusive',
-    'Semi inclusive venues in New York City'. False when any other word is present: 'Oheka all inclusive' is a name."""
-    t = str(text or "")
+    """True when the text is just a venue type with filler around it ("semi inclusive please", "looking for semi-inclusive",
+    "show me raw space options near me") and optionally a place AFTER a joiner ("in New York City"). False when any other word
+    is present: "Oheka all inclusive" is a name. Two name-shaped cases are resolved as names: a text that opens with a
+    capitalised "The" before the type ("The Raw Space Brooklyn" - a venue-style title), and a place with no joiner before it
+    ("Raw Space Brooklyn" - a name with its town on the end, not "raw space in Brooklyn")."""
+    t = str(text or "").strip()
     if not type_models(t):
         return False
-    for _, rx in _TYPES:
-        t = rx.sub(" ", t)
+    if re.match(r"The\s", t) and any(m.group(0)[:1].isupper() for _, rx in _TYPES for m in [rx.search(t)] if m):
+        return False
     pl = set(w for p in places for w in re.sub(r"[^a-z0-9 ]+", " ", str(p).lower()).split())
-    words = [w for w in re.sub(r"[^a-z0-9' ]+", " ", t.lower()).split() if not w.isdigit()]
-    return all(w in _JOINERS or w in pl for w in words)
+    for _, rx in _TYPES:
+        t = rx.sub(" T ", t)
+    words = [w for w in re.sub(r"[^A-Za-z0-9' ]+", " ", t).split() if not w.isdigit()]
+    in_place = False
+    for w in words:
+        lw = w.lower()
+        if w == "T":
+            in_place = False
+        elif lw in _JOINERS:
+            in_place = True
+        elif lw in _FILLER:
+            pass
+        elif lw in pl or (in_place and lw in _PLACE_TAIL):
+            if not in_place:
+                return False          # a place with no joiner before it: a name with its town on the end
+        else:
+            return False
+    return True
+
+
+# ---- price framing and unsupported quality claims -------------------------------------------------------------------
+_FRAMING = re.compile(
+    r"\b(?:best|great|good|excellent|incredible)\s+(?:value|deal|bargain|price)\b|\bbargain\b|\ba steal\b|\bvalue for money\b|"
+    r"\bmost\s+(?:elegant|beautiful|romantic|stunning|luxurious|charming|gorgeous|impressive|prestigious)\b|"
+    r"\b(?:nicest|prettiest|finest|classiest)\b|\bbest (?:venue|choice|option|pick)\b", re.I)
+
+
+def drop_framing(text):
+    """(text, dropped_sentences): sentences that frame a price as a good or bad deal ("best value", "best deal") or make a
+    quality claim the data does not hold ("most elegant"). A reply that would be left empty is returned untouched."""
+    t = str(text or "")
+    kept, dropped = [], []
+    for par in t.split("\n"):
+        parts = re.split(r"(?<=[.!?])\s+(?=[A-Z$\"(0-9])", par) if par.strip() else [par]
+        for sent in parts:
+            (dropped if _FRAMING.search(sent) else kept).append(sent)
+    out = "\n".join(kept) if "\n" in t else " ".join(kept)
+    return (out, dropped) if out.strip() else (t, [])
