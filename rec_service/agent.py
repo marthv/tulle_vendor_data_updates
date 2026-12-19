@@ -299,6 +299,9 @@ BUDGET_SHARE_RULES = (
     + budget_share.MINIMUM_RULE + "\n"
     "- A comparison to a state figure (\"above the Texas typical\", \"below the state median\") must carry that figure and its scope from the State "
     "benchmarks in the same sentence, or not be made. When rows are not in price order, use estimate_rank_low_to_high for any \"lowest\" claim.\n"
+    "- When the couple asks whether a price is expensive, cheap, good, fair, normal or a deal, do NOT answer yes or no and do not grade it. Give "
+    "the venue's figure next to the state figure from the State benchmarks (the median and the middle-half range, with the numbers and their "
+    "scope), or say plainly that Tulle has no figure to compare it with, and leave the judgement to the couple.\n"
     "- Never frame a price as a good or bad deal (\"best value\", \"best deal\", \"a steal\") and never call a venue \"the most "
     "elegant\", \"the nicest\" or any other quality superlative the data does not hold.\n"
     "- Never tell a couple their budget is impossible, too low or unrealistic. Say what it CAN get, then which of guest count, day "
@@ -556,7 +559,11 @@ _ORD_BEFORE = re.compile(r"\b(?:is|comes|are)\s+(?:next|second|third)\b|\bnext(?
 _STATE_CMP = re.compile(r"\b(?:is|are|was|runs?|sits?|comes in)\s+(?:(?:well|far|much|slightly|a bit|a little|quite|somewhat|way|just)\s+)?"
                         r"(?:above|below|under|over|higher than|lower than|more than|less than|beyond)\s+(?:the\s+)?"
                         r"(?:(?:[A-Z][a-z]+(?:\s[A-Z][a-z]+)?|state|national|local|typical|usual)\s+)?(?:norm|normal|average|median|typical|usual|standard|benchmark)\b", re.I)
-_STATE_RATING = re.compile(r",?\s*(?:which|that)\s+(?:Tulle\s+)?(?:rates|rated|calls|considers|counts)\s+(?:as\s+|it\s+)?(?:typical|average|about average|above average|below average|normal)\s+(?:for|in)\s+[A-Z][\w ]*?(?=[.;,]|$)", re.I)
+_STATE_RATING = re.compile(
+    r",?\s*(?:(?:which|that)\s+(?:is\s+|Tulle\s+)?(?:rates\s+(?:as\s+|it\s+)?|rated\s+(?:as\s+)?|calls\s+|considers\s+|counts\s+)?|and\s+)?"
+    r"(?:about\s+|roughly\s+|fairly\s+|pretty\s+|quite\s+|above\s+|below\s+)?(?:typical|average|normal|in line)\s+(?:for|in|of|with)\s+(?:the\s+)?"
+    r"(?!(?:a|an|this|that|these|those|its|their|saturday|friday|sunday|monday|tuesday|wednesday|thursday|january|february|march|april|may|june|july|august|"
+    r"september|october|november|december)\b)(?-i:[A-Z])[\w ]*?(?=[.;,)]|$)", re.I)
 _FEE_SUBJECT = re.compile(r"\b(?:charge|fee|minimum|rate|tax|gratuity|deposit|rental|tip)s?\s*$", re.I)
 
 
@@ -601,6 +608,24 @@ def _neutral_chips(chips, states):
             c = "How does this compare with other venues in %s?" % where
         out.append(c)
     return out
+
+
+_PRICE_JUDGE_Q = re.compile(
+    r"\b(?:is|are|was|does|do)\s+(?:this|that|it|these|those|the (?:price|cost|total|rental|fee|minimum|charge))\b[^?]{0,50}?"
+    r"\b(?:expensive|cheap|pricey|(?:a )?(?:good|fair|great|bad|decent) (?:price|deal|value)|fair|reasonable|normal|high|low|a deal|worth it|overpriced|steep)\b", re.I)
+_YESNO_LEAD = re.compile(r"^\s*(?:yes|no|yeah|yep|nope|somewhat|not really|a bit|kind of|sort of|pretty much)\b[^.!?\n]{0,40}[.!?]\s*", re.I)
+
+
+def _neutral_price_lead(text, question, state=""):
+    """When the couple asks whether a price is expensive / cheap / good / fair / normal, a leading "Yes, somewhat." or "No." is replaced by a
+    neutral lead-in; the figures after it stay. Returns (text, changed)."""
+    if not _PRICE_JUDGE_Q.search(str(question or "")):
+        return text, False
+    m = _YESNO_LEAD.match(str(text or ""))
+    if not m:
+        return text, False
+    lead = "Here is how it compares with other venues in %s." % state if state else "Here is how it compares with other venues."
+    return lead + " " + str(text)[m.end():], True
 
 
 _FIG_NEXT = re.compile(r"\s*(?:at|of|:|-|,)?\s*(?:about|around|roughly|approximately)?\s*\$\d", re.I)
@@ -836,7 +861,7 @@ def _attach_minimum_notes(text, cards):
         if label and not _states_figure(units, tot, 0.02):
             parts.append(str(label).rstrip(".") + ".")
         parts.append(note)
-        add.append("For %s: %s" % (c.get("name") or "this venue", " ".join(parts)))
+        add.append("For %s: %s" % (" ".join(str(c.get("name") or "this venue").split()), " ".join(parts)))
     if not add:
         return text
     extra = " ".join(add)
@@ -3730,6 +3755,9 @@ def run(token, user, paid, messages, profile_override=None, memory_notes=None, o
         _orig_text = text
         text = _attach_minimum_notes(text, cards)
         text, _sc = _drop_figureless_state_comparisons(text)
+        text, _yn = _neutral_price_lead(text, last_user, states[0] if states else "")
+        if _yn:
+            usage["price_judgement_lead_replaced"] = True
         _jd = 0
         for _c in cards:
             if isinstance(_c.get("reason"), str) and _JUDGE_LABEL.search(_c["reason"]):

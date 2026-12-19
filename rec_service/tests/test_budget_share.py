@@ -1128,3 +1128,39 @@ def test_a_price_framing_card_label_and_chip_are_neutralised_in_the_reply(w, mon
                                                         "chips": ["Is this a good price for New York?", "Cheaper options"]})], ask="venues")
     assert res["cards"][0]["reason"] == "" and usage["price_label_removed"] == 1
     assert "Is this a good price for New York?" not in res["chips"]
+
+
+# ---- round 10: real replies as fixtures (F7, D3, E6, F4, J2) ----
+def test_r10_minimum_note_name_with_trailing_space_has_no_stray_space():
+    import agent
+    cards = [{"name": "State Room, A Longwood Venue ", "minimum_note": "Food and drink comes to at least $5,000."}]
+    out = agent._attach_minimum_notes("Here are some venues.", cards)
+    assert " :" not in out
+
+
+@pytest.mark.parametrize("src,expect", [
+    ("Its rental is $6,500 (this venue's PDF), typical for South Carolina.", "Its rental is $6,500 (this venue's PDF)."),
+    ("The Pavilion has a $6,500 rental, typical for South Carolina.", "The Pavilion has a $6,500 rental."),
+    ("The rental is $6,500, about average for South Carolina.", "The rental is $6,500."),
+])
+def test_r10_trailing_state_rating_without_figure_removed(src, expect):
+    import agent
+    assert agent._drop_figureless_state_comparisons(src)[0] == expect
+
+
+@pytest.mark.parametrize("src", [
+    "The rental is $6,500, in line with the South Carolina median of $7,000.",
+    "It is typical for a Saturday.",
+    "The fee is typical for South Carolina, at $5,000 versus $4,800.",
+])
+def test_r10_trailing_state_rating_kept_when_safe(src):
+    import agent
+    assert agent._drop_figureless_state_comparisons(src)[0] == src
+
+
+def test_r10_yes_no_lead_replaced_on_price_judgement_question():
+    import agent
+    t = "Yes, somewhat. Tulle data across 71 Texas spaces is $10,700."
+    out, ch = agent._neutral_price_lead(t, "is this expensive for Texas?", "Texas")
+    assert ch and not out.lower().startswith("yes") and "$10,700" in out
+    assert agent._neutral_price_lead(t, "show me venues", "Texas") == (t, False)
