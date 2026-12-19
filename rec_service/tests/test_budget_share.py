@@ -813,3 +813,14 @@ def test_the_two_guideline_lines_become_the_50_percent_rule_only_with_both_flags
     assert "usually 40-50% of the total wedding budget" not in new and "the whole-wedding budget a typical venue implies" not in new
     assert "verdict word for word" not in new and "Budget split: when the couple has a whole-wedding budget, about half" in new
     assert "about half of their whole-wedding budget" in new
+
+
+def test_plain_words_note_drops_the_40_50_example_only_with_both_flags(w, monkeypatch):
+    monkeypatch.setattr(config, "CORE_V2", True)
+    kw, _ = _tools_given(w, monkeypatch)
+    off = json.dumps(kw["messages"]) + json.dumps(kw["system"])
+    assert "usually 40-50% of a wedding budget" in off
+    on(monkeypatch)
+    kw, _ = _tools_given(w, monkeypatch)
+    new = json.dumps(kw["messages"])
+    assert "40-50% of a wedding budget" not in new and "how a budget is usually split" in new

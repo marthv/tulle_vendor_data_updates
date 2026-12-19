@@ -2977,7 +2977,11 @@ def run(token, user, paid, messages, profile_override=None, memory_notes=None, o
             flags["core_steps"] = _steps
         context += core_v2c.width_note()                 # 12-12: phone shorter, desktop fuller (a small instruction difference + the post-checks)
         context += core_v2c.site_help_note(config.SUPPORT_CONTACT)    # 12-12 round 2: the MODEL decides (site_help on its answer); no keyword match
-        context += core_v2c.PLAIN_WORDS_NOTE
+        _pw = core_v2c.PLAIN_WORDS_NOTE
+        if config.budget_share_on():    # no "40-50%" example: the 50% rule is the one split the Assistant states (and says it is a starting point)
+            _pw = _pw.replace("(for example that venue plus food and drink is usually 40-50% of a wedding budget)",
+                              "(for example how a budget is usually split)")
+        context += _pw
         if _profile_budget(profile) and not free:       # round 4: one budget, the couple's own
             context += ("\nTHE COUPLE'S BUDGET: $%s in total for the wedding (their profile%s). Any other budget figure in an earlier answer of this "
                         "chat was wrong: never repeat it, and work any share of the budget from this one."
