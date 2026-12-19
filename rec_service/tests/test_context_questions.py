@@ -101,3 +101,80 @@ def test_the_unclear_budget_question_has_priority_and_a_reply_never_ends_with_tw
                                 present(["V1"], msg="Here is a venue.")], ask="our budget is like 15")
     assert text.endswith(bs.ask_line(15000)) and text.count("?") == 1
     assert "area_question_added" not in usage and usage["unclear_budget_question_added"] is True
+
+
+# ---------------------------------------------------------------- style: after the answer, once per chat, never with the area question
+def _area_known(monkeypatch):
+    monkeypatch.setattr(xano, "profile_of", lambda u: {"Wedding_Location_Updated": ["New York"], "Wedding_Location": "Albany"})
+
+
+def test_the_style_question_is_the_exact_wording():
+    assert cq.STYLE_QUESTION == "What feel are you picturing for the day - rustic, elegant, modern, or something else?"
+
+
+def test_style_is_asked_after_the_answer_when_no_vibe_is_known(w, monkeypatch):
+    on(monkeypatch)
+    _area_known(monkeypatch)
+    text, usage = go(w)
+    assert text.startswith("Here are two venues.") and text.endswith(cq.STYLE_QUESTION) and text.count("?") == 1
+    assert usage["style_question_added"] is True and "area_question_added" not in usage
+
+
+def test_area_goes_first_then_style_on_the_next_reply_and_never_both(w, monkeypatch):
+    on(monkeypatch)
+    text, usage = go(w)
+    assert text.endswith("Hudson Valley?") and "style_question_added" not in usage and text.count("?") == 1
+    msgs = [{"role": "user", "content": "venues in new york"}, {"role": "assistant", "content": text},
+            {"role": "user", "content": "Brooklyn"}]
+    text2, usage2 = go(w, messages=msgs)
+    assert text2.endswith(cq.STYLE_QUESTION) and text2.count("?") == 1 and usage2["style_question_added"] is True
+
+
+@pytest.mark.parametrize("case", ["profile_vibes", "profile_custom", "chat_words", "style_search", "asked_before", "model_asked_before",
+                                  "no_cards", "off"])
+def test_style_does_not_fire_when_a_style_is_known_asked_or_there_is_no_answer(w, monkeypatch, case):
+    on(monkeypatch)
+    prof = {"Wedding_Location_Updated": ["New York"], "Wedding_Location": "Albany"}
+    kw = {}
+    if case == "profile_vibes":
+        prof["wedding_vibes"] = ["Rustic"]
+    elif case == "profile_custom":
+        prof["venue_customization"] = "a quiet garden"
+    elif case == "chat_words":
+        kw["messages"] = [{"role": "user", "content": "we love something rustic"}]
+    elif case == "style_search":
+        kw["script"] = [("search_venues", {"states": ["New York"], "vibes": ["Waterfront"]}), present(["V1"])]
+    elif case == "asked_before":
+        kw["messages"] = [{"role": "user", "content": "venues"}, {"role": "assistant", "content": "x. " + cq.STYLE_QUESTION},
+                          {"role": "user", "content": "show me more"}]
+    elif case == "model_asked_before":
+        kw["messages"] = [{"role": "user", "content": "venues"}, {"role": "assistant", "content": "x. What vibe are you after?"},
+                          {"role": "user", "content": "show me more"}]
+    elif case == "no_cards":
+        kw["script"] = [("present_recommendations", {"message": "Nothing to show.", "vendor_ids": [], "reasons": [], "chips": []})]
+    elif case == "off":
+        monkeypatch.setattr(config, "CONTEXT_QUESTIONS", False)
+    monkeypatch.setattr(xano, "profile_of", lambda u: dict(prof))
+    text, usage = go(w, **kw)
+    assert "style_question_added" not in usage and cq.STYLE_QUESTION not in text
+
+
+def test_a_models_own_style_question_is_kept_and_a_different_closing_question_is_replaced(w, monkeypatch):
+    on(monkeypatch)
+    _area_known(monkeypatch)
+    own = "Here are two venues. What vibe are you going for?"
+    text, usage = go(w, msg=own)
+    assert text == own and "style_question_added" not in usage
+    text, usage = go(w, msg="Here are two venues. Want to see Fridays?")
+    assert "Fridays" not in text and text.endswith(cq.STYLE_QUESTION) and text.count("?") == 1
+
+
+def test_the_budget_question_beats_style_too(w, monkeypatch):
+    import budget_share as bs
+    monkeypatch.setattr(config, "STATED_GUESTS", True)
+    monkeypatch.setattr(config, "BUDGET_SHARE", True)
+    on(monkeypatch)
+    _area_known(monkeypatch)
+    text, usage = go(w, script=[("search_venues", {"states": ["New York"], "budget_amount": 15000, "budget_covers": "unclear"}),
+                                present(["V1"], msg="Here is a venue.")], ask="our budget is like 15")
+    assert text.endswith(bs.ask_line(15000)) and text.count("?") == 1 and "style_question_added" not in usage

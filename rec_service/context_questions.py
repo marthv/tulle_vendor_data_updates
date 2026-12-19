@@ -73,8 +73,38 @@ WORDS = {"area": re.compile(r"which (?:part|area|city|region)|where in|near whic
          "style": re.compile(r"\bvibe|\bfeel\b|\bstyle|picturing|aesthetic|look and feel|atmosphere", re.I)}
 
 
+_STYLE_WORDS = re.compile(r"\b(?:rustic|elegant|modern|boho|bohemian|romantic|vintage|industrial|classic|cozy|intimate|luxur\w+|"
+                          r"glam\w*|barn|garden|ballroom|beach|waterfront|rooftop|loft|historic|whimsical|minimalist|vibe|vibes|style|"
+                          r"feel|aesthetic|theme|black[- ]tie|casual|formal|relaxed|outdoor|mansion|estate|vineyard|winery|woods|forest)\b", re.I)
+
+
+def style_applies(profile, active, searches, messages, notes, user_context, profile_questions, cards):
+    """True when venues were shown, the profile holds no vibe or style, none has been given in this chat, and it has not been asked."""
+    if not cards:
+        return False
+    p = profile or {}
+    if p.get("wedding_vibes") or str(p.get("venue_customization") or "").strip():
+        return False
+    for f in [active or {}] + [(s.get("filters") or {}) for s in searches or []]:
+        if f.get("vibes") or f.get("venue_types"):
+            return False
+    if any((q or {}).get("id") == "style" for q in profile_questions or ()):
+        return False                                  # the page asks it, with tap answers
+    if _STYLE_WORDS.search(" ".join(_texts(messages, "user"))):
+        return False
+    if re.search(r"\b(?:style|vibe|feel|setting|aesthetic)\b", (json.dumps(notes or []) + " " + str(user_context or "")).lower()):
+        return False
+    for t in _texts(messages, "assistant"):
+        last = [s for s in re.split(r"(?<=[.!?])\s+", t.strip()) if s][-1:] or [""]
+        if STYLE_QUESTION in t or (last[0].endswith("?") and WORDS["style"].search(last[0])):
+            return False                              # asked once in this chat already
+    return True
+
+
 def pick(profile, states, known_area, active, searches, messages, notes, user_context, profile_questions, cards, text=""):
-    """The ONE question to end the reply with: "area", or "" (style is added in its own step)."""
+    """The ONE question to end the reply with: "area", else "style", else "". Never both."""
     if area_applies(profile, states, known_area, active, searches, messages, notes, user_context, profile_questions, cards):
         return "area"
+    if style_applies(profile, active, searches, messages, notes, user_context, profile_questions, cards):
+        return "style"
     return ""
