@@ -1,0 +1,103 @@
+"""REC_CONTEXT_QUESTIONS: the closing question the CODE adds (area, then style). Mechanics only; default off."""
+import pytest
+
+import agent
+import config
+import context_questions as cq
+import xano
+from test_repeats_and_filters import _search_result, present, venue, world  # noqa: F401
+
+AREA_RX = r"Which part of New York are you hoping to be near - Manhattan, Brooklyn, Long Island or the Hudson Valley\?$"
+SEARCH = ("search_venues", {"states": ["New York"]})
+
+
+@pytest.fixture
+def w(world, monkeypatch):                                             # noqa: F811
+    world["venues"] = [venue("V1"), venue("V2")]
+    return world
+
+
+def on(monkeypatch):
+    monkeypatch.setattr(config, "CONTEXT_QUESTIONS", True)
+
+
+def go(w, msg="Here are two venues.", messages=None, ask="venues in new york", active=None, script=None):
+    res, usage = w["run"](script or [SEARCH, present(["V1"], msg=msg)], ask=ask, messages=messages, active=active)
+    return res["text"], usage
+
+
+def test_the_area_question_is_the_exact_wording():
+    assert cq.area_question(["New York"]) == ("Which part of New York are you hoping to be near - Manhattan, Brooklyn, Long Island "
+                                              "or the Hudson Valley?")
+    assert cq.area_question(["Texas", "Ohio"]).startswith("Which part of Texas or Ohio are you hoping to be near - ")
+
+
+def test_off_by_default_changes_nothing(w):
+    text, usage = go(w)
+    assert text == "Here are two venues." and "area_question_added" not in usage
+
+
+def test_state_only_location_gets_one_area_question_last(w, monkeypatch):
+    on(monkeypatch)
+    text, usage = go(w)
+    assert text.startswith("Here are two venues.") and cq.area_question(["New York"]) == text.split("\n\n")[-1]
+    assert text.count("?") == 1 and usage["area_question_added"] is True
+
+
+def test_a_different_closing_question_is_replaced_and_the_models_own_area_question_is_kept(w, monkeypatch):
+    on(monkeypatch)
+    text, _ = go(w, msg="Here are two venues. Want to see Fridays?")
+    assert "Fridays" not in text and text.count("?") == 1 and text.endswith("Hudson Valley?")
+    own = "Here are two venues. Which part of New York do you want to be near?"
+    text, usage = go(w, msg=own)
+    assert text == own and "area_question_added" not in usage
+
+
+@pytest.mark.parametrize("case", ["profile_city", "active_city", "named_area", "statewide", "asked_before", "no_cards",
+                                  "city_search", "international"])
+def test_it_does_not_fire_when_an_area_is_known_or_the_search_was_statewide(w, monkeypatch, case):
+    on(monkeypatch)
+    kw = {}
+    if case == "profile_city":
+        monkeypatch.setattr(xano, "profile_of", lambda u: {"Wedding_Location_Updated": ["New York"], "Wedding_Location": "Albany"})
+    elif case == "active_city":
+        kw["active"] = {"city": "Albany", "states": ["New York"]}
+    elif case == "named_area":
+        kw["messages"] = [{"role": "user", "content": "venues near Brooklyn please"}]
+    elif case == "statewide":
+        kw["messages"] = [{"role": "user", "content": "anywhere in New York is fine"}]
+    elif case == "asked_before":
+        kw["messages"] = [{"role": "user", "content": "venues"}, {"role": "assistant", "content": "x. " + cq.area_question(["New York"])},
+                          {"role": "user", "content": "show me more"}]
+    elif case == "no_cards":
+        kw["script"] = [("present_recommendations", {"message": "No venue to show.", "vendor_ids": [], "reasons": [], "chips": []})]
+    elif case == "city_search":
+        w["geo"]["Albany"] = (42.6, -73.7, "Albany, New York")
+        kw["script"] = [("search_venues", {"states": ["New York"], "city": "Albany"}), present(["V1"])]
+    elif case == "international":
+        monkeypatch.setattr(xano, "profile_of", lambda u: {"Wedding_Location_Updated": ["International"]})
+    text, usage = go(w, **kw)
+    assert "area_question_added" not in usage and "hoping to be near" not in text
+
+
+def test_the_pure_check_skips_notes_and_the_pages_own_area_question():
+    base = dict(profile={}, states=["New York"], known_area="", active={}, searches=[], messages=[], notes=[], user_context="",
+                profile_questions=[], cards=[{"name": "V1"}])
+    assert cq.area_applies(**base)
+    assert not cq.area_applies(**dict(base, notes=["Wants to stay near: Albany"]))
+    assert not cq.area_applies(**dict(base, user_context="Wants to stay near: Albany"))
+    assert not cq.area_applies(**dict(base, profile_questions=[{"id": "area"}]))
+    assert not cq.area_applies(**dict(base, cards=[]))
+    assert not cq.area_applies(**dict(base, known_area="Albany, New York"))
+    assert not cq.area_applies(**dict(base, profile={"Wedding_Location": "Albany"}))
+
+
+def test_the_unclear_budget_question_has_priority_and_a_reply_never_ends_with_two(w, monkeypatch):
+    import budget_share as bs
+    monkeypatch.setattr(config, "STATED_GUESTS", True)
+    monkeypatch.setattr(config, "BUDGET_SHARE", True)
+    on(monkeypatch)
+    text, usage = go(w, script=[("search_venues", {"states": ["New York"], "budget_amount": 15000, "budget_covers": "unclear"}),
+                                present(["V1"], msg="Here is a venue.")], ask="our budget is like 15")
+    assert text.endswith(bs.ask_line(15000)) and text.count("?") == 1
+    assert "area_question_added" not in usage and usage["unclear_budget_question_added"] is True

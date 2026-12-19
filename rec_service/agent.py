@@ -29,6 +29,7 @@ import anthropic
 from anthropic import beta_tool
 
 import budget_share
+import context_questions
 import config
 import core_v2
 import core_v2b
@@ -465,7 +466,7 @@ def _split_sentences(line):
 _ASK_WORDS = re.compile(r"whole wedding|venue fee|venue plus food|just the venue|food and drink", re.I)
 
 
-def _end_with_question(text, ask):
+def _end_with_question(text, ask, words=None):
     """REC_BUDGET_SHARE: a stated amount whose meaning is unclear (budget_covers "unclear") gets ONE question at the end of the reply.
     Already there (the last sentence is a question about what the amount covers): untouched. Another closing question: replaced by
     this one (a reply asks one thing). None: this question is the last paragraph. Returns (text, added)."""
@@ -475,7 +476,7 @@ def _end_with_question(text, ask):
     lines = body.split("\n")
     sents = _split_sentences(lines[-1])
     last = sents[-1].rstrip()
-    if last.endswith("?") and _ASK_WORDS.search(last):
+    if last.endswith("?") and (words or _ASK_WORDS).search(last):
         return text, False
     if last.endswith("?"):
         head = " ".join(sents[:-1]).strip()
@@ -3402,6 +3403,14 @@ def run(token, user, paid, messages, profile_override=None, memory_notes=None, o
             text, _asked = _end_with_question(text, bud["ask"])
             if _asked:
                 usage["unclear_budget_question_added"] = True
+    if config.CONTEXT_QUESTIONS and not (share_on and not light and bud.get("ask")) and venue_searches and cards:
+        # ONE closing question added by code (never two): area first. The unclear-budget question above has priority and skips this.
+        _cq = context_questions.pick(profile, states, known_area, active, searches, messages, memory_notes, user_context,
+                                     profile_questions, cards, text)
+        if _cq:
+            text, _added = _end_with_question(text, context_questions.question_for(_cq, states), context_questions.WORDS[_cq])
+            if _added:
+                usage[_cq + "_question_added"] = True
     result = {"text": text, "cards": cards, "chips": chips_out, "sources": final.get("sources") or [],
               **({"chip_ids": usage.get("chip_ids") or [], "closing_kind": usage.get("closing_kind") or "", "v2_diag": usage.get("v2_diag") or {}} if config.CORE_V2 else {}),
               "more_cards": more_cards(pool, {**extra, **seen}, cards, prior),

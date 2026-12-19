@@ -414,6 +414,11 @@ GUESTS_TO_TOOLS = os.environ.get("REC_GUESTS_TO_TOOLS", "0").strip() == "1"
 BUDGET_SHARE = os.environ.get("REC_BUDGET_SHARE", "0").strip() == "1"
 
 
+# REC_CONTEXT_QUESTIONS (2026-12-19, default OFF): the reply ends with ONE code-added question when context is missing - which part of the
+# state (state-only location), then the feel of the day (context_questions.py). Order with the unclear-budget question: budget, area, style.
+CONTEXT_QUESTIONS = os.environ.get("REC_CONTEXT_QUESTIONS", "0").strip() == "1"
+
+
 def budget_share_on():
     """The feature is live only with BOTH flags: it reads the guest count / budget the couple states (REC_STATED_GUESTS)."""
     return bool(BUDGET_SHARE and STATED_GUESTS)
