@@ -895,12 +895,6 @@ _C3 = [{"name": "Horton Events", "estimate_total": 20076}, {"name": "Marathon Mu
        {"name": "Room With A View", "estimate_total": 21276}]
 
 
-def test_a_false_lowest_claim_is_replaced_by_the_plain_figure():
-    t = "For 130 guests, Horton Events is the lowest estimate at about $20,076 before tax and gratuity, then Marathon Music Works at about $14,676."
-    out, n = agent._fix_lowest_claims(t, _C3)
-    assert n == 2 and "lowest" not in out and "Horton Events is one of the picks at about $20,076" in out and "and Marathon Music Works at about $14,676" in out
-
-
 def test_a_true_lowest_claim_is_left_alone_and_one_card_is_never_checked():
     t = "Marathon Music Works is the lowest estimate at about $14,676, then Horton Events at about $20,076."
     assert agent._fix_lowest_claims(t, _C3) == (t, 0)
@@ -985,25 +979,6 @@ def test_replaced_or_added_questions_bring_their_own_chips(w, monkeypatch):
 
 
 # ---------------------------------------------------------------- round 8: grammatical rewrites, a bare number, a figureless state comparison
-@pytest.mark.parametrize("text,expected,n", [
-    # a range is never a claim about one venue (O2: "Ranked lowest to an estimate" came from reading "highest estimate" as a claim)
-    ("Ranked lowest to highest estimate for 90 guests: The Hamilton about $11,280, McColl Center about $19,154.",
-     "Ranked lowest to highest estimate for 90 guests: The Hamilton about $11,280, McColl Center about $19,154.", 0),
-    ("McColl Center is the cheapest at $19,154 before tax.", "McColl Center is one of the picks at $19,154 before tax.", 1),
-    ("McColl Center has the lowest total at $19,154.", "McColl Center has an estimate at $19,154.", 1),
-    ("McColl Center comes to about $19,154, the lowest estimate of the venues in the search, so open it first.",
-     "McColl Center comes to about $19,154, so open it first.", 1),
-    ("McColl Center is the cheapest option here.", "", 1),                                   # no clean rewrite: the sentence goes
-    ("The Hamilton is lowest at $11,280. Charlotte City Club is next at about $19,250.",
-     "The Hamilton is lowest at $11,280. Charlotte City Club comes to about $19,250.", 1),
-    ("The Hamilton is lowest at $11,280. Charlotte City Club is next, then McColl Center.", "The Hamilton is lowest at $11,280.", 1),
-    ("The Hamilton is the lowest at $11,280, then Charlotte City Club at $19,250.",
-     "The Hamilton is the lowest at $11,280, and Charlotte City Club at $19,250.", 1)])
-def test_every_rewrite_leaves_a_whole_grammatical_sentence(text, expected, n):
-    out, fixed = agent._fix_price_order(text, _C5)
-    assert fixed == n and out == expected
-
-
 @pytest.mark.parametrize("text,expected", [
     ("Its 25% service charge is well above the New Jersey norm, so check it in the PDF.", "Its 25% service charge applies, so check it in the PDF."),
     ("The $5,000 minimum is above the typical, so ask about it.", "The $5,000 minimum applies, so ask about it."),
@@ -1036,3 +1011,120 @@ def test_a_bare_number_gets_one_question_and_is_never_stated_as_guests(w, monkey
     res2, usage2 = w["run"]([("search_venues", {"states": ["New York"], "guests": 90}), present(["V1"], msg="Here is a venue for 90 guests.")],
                             ask="90 guests in new york")
     assert "bare_number_question_added" not in usage2 and "do you mean a budget" not in res2["text"]
+
+
+# ---------------------------------------------------------------- round 9: a false order claim is replaced by a code-built sentence; nothing is damaged
+_FIX5 = "Of these, The Hamilton has the lowest estimate at about $11,280 and Lacuna Lofts the highest at about $24,960."
+
+
+@pytest.mark.parametrize("text,expected,n", [
+    ("Ranked lowest to highest estimate for 90 guests: The Hamilton about $11,280, McColl Center about $19,154.",
+     "Ranked lowest to highest estimate for 90 guests: The Hamilton about $11,280, McColl Center about $19,154.", 0),         # a range is no claim
+    ("McColl Center is the cheapest at $19,154 before tax.", _FIX5, 1),
+    ("Open it. McColl Center has the lowest total at $19,154. Then ask the venue.", "Open it. " + _FIX5 + " Then ask the venue.", 1),
+    ("McColl Center comes to about $19,154, the lowest estimate of the venues in the search, so open it first.", _FIX5, 1),
+    ("The Hamilton is lowest at $11,280. Charlotte City Club is next, then McColl Center.", "The Hamilton is lowest at $11,280. " + _FIX5, 1),
+    ("The Hamilton is lowest at $11,280. McColl Center is next at about $19,154.", "The Hamilton is lowest at $11,280. McColl Center is next at about $19,154.", 0),
+    ("Lacuna Lofts is the most expensive at about $24,960, and the cheapest is The Hamilton at about $11,280.",
+     "Lacuna Lofts is the most expensive at about $24,960, and the cheapest is The Hamilton at about $11,280.", 0),            # R2: two true claims
+    ("The cheapest is Lacuna Lofts at about $24,960.", _FIX5, 1)])
+def test_a_false_order_claim_is_replaced_by_one_sentence_built_from_the_figures(text, expected, n):
+    out, fixed = agent._fix_price_order(text, _C5)
+    assert fixed == n and out == expected
+
+
+def test_the_real_replies_that_were_damaged_in_round_9_come_out_whole():
+    r2 = [{"name": "Cleone Peterson Eccles Alumni House", "estimate_total": 22570}, {"name": "Grand America Hotel", "estimate_total": 36250},
+          {"name": "Asher Adams, Autograph Collection", "estimate_total": 35910}]
+    t = ("Grand America is the most expensive at about $36,250, and the cheapest is Cleone Peterson Eccles Alumni House at about $22,570. "
+         "Both are for 150 guests, before tax and gratuity. Asher Adams is close behind Grand America at about $35,910.")
+    assert agent._fix_price_order(t, r2) == (t, 0)                                                      # true claims: untouched (R2 lost its answer)
+    r4 = [{"name": "Residence Inn New Orleans Near the French Quarter", "estimate_total": 28954}, {"name": "The Civic", "estimate_total": 29160},
+          {"name": "Virgin Hotels New Orleans", "estimate_total": 30690}]
+    t4 = "Residence Inn is the lowest at about $28,954, then The Civic at about $29,160, then Virgin Hotels is about $30,690. Open its PDF."
+    assert agent._fix_price_order(t4, r4) == (t4, 0)                                                    # short names resolve; true order untouched
+    # G3: "St. Louis" must not be cut
+    assert agent._split_sentences("Which part of St. Louis do you want to be near? Or Mt. Vernon.") == ["Which part of St. Louis do you want to be near?", "Or Mt. Vernon."]
+    import context_questions as cq
+    assert cq.drop_area_question("Here you go. Which part of St. Louis do you want to be near?") == ("Here you go.", True)
+    # G7: a bracket with a rental figure survives every rewrite
+    g7 = [{"name": "Braxton Brewing Company- The Loft", "estimate_total": 13200}, {"name": "Cincinnati Club", "estimate_total": 35960}]
+    t7 = "Braxton Brewing's Loft comes to about $13,200 before tax and gratuity ($800 rental, $3,500 food minimum, 20% service)."
+    assert agent._fix_price_order(t7, g7) == (t7, 0) and agent._drop_figureless_state_comparisons(t7) == (t7, 0)
+
+
+@pytest.mark.parametrize("line", ["Dr. Smith's hall opens at 9 a.m. It seats 100.", "Suite No. 5 is booked. It seats 80.", "It is U.S. made. Ask them.",
+                                  "The fee is $1,500. (Roughly $15 a head. More later.) Then ask.", "J. K. Hall is lovely. It seats 90."])
+def test_sentence_splitting_does_not_break_on_abbreviations_numbers_or_brackets(line):
+    import textsplit
+    parts = textsplit.split(line)
+    assert " ".join(parts) == line
+    assert all(len(x.split()) >= 2 for x in parts) and not any(x.rstrip().endswith(("Dr.", "No.", "a.m.", "U.S.", "J.", "K.")) for x in parts[:-1])
+
+
+def test_a_damaged_rewrite_is_caught_and_the_fallback_keeps_the_original_text():
+    orig = "Open it first ($800 rental, $3,500 minimum). It seats 100."
+    assert agent._damaged(orig, "Open it first (800 rental, $3,500 minimum). It seats 100.")
+    assert agent._damaged(orig, "Open it first ($800 rental, $3,500 minimum. It seats 100.")
+    assert agent._damaged(orig, "Open it first ($800 rental, $3,500 minimum). It seats.")
+    assert agent._damaged(orig, "Which part of St.")
+    assert agent._damaged(orig, "")
+    assert not agent._damaged(orig, orig)
+    assert agent._insert_before_question("A venue. Want more?", "Fix.") == "A venue.\n\nFix.\n\nWant more?" or \
+        agent._insert_before_question("A venue. Want more?", "Fix.").endswith("Want more?")
+
+
+def test_property_no_rewrite_damages_generated_replies():
+    import random
+    rnd = random.Random(20261219)
+    names = ["The Hamilton", "McColl Center", "Charlotte City Club", "Lacuna Lofts"]
+    est = {n: v for n, v in zip(names, (11280, 19154, 19250, 24960))}
+    cards = [{"name": n, "estimate_total": v} for n, v in est.items()]
+    claims = ["{a} is the lowest at about ${va}", "{a} is the cheapest option", "{a} is next at about ${va}", "then {a} at about ${va}",
+              "{a} has the highest total at ${va}", "the cheapest is {a} at about ${va}", "{a} comes to about ${va} ($800 rental, $3,500 minimum)",
+              "{a} (about ${va}) is the most expensive", "Open St. Louis Hall first"]
+    for _ in range(400):
+        parts = []
+        for _k in range(rnd.randint(1, 4)):
+            a = rnd.choice(names)
+            parts.append(rnd.choice(claims).format(a=a, va=format(est[a], ",")) + rnd.choice([".", ", then", ", and"]) if False else rnd.choice(claims).format(a=a, va=format(est[a], ",")) + ".")
+        text = " ".join(x[0].upper() + x[1:] for x in parts)
+        out, _n = agent._fix_price_order(text, cards)
+        assert out.strip(), text
+        assert textsplit_ok(out, text), (text, out)
+
+
+def textsplit_ok(out, text):
+    import textsplit
+    assert textsplit.balanced(out) or not textsplit.balanced(text)
+    for num in textsplit.dollar_figures(out):
+        assert num.startswith("$")
+    assert not re.search(r"(?<![$\d,.])\b(?:800|3,500)\b(?=\s+(?:rental|minimum))", out) or not re.search(r"\$(?:800|3,500)", text)
+    return not out.rstrip().endswith("St.")
+
+
+@pytest.mark.parametrize("text,expected", [
+    ("The rental is $7,500, which Tulle rates as typical for New York.", "The rental is $7,500."),
+    ("The rental is $7,500, which Tulle rates as typical for New York, against a $9,000 median.", "The rental is $7,500, which Tulle rates as typical for New York, against a $9,000 median."),
+    ("No, The Ashford's 5% service charge is well below normal. Across New Jersey the median is 22%.", "Across New Jersey the median is 22%."),
+    ])
+def test_state_comparisons_are_removed_cleanly(text, expected):
+    assert agent._drop_figureless_state_comparisons(text)[0] == expected
+
+
+def test_a_price_is_good_chip_becomes_a_comparison_and_the_prompt_example_is_neutral(monkeypatch):
+    assert agent._neutral_chips(["Is this a good price for NJ?", "Cheaper options"], ["New Jersey"]) == \
+        ["How does this compare with other venues in New Jersey?", "Cheaper options"]
+    on(monkeypatch)
+    assert "good price for Texas" not in agent.system_prompt() and "How does this compare with other venues in Texas?" in agent.system_prompt()
+    monkeypatch.setattr(config, "BUDGET_SHARE", False)
+    assert "Is this a good price for Texas?" in agent.system_prompt()            # flags off: the old wording, untouched
+
+
+def test_a_price_framing_card_label_and_chip_are_neutralised_in_the_reply(w, monkeypatch):
+    on(monkeypatch)
+    res, usage = w["run"]([("search_venues", {"states": ["New York"]}),
+                           ("present_recommendations", {"message": "Here is a venue.", "vendor_ids": ["V1"], "reasons": ["Mid-range all-inclusive"],
+                                                        "chips": ["Is this a good price for New York?", "Cheaper options"]})], ask="venues")
+    assert res["cards"][0]["reason"] == "" and usage["price_label_removed"] == 1
+    assert "Is this a good price for New York?" not in res["chips"]

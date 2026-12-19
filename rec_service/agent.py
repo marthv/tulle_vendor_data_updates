@@ -29,6 +29,7 @@ import anthropic
 from anthropic import beta_tool
 
 import budget_share
+import textsplit
 import context_questions
 import config
 import core_v2
@@ -263,6 +264,7 @@ def system_prompt(listings=None):
         text += "\n\n" + COMPARE_MEMORY_RULES
     if config.budget_share_on():
         text = _drop_guideline_lines(text)
+        text = text.replace('e.g. "Is this a good price for Texas?";', 'e.g. "How does this compare with other venues in Texas?";')      # price is never good or bad
         text += "\n\n" + BUDGET_SHARE_RULES
     return text
 
@@ -454,15 +456,8 @@ def _states_figure(text, amount, tol):
 
 
 def _split_sentences(line):
-    """Sentences of one line, never splitting after an abbreviation such as "St."."""
-    out, start = [], 0
-    for m in re.finditer(r"(?<=[.!?])\s+(?=[A-Z$\"(0-9])", line):
-        if _ABBR.search(line[start:m.start()]):
-            continue
-        out.append(line[start:m.start()])
-        start = m.end()
-    out.append(line[start:])
-    return out
+    """Sentences of one line, never splitting after an abbreviation (St., Mt., No., a.m., U.S., an initial) or inside an open bracket."""
+    return textsplit.split(line) or [line]
 
 
 BUDGET_CHIPS = ("The whole wedding", "Just the venue fee", "Venue plus food and drink")
@@ -558,26 +553,10 @@ _SUP = re.compile(r"\b(?:the\s+)?(lowest|cheapest|least expensive|highest|most e
 _ORD_BEFORE = re.compile(r"\b(?:is|comes|are)\s+(?:next|second|third)\b|\bnext(?:\s+(?:up|cheapest|lowest))?\b|\bthen\b|\bfollowed by\b|\bafter that\b", re.I)
 
 
-def _names_in(low, names):
-    """[(position, name)] of every shown venue named in a lower-cased sentence (with or without a leading "The")."""
-    hits = []
-    for n in names:
-        for key in {n, n[4:] if n.startswith("the ") else n}:
-            i = low.find(key)
-            while key and i >= 0:
-                hits.append((i, n))
-                i = low.find(key, i + 1)
-    out, seen_pos = [], set()
-    for i, n in sorted(hits, key=lambda h: (h[0], -len(h[1]))):
-        if not any(abs(i - j) < 3 for j in seen_pos):
-            out.append((i, n))
-            seen_pos.add(i)
-    return out
-
-
 _STATE_CMP = re.compile(r"\b(?:is|are|was|runs?|sits?|comes in)\s+(?:(?:well|far|much|slightly|a bit|a little|quite|somewhat|way|just)\s+)?"
                         r"(?:above|below|under|over|higher than|lower than|more than|less than|beyond)\s+(?:the\s+)?"
-                        r"(?:(?:[A-Z][a-z]+(?:\s[A-Z][a-z]+)?|state|national|local|typical|usual)\s+)?(?:norm|average|median|typical|usual|standard|benchmark)\b", re.I)
+                        r"(?:(?:[A-Z][a-z]+(?:\s[A-Z][a-z]+)?|state|national|local|typical|usual)\s+)?(?:norm|normal|average|median|typical|usual|standard|benchmark)\b", re.I)
+_STATE_RATING = re.compile(r",?\s*(?:which|that)\s+(?:Tulle\s+)?(?:rates|rated|calls|considers|counts)\s+(?:as\s+|it\s+)?(?:typical|average|about average|above average|below average|normal)\s+(?:for|in)\s+[A-Z][\w ]*?(?=[.;,]|$)", re.I)
 _FEE_SUBJECT = re.compile(r"\b(?:charge|fee|minimum|rate|tax|gratuity|deposit|rental|tip)s?\s*$", re.I)
 
 
@@ -592,122 +571,217 @@ def _drop_figureless_state_comparisons(text):
     for li, line in enumerate(lines):
         sents = _split_sentences(line)
         for si, sent in enumerate(sents):
+            r = _STATE_RATING.search(sent)
+            if r and not re.search(r"\$\s?\d|\d+(?:\.\d+)?\s?%|\d{2,}", sent[r.end():]):
+                sent = sents[si] = (sent[:r.start()] + sent[r.end():]).rstrip(" ,")       # "..., which Tulle rates as typical for New York" -> clause cut
+                n += 1
             m = _STATE_CMP.search(sent)
             if not m or re.search(r"\$\s?\d|\d+(?:\.\d+)?\s?%|\d{2,}", sent[m.end():]):
                 continue
             n += 1
+            if re.match(r"\s*(?:no|yes)\b", sent, re.I):
+                sents[si] = ""                      # the comparison WAS the answer ("No, ... is well below normal."): the figures that follow carry it
+                continue
             subject = sent[:m.start()].rstrip()
             sents[si] = (subject + " applies" + sent[m.end():]) if _FEE_SUBJECT.search(subject) and re.search(r"\d", subject) else ""
         lines[li] = " ".join(x for x in sents if x)
     return re.sub(r"\n{3,}", "\n\n", "\n".join(lines)), n
 
 
+_JUDGE_LABEL = re.compile(r"\b(?:mid-?range|affordable|pricey|bargain|good value|great value|a steal|overpriced|budget-friendly|reasonably priced|a good deal)\b", re.I)
+_JUDGE_CHIP = re.compile(r"\b(?:good|great|fair|bad)\s+(?:price|deal|value)\b|\bworth (?:it|the (?:price|money))\b|\b(?:over|under)priced\b", re.I)
+
+
+def _neutral_chips(chips, states):
+    """An answer chip that asks whether a price is good ("Is this a good price for NJ?") becomes the comparison it stands for."""
+    out = []
+    for c in chips or []:
+        if _JUDGE_CHIP.search(str(c)):
+            where = " and ".join(states[:1]) if states else "this state"
+            c = "How does this compare with other venues in %s?" % where
+        out.append(c)
+    return out
+
+
 _FIG_NEXT = re.compile(r"\s*(?:at|of|:|-|,)?\s*(?:about|around|roughly|approximately)?\s*\$\d", re.I)
 _RANGE_WORDS = re.compile(r"(?:lowest|cheapest|highest|least expensive|most expensive)\s+(?:to|through|-)\s+(?:the\s+)?(?:lowest|cheapest|highest|most expensive)|"
                           r"(?:low|high)\s+to\s+(?:low|high)", re.I)
+_CLAUSE_SEP = re.compile(r";|,?\s+(?:and|but|while|whereas)\s+", re.I)
 
 
-def _neutralise_superlative(sent, m):
-    """The false superlative m in sent, rewritten so the sentence stays grammatical, else "" (the whole sentence goes).
-    Forms: "<X> is the lowest estimate at about $N" -> "<X> is one of the picks at about $N"; ", the lowest estimate of these" (an appositive)
-    -> the clause is cut; "<X> has the lowest total of $N" -> "<X> has an estimate of $N"; anything else -> the sentence is removed."""
-    pre, post = sent[:m.start()], sent[m.end():]
-    figure = bool(_FIG_NEXT.match(post))
-    verb = re.search(r"\b(is|are|was)\s+$", pre)
-    if verb and figure:
-        return pre + "one of the picks" + post
-    if re.search(r",\s*$", pre):                      # appositive: cut to the end of its clause
-        end = re.search(r"[,;.!?)]|$", post)
-        rest = post[end.start():]
-        out = pre.rstrip(", ") + rest
-        return out if re.search(r"[A-Za-z0-9)]", out) else ""
-    if re.search(r"\b(?:has|have|with)\s+$", pre) and figure:
-        return pre + "an estimate" + post
-    return ""
+def _name_keys(names):
+    """{lower-case key: canonical lower-case name}: the full name, without "The", the part before a comma / dash / bracket, and the first two
+    words when no other shown venue starts the same way. Whitespace and tabs in a name are normalised."""
+    canon = {n: " ".join(n.split()) for n in names}
+    keys = {}
+    for n, c in canon.items():
+        for k in {c, c[4:] if c.startswith("the ") else c, re.split(r"\s*[,(]|\s+-\s+|-\s", c)[0].strip()}:
+            if len(k) >= 4:
+                keys.setdefault(k, n)
+    for n, c in canon.items():
+        w = c[4:].split() if c.startswith("the ") else c.split()
+        if len(w) >= 3:
+            k = " ".join(w[:2])
+            if len(k) >= 6 and sum(1 for o in canon.values() if o.replace("the ", "", 1).startswith(k)) == 1:
+                keys.setdefault(k, n)
+    return keys
+
+
+def _names_in(low, keys):
+    """[(position, canonical name)] of every shown venue named in a lower-cased sentence, longest keys first, no overlaps."""
+    taken, out = [], []
+    for k in sorted(keys, key=len, reverse=True):
+        i = low.find(k)
+        while i >= 0:
+            if not any(a <= i < b for a, b in taken):
+                taken.append((i, i + len(k)))
+                out.append((i, keys[k]))
+            i = low.find(k, i + 1)
+    return sorted(out)
+
+
+def _display(cards, low_name):
+    for c in cards or []:
+        if " ".join(str(c.get("name") or "").lower().split()) == " ".join(low_name.split()):
+            return " ".join(str(c.get("name") or "").split())
+    return low_name
+
+
+def _price_claims_false(text, cards):
+    """[(line index, sentence index)] of the sentences whose ORDER or SUPERLATIVE claim about estimates contradicts the cards' own figures.
+    Covered: "X is the lowest / cheapest / least expensive / highest / most expensive (estimate, total, pick...)" (X before the claim in
+    its clause, or "the cheapest is X"), "has the lowest total", and "then X", "X is next", "next, X", "followed by X", "after that X": X
+    must be the next-cheapest shown venue after the one named before it. Never read as a claim about one venue: "lowest to highest" ranges,
+    a claim whose venue is not named in its own clause, a venue no card shows. NOT covered (known gaps): "closest", "leads", "the one to
+    beat", "best", "mid-range" (judgements, or not price orders), tables and lists, "second/third" counted from an unstated start."""
+    est = {" ".join(str(c.get("name") or "").lower().split()): c.get("estimate_total") for c in cards or []
+           if c.get("name") and isinstance(c.get("estimate_total"), (int, float)) and c.get("estimate_total") > 0}
+    if len(est) < 2:
+        return []
+    lo, hi = min(est.values()), max(est.values())
+    keys = _name_keys(list(est))
+    bad, last = [], None
+    for li, line in enumerate(str(text or "").split("\n")):
+        sents = _split_sentences(line)
+        for si, sent in enumerate(sents):
+            low = sent.lower()
+            hits = _names_in(low, keys)
+            ranges = [(r.start(), r.end()) for r in _RANGE_WORDS.finditer(sent)]
+            seps = [0] + [m.end() for m in _CLAUSE_SEP.finditer(sent)] + [len(sent) + 1]
+            wrong = False
+            for m in _SUP.finditer(sent):
+                if any(a <= m.start() < b or a < m.end() <= b for a, b in ranges):
+                    continue
+                c0 = max(x for x in seps if x <= m.start())
+                c1 = min(x for x in seps if x > m.start())
+                inside = [h for h in hits if c0 <= h[0] < c1]
+                before = [h for h in inside if h[0] < m.start()]
+                after = [h for h in inside if h[0] >= m.end()]
+                if before:
+                    subj = before[-1][1]
+                elif after and re.match(r"[\w\s-]{0,25}?(?:is|was|are|:)\s", sent[m.end():], re.I):
+                    subj = after[0][1]
+                else:
+                    continue                          # the claim's venue is not certain: never guess
+                word = m.group(1).lower()
+                ok = est[subj] <= lo if word in ("lowest", "cheapest", "least expensive") else est[subj] >= hi
+                wrong = wrong or not ok
+            for m in _ORD_BEFORE.finditer(sent):
+                before = [h for h in hits if h[0] < m.start()]
+                after = [h for h in hits if h[0] >= m.end() and h[0] - m.end() < 40]
+                w = m.group(0).lower()
+                if re.match(r"(?:is|comes|are)\s", w):
+                    if not before:
+                        continue
+                    v, prev = before[-1][1], (before[-2][1] if len(before) > 1 else last)
+                elif after:
+                    v, prev = after[0][1], (before[-1][1] if before else last)
+                else:
+                    continue
+                if not prev or prev == v or prev not in est or v not in est:
+                    continue
+                above = [t for t in est.values() if t > est[prev]]
+                if not (above and est[v] == min(above)):
+                    wrong = True
+            if wrong:
+                bad.append((li, si))
+            tail = [h for h in hits]
+            last = tail[-1][1] if tail and re.search(r"\$\d", sent) else (last if not tail else tail[-1][1])
+    return bad
+
+
+def _order_sentence(cards):
+    """The ordering sentence built from the shown figures only, never from the model's words."""
+    rows = sorted(((c["estimate_total"], " ".join(str(c.get("name") or "").split())) for c in cards or []
+                   if isinstance(c.get("estimate_total"), (int, float)) and c.get("estimate_total") > 0))
+    if len(rows) < 2:
+        return ""
+    (a, na), (b, nb) = rows[0], rows[-1]
+    return "Of these, %s has the lowest estimate at about $%s and %s the highest at about $%s." % (na, format(int(round(a)), ","), nb, format(int(round(b)), ","))
+
+
+def _damaged(original, new):
+    """True when a rewrite hurt the text: a bracket left open, a figure that had its $ and lost it, a sentence that is a fragment (under
+    three words, or ends in an abbreviation or with no closing mark), or a reply that lost its only content."""
+    o, n = str(original or ""), str(new or "")
+    if not n.strip():
+        return bool(o.strip())
+    if textsplit.balanced(o) and not textsplit.balanced(n):
+        return True
+    for num in {x.lstrip("$ ").strip() for x in textsplit.dollar_figures(o)}:
+        if re.search(r"(?<![$\d,.])%s\b" % re.escape(num), n) and not re.search(r"\$\s?%s\b" % re.escape(num), n):
+            return True
+    had = {x.strip() for ln in o.split("\n") for x in textsplit.split(ln)}
+    for ln in n.split("\n"):
+        for sent in textsplit.split(ln):
+            t = sent.strip()
+            if t in had or _LISTLINE.match(t):
+                continue                      # the model's own sentences are not judged here, only what a rewrite produced
+            if len(t.split()) < 3 or core_v2c._ends_in_abbreviation(t) or not re.search(r"[.!?)\"'\u201d]\s*$", t):
+                return True
+    return False
+
+
+def _insert_before_question(text, sentence):
+    body = str(text or "").rstrip()
+    lines = body.split("\n")
+    sents = _split_sentences(lines[-1])
+    if sents and sents[-1].rstrip().endswith("?"):
+        head = " ".join(sents[:-1]).strip()
+        pieces = ["\n".join(lines[:-1]).rstrip(), (head + " " + sentence).strip(), sents[-1]]
+        return "\n\n".join(x for x in pieces if x)
+    return body + " " + sentence if len(lines) == 1 else body + "\n\n" + sentence
 
 
 def _fix_price_order(text, cards):
-    """REC_BUDGET_SHARE: every ORDER or SUPERLATIVE claim about estimates in the reply is checked against the estimates of ALL venues shown.
-    Covered: "X is the lowest / cheapest / least expensive / highest / most expensive (estimate, total, pick...)" in a sentence that names X
-    before the claim (also "has the lowest total"); "then X", "X is next", "next, X", "followed by X", "after that X" - X must be the
-    next-cheapest shown venue after the one named before it. A false claim is rewritten only in the forms _neutralise_superlative and the
-    order rewrite below produce (each keeps a grammatical sentence and the venue's own figure); in any other form the WHOLE sentence is
-    removed. True claims are untouched; "lowest to highest" style ranges are never read as a claim about one venue.
-    NOT covered (known gaps): "closest", "leads", "the one to beat", "best", "mid-range" (judgements or non-price orders), a claim about a
-    venue no card shows or named only by a short form, comparisons made only in a table or list, "second/third" counted from an unstated start.
-    Returns (text, number_of_claims_fixed)."""
-    est = {str(c.get("name") or "").lower(): c.get("estimate_total") for c in cards or []
-           if c.get("name") and isinstance(c.get("estimate_total"), (int, float)) and c.get("estimate_total") > 0}
-    if len(est) < 2:
+    """REC_BUDGET_SHARE: every false order or superlative claim about estimates (see _price_claims_false for what is and is not covered) is
+    replaced - the false sentence goes and ONE sentence built from the shown figures takes its place ("Of these, X has the lowest estimate at
+    about $A and Y the highest at about $B."), so a reply that was answering a ranking question still answers it. A final check
+    (_damaged) falls back to the model's original text with only that sentence added before the closing question.
+    Returns (text, number_of_sentences_replaced)."""
+    bad = _price_claims_false(text, cards)
+    fix = _order_sentence(cards)
+    if not bad or not fix:
         return text, 0
-    lo, hi = min(est.values()), max(est.values())
-    names = sorted(est, key=len, reverse=True)
-    fixed, last = 0, None
     lines = str(text or "").split("\n")
+    out = []
+    placed = False
     for li, line in enumerate(lines):
         sents = _split_sentences(line)
+        kept = []
         for si, sent in enumerate(sents):
-            hits = _names_in(sent.lower(), names)
-            ranges = [(r.start(), r.end()) for r in _RANGE_WORDS.finditer(sent)]
-            for m in list(_SUP.finditer(sent))[::-1]:
-                if any(a_ <= m.start() < b_ or a_ < m.end() <= b_ for a_, b_ in ranges):
-                    continue
-                before = [h for h in hits if h[0] < m.start()]
-                if not before:
-                    continue
-                subj = before[-1][1]
-                word = m.group(1).lower()
-                if (est[subj] <= lo) if word in ("lowest", "cheapest", "least expensive") else (est[subj] >= hi):
-                    continue
-                fixed += 1
-                sent = _neutralise_superlative(sent, m)
-                if not sent:
-                    break
-                hits = _names_in(sent.lower(), names)
-            if sent:
-                pos = 0
-                while True:
-                    hits = _names_in(sent.lower(), names)
-                    did = False
-                    for m in _ORD_BEFORE.finditer(sent, pos):
-                        before = [h for h in hits if h[0] < m.start()]
-                        after = [h for h in hits if h[0] >= m.end()]
-                        w = m.group(0).lower()
-                        is_form = bool(re.match(r"(?:is|comes|are)\s", w))
-                        if is_form:
-                            if not before:
-                                continue
-                            v, prev = before[-1][1], (before[-2][1] if len(before) > 1 else last)
-                        elif after:
-                            v, prev = after[0][1], (before[-1][1] if before else last)
-                        else:
-                            continue
-                        if not prev or prev == v or prev not in est:
-                            continue
-                        above = [t for t in est.values() if t > est[prev]]
-                        if above and est[v] == min(above):
-                            continue                  # v really is the next-cheapest after prev
-                        fixed += 1
-                        did = True
-                        tail_fig = bool(re.search(r"\$\d", sent[m.end():]))
-                        if not tail_fig:
-                            sent = ""                 # no figure to keep: the whole sentence goes
-                        elif is_form:
-                            fm = re.match(r"\s*(?:at|with|:)?\s*", sent[m.end():])
-                            sent = (sent[:m.start()] + "comes to " + sent[m.end() + fm.end():]) if _FIG_NEXT.match(sent[m.end():]) else ""
-                        else:
-                            sent = sent[:m.start()] + "and" + sent[m.end():]
-                            pos = m.start() + 3
-                        break
-                    if not did or not sent:
-                        break
-            sents[si] = sent
-            tail = _names_in(sent.lower(), names) if sent else []
-            if tail:
-                last = tail[-1][1]
-        lines[li] = " ".join(x for x in sents if x)
-    out = "\n".join(lines)
-    return re.sub(r"\n{3,}", "\n\n", out), fixed
+            if (li, si) in bad:
+                if not placed:
+                    kept.append(fix)
+                    placed = True
+            else:
+                kept.append(sent)
+        if kept or not line.strip():
+            out.append(" ".join(kept))
+    new = re.sub(r"\n{3,}", "\n\n", "\n".join(out))
+    if _damaged(text, new):
+        new = _insert_before_question(text, fix)
+    return new, len(bad)
 
 
 def _fix_lowest_claims(text, cards):
@@ -3653,14 +3727,29 @@ def run(token, user, paid, messages, profile_override=None, memory_notes=None, o
         _fr_review = budget_share.framing_matches(text)
         if _fr_review:
             usage["price_framing_for_review"] = _fr_review      # recorded only: this guard never changes the reply
+        _orig_text = text
         text = _attach_minimum_notes(text, cards)
         text, _sc = _drop_figureless_state_comparisons(text)
+        _jd = 0
+        for _c in cards:
+            if isinstance(_c.get("reason"), str) and _JUDGE_LABEL.search(_c["reason"]):
+                _c["reason"] = ""             # a label that frames a price ("Mid-range"): the whole short reason goes
+                _jd += 1
+        if _jd:
+            usage["price_label_removed"] = _jd
+        chips_out = _neutral_chips(chips_out, states)
         if _sc:
             usage["state_comparison_removed"] = _sc
         text, _lf = _fix_price_order(text, cards)
         _rg = _fix_reason_claims(cards)
         if _lf or _rg:
             usage["price_order_corrected"] = {"reply": _lf, "card_reasons": _rg}
+        if _damaged(_orig_text, text):      # final safety net: a rewrite hurt the reply -> the model's own text, with only the code-built sentence
+            text = _attach_minimum_notes(_orig_text, cards)
+            _fx = _order_sentence(cards) if _price_claims_false(_orig_text, cards) else ""
+            if _fx:
+                text = _insert_before_question(text, _fx)
+            usage["rewrite_fallback"] = True
         if bare_n:
             # never state the bare number as a guest count; the one question goes in the budget slot
             _say = re.compile(r"\b%d\s+guests?\b" % bare_n, re.I)

@@ -8,6 +8,7 @@ import json
 import re
 
 import lookup
+import textsplit
 import profile_questions as pq
 
 AREA_MARKER = "are you hoping to be near"
@@ -45,7 +46,7 @@ def area_question(states):
 
 
 def _sentences(text):
-    return [x for x in re.split(r"(?<=[.!?])\s+(?=[A-Z$\"(0-9])", str(text or "").strip()) if x.strip()]
+    return textsplit.split(text)
 
 
 def is_area_question(sentence):
