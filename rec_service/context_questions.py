@@ -63,12 +63,25 @@ def area_asked_before(messages):
     return False
 
 
-def area_known(profile, known_area, active, searches, messages):
-    """The couple's area is already known: a city or borough in the profile, an area they chose, a city in the chat's filters or in a
-    search this turn (the model passes the city the couple named), or a place named in what they wrote (any known city or area)."""
-    if (profile or {}).get("Wedding_Location") or known_area or (active or {}).get("city"):
+_NOTE_AREA = re.compile(r"stay near|wants to be near|near:|which part of", re.I)
+
+
+def _is_city(name):
+    """A real city or area - never a state name (a state in the city slot was the original New York bug)."""
+    n = str(name or "").strip().lower()
+    return bool(n) and n not in {s.lower() for s in lookup.US_STATES} and n != "international"
+
+
+def area_known(profile, known_area, active, searches, messages, notes=(), user_context=""):
+    """The couple's area is already known. What REAL requests carry (app.py, xano.profile_of): the profile has only the STATE
+    (Wedding_Location_Updated) and no city field, so a city can come only from: known_area (the couple's tapped or saved area), a city in
+    the chat's filters, a city in a search this turn (the model passes the one the couple named), a saved note or the user context
+    ("Wants to stay near: ..."), or a place named in what they wrote. A state name in any of these never counts as a city."""
+    if _is_city(str(known_area or "").split(",")[0]) or _is_city((active or {}).get("city")):
         return True
-    if any((s.get("filters") or {}).get("city") for s in searches or []):
+    if any(_is_city((s.get("filters") or {}).get("city")) for s in searches or []):
+        return True
+    if _NOTE_AREA.search((json.dumps(notes or []) + " " + str(user_context or "")).lower()):
         return True
     users = " ".join(_texts(messages, "user")).lower()
     return bool(_STATEWIDE.search(users) or any(re.search(r"\b%s\b" % re.escape(n), users) for n in _area_names()))
@@ -92,15 +105,20 @@ def area_applies(profile, states, known_area, active, searches, messages, notes,
     states = [s for s in (states or []) if s]
     if not states or states == ["International"] or not cards:
         return False
-    if area_known(profile, known_area, active, searches, messages):
+    if area_known(profile, known_area, active, searches, messages, notes, user_context):
         return False
     if any((q or {}).get("id") == "area" for q in profile_questions or ()):
         return False                                  # the page asks it, with tap answers
-    if re.search(r"stay near|wants to be near|near:|which part of", (json.dumps(notes or []) + " " + str(user_context or "")).lower()):
-        return False
     if area_asked_before(messages):
         return False                                  # asked once in this chat already
     return True
+
+
+def model_question_stays(text):
+    """The reply already ends with a question of the model's own that is not about style or area: it is the more useful one."""
+    ss = _sentences(str(text or "").rstrip().split("\n")[-1])
+    last = ss[-1] if ss else ""
+    return last.rstrip("*_\"') ").endswith("?") and not WORDS["style"].search(last) and not WORDS["area"].search(last)
 
 
 def question_for(kind, states):

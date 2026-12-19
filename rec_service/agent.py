@@ -465,6 +465,8 @@ def _split_sentences(line):
     return out
 
 
+BUDGET_CHIPS = ("The whole wedding", "Just the venue fee", "Venue plus food and drink")
+STYLE_CHIPS = ("Rustic", "Elegant", "Modern")
 _ASK_WORDS = re.compile(r"whole wedding|venue fee|venue plus food|just the venue|food and drink", re.I)
 
 
@@ -552,34 +554,123 @@ def _venue_units(body, name, others=()):
     return out
 
 
-_LOW_CLAIM = re.compile(r"\b(?:is|are|comes? in as|comes? in at)\s+the\s+(?:lowest|cheapest|least expensive)(?:[- ](?:estimate|option|total|price|pick|priced|cost))?"
-                        r"(?:\s+(?:of|among)\s+(?:the|these)\s+\w+)?(?:\s+(?:at|of))?\s+(?:about\s+)?(?=\$)", re.I)
+_SUP = re.compile(r"\b(?:the\s+)?(lowest|cheapest|least expensive|highest|most expensive|priciest)(?:[- ](?:priced|estimate|total|price|cost|option|pick|one|choice|figure))*", re.I)
+_ORD_BEFORE = re.compile(r"\b(?:is|comes|are)\s+(?:next|second|third)\b|\bnext(?:\s+(?:up|cheapest|lowest))?\b|\bthen\b|\bfollowed by\b|\bafter that\b", re.I)
+
+
+def _names_in(low, names):
+    """[(position, name)] of every shown venue named in a lower-cased sentence (with or without a leading "The")."""
+    hits = []
+    for n in names:
+        for key in {n, n[4:] if n.startswith("the ") else n}:
+            i = low.find(key)
+            while key and i >= 0:
+                hits.append((i, n))
+                i = low.find(key, i + 1)
+    out, seen_pos = [], set()
+    for i, n in sorted(hits, key=lambda h: (h[0], -len(h[1]))):
+        if not any(abs(i - j) < 3 for j in seen_pos):
+            out.append((i, n))
+            seen_pos.add(i)
+    return out
+
+
+def _fix_price_order(text, cards):
+    """REC_BUDGET_SHARE: every ORDER or SUPERLATIVE claim about estimates in the reply is checked against the estimates of ALL venues shown.
+    Covered: "X is the lowest / cheapest / least expensive / highest / most expensive (estimate, total, pick...)" in any sentence that names
+    X (also "has the lowest total"); "then X", "X is next", "next, X", "followed by X", "after that X" - X must be the next-cheapest shown
+    venue after the one named before it. A false claim is neutralised, never reworded into a new claim: the superlative becomes
+    "one of the picks" (after is/are) or "an estimate"; the sequence word becomes "and" / "also". True claims are untouched.
+    NOT covered (known gaps): "closest", "leads", "the one to beat", "best", "mid-range" (judgements or non-price orders), a claim about a
+    venue no card shows, comparisons made only in a table or list, and "second/third" counted from an unstated start.
+    Returns (text, number_of_claims_fixed)."""
+    est = {str(c.get("name") or "").lower(): c.get("estimate_total") for c in cards or []
+           if c.get("name") and isinstance(c.get("estimate_total"), (int, float)) and c.get("estimate_total") > 0}
+    if len(est) < 2:
+        return text, 0
+    lo, hi = min(est.values()), max(est.values())
+    names = sorted(est, key=len, reverse=True)
+    fixed, last = 0, None
+    lines = str(text or "").split("\n")
+    for li, line in enumerate(lines):
+        sents = _split_sentences(line)
+        for si, sent in enumerate(sents):
+            low = sent.lower()
+            hits = _names_in(low, names)
+            for m in list(_SUP.finditer(sent))[::-1]:
+                cand = [h for h in hits if h[0] < m.start()] or hits
+                if not cand:
+                    continue
+                subj = (cand[-1] if [h for h in hits if h[0] < m.start()] else cand[0])[1]
+                word = m.group(1).lower()
+                true = est[subj] <= lo if word in ("lowest", "cheapest", "least expensive") else est[subj] >= hi
+                if true:
+                    continue
+                pre = sent[:m.start()].rstrip().lower()
+                rep = "one of the picks" if re.search(r"\b(?:is|are|was)$", pre) else "an estimate"
+                sent = sent[:m.start()] + rep + sent[m.end():]
+                fixed += 1
+                low = sent.lower()
+                hits = _names_in(low, names)
+            pos = 0
+            while True:
+                hits = _names_in(sent.lower(), names)
+                fixed_one = False
+                for m in _ORD_BEFORE.finditer(sent, pos):
+                    before = [h for h in hits if h[0] < m.start()]
+                    after = [h for h in hits if h[0] >= m.end()]
+                    w = m.group(0).lower()
+                    if re.match(r"(?:is|comes|are)\s", w):
+                        if not before:
+                            continue
+                        v, prev = before[-1][1], (before[-2][1] if len(before) > 1 else last)
+                    elif after:
+                        v, prev = after[0][1], (before[-1][1] if before else last)
+                    else:
+                        continue
+                    if not prev or prev == v or prev not in est:
+                        continue
+                    above = [t for t in est.values() if t > est[prev]]
+                    if above and est[v] == min(above):
+                        continue                      # v really is the next-cheapest after prev
+                    rep = "is also shown" if re.match(r"(?:is|comes|are)\s", w) else ("and" if w.startswith(("then", "followed")) else "also")
+                    sent = sent[:m.start()] + rep + sent[m.end():]
+                    pos = m.start() + len(rep)
+                    fixed += 1
+                    fixed_one = True
+                    break
+                if not fixed_one:
+                    break
+            sents[si] = sent
+            tail = _names_in(sent.lower(), names)
+            if tail:
+                last = tail[-1][1]
+        lines[li] = " ".join(sents)
+    return "\n".join(lines), fixed
 
 
 def _fix_lowest_claims(text, cards):
-    """REC_BUDGET_SHARE: "<venue> is the lowest estimate at about $X" is checked against the cards' own estimates. When another shown venue's
-    estimate is lower, the false superlative is replaced by the plain figure ("comes to about $X"). Returns (text, fixed_count)."""
-    est = {str(c.get("name") or "").lower(): c.get("estimate_total") for c in cards or [] if isinstance(c.get("estimate_total"), (int, float))}
+    return _fix_price_order(text, cards)
+
+
+def _fix_reason_claims(cards):
+    """A card's short reason that calls it the lowest / cheapest / highest when another shown venue is lower / higher: the whole reason is
+    blanked (one sentence, nothing rewritten). Returns the names whose reason went."""
+    est = {c.get("name"): c.get("estimate_total") for c in cards or [] if isinstance(c.get("estimate_total"), (int, float)) and c.get("estimate_total") > 0}
+    gone = []
     if len(est) < 2:
-        return text, 0
-    lowest = min(est.values())
-    fixed = 0
-    lines = str(text or "").split("\n")
-    for li, line in enumerate(lines):
-        out = []
-        for sent in _split_sentences(line):
-            m = _LOW_CLAIM.search(sent)
-            if m:
-                pre = sent[:m.start()].lower()
-                named = [n for n in est if n and (n in pre or (n[4:] if n.startswith("the ") else n) in pre)]
-                if named:
-                    n = max(named, key=lambda k: pre.rfind(k))
-                    if est[n] > lowest:
-                        sent = sent[:m.start()] + "comes to about " + sent[m.end():]
-                        fixed += 1
-            out.append(sent)
-        lines[li] = " ".join(out)
-    return "\n".join(lines), fixed
+        return gone
+    lo, hi = min(est.values()), max(est.values())
+    for c in cards:
+        m = _SUP.search(str(c.get("reason") or ""))
+        t = est.get(c.get("name"))
+        if not m or not t:
+            continue
+        low_word = m.group(1).lower() in ("lowest", "cheapest", "least expensive")
+        if (low_word and t > lo) or (not low_word and t < hi):
+            c["reason"] = ""
+            gone.append(c.get("name"))
+    return gone
 
 
 def _attach_minimum_notes(text, cards):
@@ -1737,7 +1828,8 @@ def run(token, user, paid, messages, profile_override=None, memory_notes=None, o
         if free_mode._REFRESH_MSG.search(last_user or ""):
             active.pop("guests", None)
             active.pop("stated_budget", None)
-        if not stated_b and not light and active.get("stated_budget") and not share_on:
+        if (not stated_b and not light and active.get("stated_budget") and not share_on
+                and (active.get("stated_budget_kind") or "venue_food_drink") == "venue_food_drink"):     # a kind written by the budget-share flag: only the all-in kind is an all-in cap
             try:
                 stated_b = int(active["stated_budget"])   # carried from the turn that stated it ("Show more")
             except (TypeError, ValueError):
@@ -2130,7 +2222,7 @@ def run(token, user, paid, messages, profile_override=None, memory_notes=None, o
                  "ids": ids}
         if max_total:
             entry["filters"]["stated_budget"] = max_total   # carried to the chat's next turns
-        if bres and bres["kind"] in ("whole_wedding", "venue_food_drink", "venue_fee_only"):
+        if bres and bres["kind"] in ("whole_wedding", "venue_food_drink", "venue_fee_only", "unclear") and bres["amount"]:
             # carry what the couple STATED and what it covers (not the limit worked out from it): halved once, whenever used
             entry["filters"]["stated_budget"] = bres["amount"]
             entry["filters"]["stated_budget_kind"] = bres["kind"]
@@ -2901,10 +2993,6 @@ def run(token, user, paid, messages, profile_override=None, memory_notes=None, o
     elif known_area and not (active or {}).get("city"):
         context += ("\nLOCATION AREA: the couple chose to stay near %s - pass it as city to search_venues "
                     "(don't ask where again)." % known_area)
-    elif config.CONTEXT_QUESTIONS and states != ["International"] and not (active or {}).get("city") and (profile or {}).get("Wedding_Location"):
-        # the profile holds a city or borough (Manhattan, Brooklyn...): it is where they want to be, not "state only"
-        context += ("\nLOCATION AREA: the profile says they want to be near %s - pass it as city to search_venues "
-                    "(don't ask where again)." % (profile or {}).get("Wedding_Location"))
     elif states != ["International"] and not (active or {}).get("city") and "area" not in pq_ids:
         # 2026-10-21 chat 247: the profile only says "Texas", so the opening picks were Abilene, San Antonio and
         # Plano for a couple near Flower Mound, and nothing asked where. The profile has no city field.
@@ -3502,33 +3590,39 @@ def run(token, user, paid, messages, profile_override=None, memory_notes=None, o
         text = _attach_minimum_notes(text, cards)
         if re.search(r"\b(?:above|below|under|over|higher than|lower than|more than|less than)\s+(?:the\s+)?(?:[A-Z][a-z]+(?: [A-Z][a-z]+)?\s+|state\s+)?(?:average|median|typical)\b[^$]{0,40}(?:[.!?]|$)", text):
             usage["state_comparison_without_figure"] = True      # recorded only: the reply is not edited
-        text, _lf = _fix_lowest_claims(text, cards)
-        if _lf:
-            usage["lowest_claim_corrected"] = _lf
+        text, _lf = _fix_price_order(text, cards)
+        _rg = _fix_reason_claims(cards)
+        if _lf or _rg:
+            usage["price_order_corrected"] = {"reply": _lf, "card_reasons": _rg}
         if bud.get("ask"):
             text, _asked = _end_with_question(text, bud["ask"])
             if _asked:
                 usage["unclear_budget_question_added"] = True
+                chips_out, usage["chip_ids"] = list(BUDGET_CHIPS), ["code:budget"] * len(BUDGET_CHIPS)     # the answers to THIS question
     if config.CONTEXT_QUESTIONS and venue_searches and (
-            context_questions.area_known(profile, known_area, active, searches, messages) or context_questions.area_asked_before(messages[:-1])):
+            context_questions.area_known(profile, known_area, active, searches, messages, memory_notes, user_context) or context_questions.area_asked_before(messages[:-1])):
         # the model (or the next-step line) asked where in the state although the area is known (a city or borough in the profile, a city the
         # couple named, one in this chat's filters) or the chat already asked it: that closing question goes, and its area chips with it
         text, _gone = context_questions.drop_area_question(text)
         if _gone:
             usage["area_question_dropped"] = True
             _ids = list(usage.get("chip_ids") or [])
-            _keep = [i for i, c in enumerate(chips_out or []) if not (i < len(_ids) and _ids[i] == "step:area") and not str(c).lower().startswith("near ")]
-            chips_out = [chips_out[i] for i in _keep]
-            if _ids:
-                usage["chip_ids"] = [_ids[i] for i in _keep if i < len(_ids)]
+            _keep = [i for i, c in enumerate(chips_out or []) if i < len(_ids) and str(_ids[i]).startswith("step:") and _ids[i] != "step:area"]
+            chips_out = [chips_out[i] for i in _keep]         # the model's chips answered the dropped question: they go with it
+            usage["chip_ids"] = [_ids[i] for i in _keep]
     if config.CONTEXT_QUESTIONS and not (share_on and not light and bud.get("ask")) and venue_searches and cards:
         # ONE closing question added by code (never two): area first. The unclear-budget question above has priority and skips this.
         _cq = context_questions.pick(profile, states, known_area, active, searches, messages, memory_notes, user_context,
                                      profile_questions, cards, text)
+        if _cq == "style" and context_questions.model_question_stays(text):
+            _cq = ""        # the model closed with its own useful question (widen the area, compare...): it stays; style is asked later
+            usage["style_question_deferred"] = True
         if _cq:
             text, _added = _end_with_question(text, context_questions.question_for(_cq, states), context_questions.WORDS[_cq])
             if _added:
                 usage[_cq + "_question_added"] = True
+                _opts = [o["label"] for o in profile_questions_mod.area_options([s for s in states if s in profile_questions_mod.CITIES_BY_STATE][:2])][:4] if _cq == "area" else list(STYLE_CHIPS)
+                chips_out, usage["chip_ids"] = _opts, ["code:" + _cq] * len(_opts)
     result = {"text": text, "cards": cards, "chips": chips_out, "sources": final.get("sources") or [],
               **({"chip_ids": usage.get("chip_ids") or [], "closing_kind": usage.get("closing_kind") or "", "v2_diag": usage.get("v2_diag") or {}} if config.CORE_V2 else {}),
               "more_cards": more_cards(pool, {**extra, **seen}, cards, prior),

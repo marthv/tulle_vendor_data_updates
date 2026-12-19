@@ -345,7 +345,7 @@ def test_a_new_amount_replaces_the_carried_one(w, monkeypatch):
     on(monkeypatch)
     active = {"states": ["New York"], "guests": 100, "stated_budget": 50000, "stated_budget_kind": "whole_wedding"}
     w["run"]([("search_venues", {"states": ["New York"], "budget_amount": 60000, "budget_covers": "whole_wedding"}),
-              present(["V1"])], ask="actually our budget is 60k", active=active)
+              present(["V1"])], ask="actually our whole budget is 60k", active=active)
     assert _search_result(w["log"])["budget_share"]["searched_against"] == 30000
 
 
@@ -898,7 +898,7 @@ _C3 = [{"name": "Horton Events", "estimate_total": 20076}, {"name": "Marathon Mu
 def test_a_false_lowest_claim_is_replaced_by_the_plain_figure():
     t = "For 130 guests, Horton Events is the lowest estimate at about $20,076 before tax and gratuity, then Marathon Music Works at about $14,676."
     out, n = agent._fix_lowest_claims(t, _C3)
-    assert n == 1 and "lowest" not in out and "Horton Events comes to about $20,076" in out and "$14,676" in out
+    assert n == 2 and "lowest" not in out and "Horton Events is one of the picks at about $20,076" in out and "and Marathon Music Works at about $14,676" in out
 
 
 def test_a_true_lowest_claim_is_left_alone_and_one_card_is_never_checked():
@@ -922,3 +922,62 @@ def test_a_state_comparison_with_no_figure_is_recorded(w, monkeypatch):
     assert usage.get("state_comparison_without_figure") is True
     _, usage = w["run"]([("search_venues", {"states": ["New York"]}), present(["V1"], msg="This venue is about $5,000 above the Texas average of $30,000.")], ask="v")
     assert not usage.get("state_comparison_without_figure")
+
+
+# ---------------------------------------------------------------- review FIX round: order claims, bare amounts, chips, carried amount, rollback
+_C5 = [{"name": "The Hamilton", "estimate_total": 11280}, {"name": "McColl Center", "estimate_total": 19154},
+       {"name": "Charlotte City Club", "estimate_total": 19250}, {"name": "Lacuna Lofts", "estimate_total": 24960}]
+
+
+@pytest.mark.parametrize("text,fixed", [
+    ("The Hamilton is the lowest at $11,280, then McColl Center at $19,154, then Charlotte City Club at $19,250.", 0),   # all true
+    ("The Hamilton is lowest. Charlotte City Club is next, then McColl Center.", 2),                                    # C1
+    ("Charlotte City Club is the cheapest option here.", 1),
+    ("Lacuna Lofts has the highest total at $24,960.", 0),
+    ("McColl Center has the highest total at $19,154.", 1),
+    ("The Garden Villa is the lowest-total pick here.", 0),                                                              # not a shown venue: untouched
+    ("Charlotte City Club (about $19,250) is the least expensive estimate.", 1)])
+def test_order_and_superlative_claims_are_checked_against_every_shown_estimate(text, fixed):
+    out, n = agent._fix_price_order(text, _C5)
+    assert n == fixed
+    if fixed:
+        assert "next," not in out and "is the cheapest" not in out and "the least expensive" not in out
+    else:
+        assert out == text
+
+
+def test_a_card_reason_that_calls_it_the_lowest_goes_when_another_is_lower():
+    cards = [dict(c, reason="Lowest total") for c in _C5[:2]]
+    assert agent._fix_reason_claims(cards) == ["McColl Center"] and cards[0]["reason"] == "Lowest total" and cards[1]["reason"] == ""
+
+
+@pytest.mark.parametrize("msg,amt,kind", [("Can we do it for 18k?", 18000, "whole_wedding"), ("Could we manage with 35,000?", 35000, "venue_food_drink"),
+                                          ("we have 25k", 25000, "whole_wedding"), ("parents are giving us 30k", 30000, "venue_fee_only"),
+                                          ("budget's like 15", 15000, "whole_wedding")])
+def test_a_bare_amount_is_unclear_whatever_the_model_labelled_it(msg, amt, kind):
+    r = bs.resolve(amt, kind, message=msg)
+    assert r["kind"] == "unclear" and r["cap"] == 0 and r["ask"]
+
+
+def test_scope_words_decide_not_the_models_label():
+    assert bs.resolve(18000, "venue_food_drink", message="Can we do 18k all in?")["kind"] == "whole_wedding"
+    assert bs.resolve(9000, "venue_fee_only", message="9k for the venue")["kind"] == "venue_fee_only"
+    assert bs.resolve(18000, "whole_wedding", 18000, "whole_wedding", message="what about 18k")["kind"] == "whole_wedding"   # already clear in this chat
+
+
+def test_the_answer_to_the_question_applies_the_amount_that_was_asked_about(w, monkeypatch):
+    on(monkeypatch)
+    w["run"]([("search_venues", {"states": ["New York"], "budget_amount": 18000, "budget_covers": "unclear"}), present(["V1"], msg="x")],
+             ask="Can we do it for 18k?")
+    filters = w["searches"][-1]["filters"] if "searches" in w else None
+    active = {"states": ["New York"], "guests": 100, "stated_budget": 18000, "stated_budget_kind": "unclear"}
+    w["run"]([("search_venues", {"states": ["New York"], "budget_covers": "whole_wedding"}), present(["V1"], msg="x")],
+             ask="the whole wedding", active=active)
+    assert _search_result(w["log"])["budget_share"]["searched_against"] == 9000
+
+
+def test_replaced_or_added_questions_bring_their_own_chips(w, monkeypatch):
+    on(monkeypatch)
+    res, usage = w["run"]([("search_venues", {"states": ["New York"], "budget_amount": 15000, "budget_covers": "unclear"}),
+                           present(["V1"], msg="Here is a venue.")], ask="our budget is like 15")
+    assert res["chips"] == list(agent.BUDGET_CHIPS) and usage["chip_ids"] == ["code:budget"] * 3

@@ -59,7 +59,7 @@ def test_it_does_not_fire_when_an_area_is_known_or_the_search_was_statewide(w, m
     on(monkeypatch)
     kw = {}
     if case == "profile_city":
-        monkeypatch.setattr(xano, "profile_of", lambda u: {"Wedding_Location_Updated": ["New York"], "Wedding_Location": "Albany"})
+        _area_known(monkeypatch)
     elif case == "active_city":
         kw["active"] = {"city": "Albany", "states": ["New York"]}
     elif case == "named_area":
@@ -89,7 +89,11 @@ def test_the_pure_check_skips_notes_and_the_pages_own_area_question():
     assert not cq.area_applies(**dict(base, profile_questions=[{"id": "area"}]))
     assert not cq.area_applies(**dict(base, cards=[]))
     assert not cq.area_applies(**dict(base, known_area="Albany, New York"))
-    assert not cq.area_applies(**dict(base, profile={"Wedding_Location": "Albany"}))
+    # real profiles carry only the STATE (Wedding_Location_Updated): a stray Wedding_Location field is not evidence of a city,
+    # and a state name in any city slot never is one
+    assert cq.area_applies(**dict(base, profile={"Wedding_Location": "Albany"}))
+    assert cq.area_applies(**dict(base, active={"city": "New York"}, known_area="New York"))
+    assert not cq.area_applies(**dict(base, active={"city": "Albany"}))
 
 
 def test_the_unclear_budget_question_has_priority_and_a_reply_never_ends_with_two(w, monkeypatch):
@@ -105,7 +109,9 @@ def test_the_unclear_budget_question_has_priority_and_a_reply_never_ends_with_tw
 
 # ---------------------------------------------------------------- style: after the answer, once per chat, never with the area question
 def _area_known(monkeypatch):
-    monkeypatch.setattr(xano, "profile_of", lambda u: {"Wedding_Location_Updated": ["New York"], "Wedding_Location": "Albany"})
+    """The couple's chosen area, as a real request carries it: known_area (the profile has only the state - no city field)."""
+    orig = agent.run
+    monkeypatch.setattr(agent, "run", lambda *a, **k: orig(*a, known_area="Albany, New York", **k))
 
 
 def test_the_style_question_is_the_exact_wording():
@@ -165,8 +171,10 @@ def test_a_models_own_style_question_is_kept_and_a_different_closing_question_is
     own = "Here are two venues. What vibe are you going for?"
     text, usage = go(w, msg=own)
     assert text == own and "style_question_added" not in usage
-    text, usage = go(w, msg="Here are two venues. Want to see Fridays?")
-    assert "Fridays" not in text and text.endswith(cq.STYLE_QUESTION) and text.count("?") == 1
+    text, usage = go(w, msg="Here are two venues. Want to see Fridays?")      # the model's useful question stays; style is asked later
+    assert text.endswith("Want to see Fridays?") and usage.get("style_question_deferred") is True and text.count("?") == 1
+    text, usage = go(w, msg="Here are two venues.")
+    assert text.endswith(cq.STYLE_QUESTION)
 
 
 def test_the_budget_question_beats_style_too(w, monkeypatch):
@@ -199,7 +207,7 @@ def test_the_models_own_area_question_is_dropped_when_the_area_is_known(w, monke
     own = "Here are two venues. Which city or area of New York do you want to be close to?"
     kw = {"msg": own}
     if case == "profile_borough":
-        monkeypatch.setattr(xano, "profile_of", lambda u: {"Wedding_Location_Updated": ["New York"], "Wedding_Location": "Manhattan"})
+        _area_known(monkeypatch)
     elif case == "city_in_search":
         w["geo"]["Albany"] = (42.6, -73.7, "Albany, New York")
         kw["script"] = [("search_venues", {"states": ["New York"], "city": "Albany"}), present(["V1"], msg=own)]

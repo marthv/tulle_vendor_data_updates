@@ -94,6 +94,27 @@ def whole_wedding_cue(message):
     return bool(_WHOLE_CUE.search(m)) and not _PART_CUE.search(m)
 
 
+_NUM = re.compile(r"\$?\s?(\d[\d,]*(?:\.\d+)?)\s?(k|thousand|grand)?\b", re.I)
+
+
+def amount_in(message, amount):
+    """True when the message itself states this amount ("18k", "$35,000", "like 15", "40 thousand")."""
+    for m in _NUM.finditer(str(message or "")):
+        try:
+            v = float(m.group(1).replace(",", ""))
+        except ValueError:
+            continue
+        for cand in ((v * 1000,) if m.group(2) else (v, v * 1000)):
+            if abs(cand - float(amount)) <= 0.5:
+                return True
+    return False
+
+
+def has_scope_words(message):
+    """The message says what the amount is for: everything (all in, total...) or a part (venue, food, fee, rentals...)."""
+    return bool(_WHOLE_CUE.search(str(message or ""))) or bool(_PART_CUE.search(str(message or "")))
+
+
 def resolve(budget_amount, budget_covers, carried_amount=0, carried_kind="", message=""):
     """What search_venues does with the model's two budget inputs.
     Returns {amount, kind, cap, venue_fee_limit, carried, line, ask} - cap is the venue + food + rentals limit (0 = none),
@@ -102,6 +123,11 @@ def resolve(budget_amount, budget_covers, carried_amount=0, carried_kind="", mes
     amount, kind, carried = _amount(budget_amount), _kind(budget_covers), False
     if amount and kind in ("", "unclear", "venue_food_drink") and whole_wedding_cue(message):
         kind = "whole_wedding"          # "12k all in": the couple said everything; the model's narrower reading does not stand
+    if amount and kind in ("whole_wedding", "venue_fee_only", "venue_food_drink") and message and amount_in(message, amount) \
+            and not has_scope_words(message) and not (carried_kind == kind and _amount(carried_amount) == amount):
+        kind = "unclear"                # a bare amount ("can we do it for 18k?"): the couple did not say what it covers - ask, never guess
+    if not amount and _kind(carried_kind) == "unclear" and kind in ("whole_wedding", "venue_fee_only", "venue_food_drink"):
+        amount, carried = _amount(carried_amount), True       # they have just answered the question: the amount asked about applies now
     if not amount:
         amount, kind, carried = _amount(carried_amount), _kind(carried_kind), True
         if kind in ("", "unclear"):     # a carried amount with no clear meaning is not carried: never guess it
