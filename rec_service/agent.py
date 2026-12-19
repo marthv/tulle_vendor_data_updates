@@ -295,6 +295,8 @@ BUDGET_SHARE_RULES = (
     "statement wins; for a range pass the top of it and say you did. If you cannot tell whether an amount is the whole wedding, "
     "the venue fee, or venue plus food and drink, pass budget_covers \"unclear\" and ask the one question the result gives.\n"
     + budget_share.MINIMUM_RULE + "\n"
+    "- A comparison to a state figure (\"above the Texas typical\", \"below the state median\") must carry that figure and its scope from the State "
+    "benchmarks in the same sentence, or not be made. When rows are not in price order, use estimate_rank_low_to_high for any \"lowest\" claim.\n"
     "- Never frame a price as a good or bad deal (\"best value\", \"best deal\", \"a steal\") and never call a venue \"the most "
     "elegant\", \"the nicest\" or any other quality superlative the data does not hold.\n"
     "- Never tell a couple their budget is impossible, too low or unrealistic. Say what it CAN get, then which of guest count, day "
@@ -548,6 +550,36 @@ def _venue_units(body, name, others=()):
             else:
                 cur = False
     return out
+
+
+_LOW_CLAIM = re.compile(r"\b(?:is|are|comes? in as|comes? in at)\s+the\s+(?:lowest|cheapest|least expensive)(?:[- ](?:estimate|option|total|price|pick|priced|cost))?"
+                        r"(?:\s+(?:of|among)\s+(?:the|these)\s+\w+)?(?:\s+(?:at|of))?\s+(?:about\s+)?(?=\$)", re.I)
+
+
+def _fix_lowest_claims(text, cards):
+    """REC_BUDGET_SHARE: "<venue> is the lowest estimate at about $X" is checked against the cards' own estimates. When another shown venue's
+    estimate is lower, the false superlative is replaced by the plain figure ("comes to about $X"). Returns (text, fixed_count)."""
+    est = {str(c.get("name") or "").lower(): c.get("estimate_total") for c in cards or [] if isinstance(c.get("estimate_total"), (int, float))}
+    if len(est) < 2:
+        return text, 0
+    lowest = min(est.values())
+    fixed = 0
+    lines = str(text or "").split("\n")
+    for li, line in enumerate(lines):
+        out = []
+        for sent in _split_sentences(line):
+            m = _LOW_CLAIM.search(sent)
+            if m:
+                pre = sent[:m.start()].lower()
+                named = [n for n in est if n and (n in pre or (n[4:] if n.startswith("the ") else n) in pre)]
+                if named:
+                    n = max(named, key=lambda k: pre.rfind(k))
+                    if est[n] > lowest:
+                        sent = sent[:m.start()] + "comes to about " + sent[m.end():]
+                        fixed += 1
+            out.append(sent)
+        lines[li] = " ".join(out)
+    return "\n".join(lines), fixed
 
 
 def _attach_minimum_notes(text, cards):
@@ -2073,6 +2105,18 @@ def run(token, user, paid, messages, profile_override=None, memory_notes=None, o
                                                  "and rentals: say what it costs and what would bring it in; never call the budget too low"
                                                  % (v.get("estimate_guests"), format(int(v.get("estimate_total") or 0), ","), format(max_total, ",")))
             out.append(row)
+        if share_on and not light:
+            # the rows come nearest-first, NOT cheapest-first: say which is lowest, computed from the figures, so the model never guesses
+            _tot = []
+            for _r in out:
+                _t = (seen.get(_r.get("vendor_id")) or {}).get("estimate_total") or (((_r.get("pricing") or {}).get("estimate") or {}).get("total_before_tax_and_gratuity"))
+                _tot.append(_t if isinstance(_t, (int, float)) and _t > 0 else None)
+            _order = sorted(i for i, t in enumerate(_tot) if t)
+            _order.sort(key=lambda i: _tot[i])
+            for _rank, i in enumerate(_order, 1):
+                out[i]["estimate_rank_low_to_high"] = _rank
+            if len(_order) > 1:
+                out[_order[0]]["lowest_estimate_of_these"] = True
         for v in rest:                      # after the top 8, so "Show 3 more" keeps search order
             if v.get("vendor_id") and v["vendor_id"] not in seen:
                 extra[v["vendor_id"]] = _light_card(v) if light else v
@@ -2098,6 +2142,9 @@ def run(token, user, paid, messages, profile_override=None, memory_notes=None, o
                              "limits": (guests, max_venue_fee, max_food_per_person), "gcard": gst["n"],
                              "max_total": max_total})
         res = {"total_matches": r["total_matches"], "venues": out}
+        if share_on and not light and any(x.get("lowest_estimate_of_these") for x in out):
+            res["price_order_note"] = ("the rows are NOT in price order: estimate_rank_low_to_high (1 = lowest estimate) says which is lowest; "
+                                       "use it for any 'lowest', 'cheapest' or 'highest' wording, and say it as a plain fact")
         if bres and bres["kind"]:
             if share_cap:     # what the budget CAN get, and what would open more - never "impossible"
                 _over = sum(1 for x in out if x.get("over_stated_budget"))
@@ -3453,6 +3500,11 @@ def run(token, user, paid, messages, profile_override=None, memory_notes=None, o
         if _fr_review:
             usage["price_framing_for_review"] = _fr_review      # recorded only: this guard never changes the reply
         text = _attach_minimum_notes(text, cards)
+        if re.search(r"\b(?:above|below|under|over|higher than|lower than|more than|less than)\s+(?:the\s+)?(?:[A-Z][a-z]+(?: [A-Z][a-z]+)?\s+|state\s+)?(?:average|median|typical)\b[^$]{0,40}(?:[.!?]|$)", text):
+            usage["state_comparison_without_figure"] = True      # recorded only: the reply is not edited
+        text, _lf = _fix_lowest_claims(text, cards)
+        if _lf:
+            usage["lowest_claim_corrected"] = _lf
         if bud.get("ask"):
             text, _asked = _end_with_question(text, bud["ask"])
             if _asked:

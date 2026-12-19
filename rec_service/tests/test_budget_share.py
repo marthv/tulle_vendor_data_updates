@@ -888,3 +888,37 @@ def test_a_minimum_the_reply_explains_with_its_name_dropped_gets_no_second_note(
     # the carry stops at another venue's name
     other = ("The Prospect Park Boathouse is about $35,280. Central Park Boathouse is about $56,560. Its $22,500 minimum replaces the per-person total.")
     assert "For The Prospect Park Boathouse" in agent._attach_minimum_notes(other, cards[:1] + cards[1:])
+
+
+# ---------------------------------------------------------------- round 6: "lowest" is computed, never guessed
+_C3 = [{"name": "Horton Events", "estimate_total": 20076}, {"name": "Marathon Music Works", "estimate_total": 14676},
+       {"name": "Room With A View", "estimate_total": 21276}]
+
+
+def test_a_false_lowest_claim_is_replaced_by_the_plain_figure():
+    t = "For 130 guests, Horton Events is the lowest estimate at about $20,076 before tax and gratuity, then Marathon Music Works at about $14,676."
+    out, n = agent._fix_lowest_claims(t, _C3)
+    assert n == 1 and "lowest" not in out and "Horton Events comes to about $20,076" in out and "$14,676" in out
+
+
+def test_a_true_lowest_claim_is_left_alone_and_one_card_is_never_checked():
+    t = "Marathon Music Works is the lowest estimate at about $14,676, then Horton Events at about $20,076."
+    assert agent._fix_lowest_claims(t, _C3) == (t, 0)
+    assert agent._fix_lowest_claims("Horton Events is the cheapest at about $20,076.", _C3[:1]) == ("Horton Events is the cheapest at about $20,076.", 0)
+
+
+def test_search_rows_carry_a_rank_computed_from_the_figures(w, monkeypatch):
+    on(monkeypatch)
+    w["run"]([("search_venues", {"states": ["New York"]}), present(["V1"], msg="x")], ask="venues")
+    res = _search_result(w["log"]) if "log" in w else None
+    rows = (res or {}).get("venues") or []
+    ranks = [r.get("estimate_rank_low_to_high") for r in rows if r.get("estimate_rank_low_to_high")]
+    assert sorted(ranks) == list(range(1, len(ranks) + 1)) and len(ranks) >= 2
+
+
+def test_a_state_comparison_with_no_figure_is_recorded(w, monkeypatch):
+    on(monkeypatch)
+    _, usage = w["run"]([("search_venues", {"states": ["New York"]}), present(["V1"], msg="This venue is above the Texas average.")], ask="v")
+    assert usage.get("state_comparison_without_figure") is True
+    _, usage = w["run"]([("search_venues", {"states": ["New York"]}), present(["V1"], msg="This venue is about $5,000 above the Texas average of $30,000.")], ask="v")
+    assert not usage.get("state_comparison_without_figure")
