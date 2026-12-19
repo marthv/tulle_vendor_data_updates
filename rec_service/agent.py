@@ -575,14 +575,66 @@ def _names_in(low, names):
     return out
 
 
+_STATE_CMP = re.compile(r"\b(?:is|are|was|runs?|sits?|comes in)\s+(?:(?:well|far|much|slightly|a bit|a little|quite|somewhat|way|just)\s+)?"
+                        r"(?:above|below|under|over|higher than|lower than|more than|less than|beyond)\s+(?:the\s+)?"
+                        r"(?:(?:[A-Z][a-z]+(?:\s[A-Z][a-z]+)?|state|national|local|typical|usual)\s+)?(?:norm|average|median|typical|usual|standard|benchmark)\b", re.I)
+_FEE_SUBJECT = re.compile(r"\b(?:charge|fee|minimum|rate|tax|gratuity|deposit|rental|tip)s?\s*$", re.I)
+
+
+def _drop_figureless_state_comparisons(text):
+    """REC_BUDGET_SHARE: "<X> is well above the New Jersey norm" with no figure for that norm in the same sentence is not a comparison a couple
+    can check, and it frames a price as good or bad. The comparison clause is removed. A fee, charge or minimum subject keeps its own number
+    ("Its 25% service charge is well above the New Jersey norm, so check it in the PDF." -> "Its 25% service charge applies, so check it in
+    the PDF."); any other subject loses the whole sentence. A comparison that carries the state's figure after it is left alone.
+    Returns (text, number_removed)."""
+    n = 0
+    lines = str(text or "").split("\n")
+    for li, line in enumerate(lines):
+        sents = _split_sentences(line)
+        for si, sent in enumerate(sents):
+            m = _STATE_CMP.search(sent)
+            if not m or re.search(r"\$\s?\d|\d+(?:\.\d+)?\s?%|\d{2,}", sent[m.end():]):
+                continue
+            n += 1
+            subject = sent[:m.start()].rstrip()
+            sents[si] = (subject + " applies" + sent[m.end():]) if _FEE_SUBJECT.search(subject) and re.search(r"\d", subject) else ""
+        lines[li] = " ".join(x for x in sents if x)
+    return re.sub(r"\n{3,}", "\n\n", "\n".join(lines)), n
+
+
+_FIG_NEXT = re.compile(r"\s*(?:at|of|:|-|,)?\s*(?:about|around|roughly|approximately)?\s*\$\d", re.I)
+_RANGE_WORDS = re.compile(r"(?:lowest|cheapest|highest|least expensive|most expensive)\s+(?:to|through|-)\s+(?:the\s+)?(?:lowest|cheapest|highest|most expensive)|"
+                          r"(?:low|high)\s+to\s+(?:low|high)", re.I)
+
+
+def _neutralise_superlative(sent, m):
+    """The false superlative m in sent, rewritten so the sentence stays grammatical, else "" (the whole sentence goes).
+    Forms: "<X> is the lowest estimate at about $N" -> "<X> is one of the picks at about $N"; ", the lowest estimate of these" (an appositive)
+    -> the clause is cut; "<X> has the lowest total of $N" -> "<X> has an estimate of $N"; anything else -> the sentence is removed."""
+    pre, post = sent[:m.start()], sent[m.end():]
+    figure = bool(_FIG_NEXT.match(post))
+    verb = re.search(r"\b(is|are|was)\s+$", pre)
+    if verb and figure:
+        return pre + "one of the picks" + post
+    if re.search(r",\s*$", pre):                      # appositive: cut to the end of its clause
+        end = re.search(r"[,;.!?)]|$", post)
+        rest = post[end.start():]
+        out = pre.rstrip(", ") + rest
+        return out if re.search(r"[A-Za-z0-9)]", out) else ""
+    if re.search(r"\b(?:has|have|with)\s+$", pre) and figure:
+        return pre + "an estimate" + post
+    return ""
+
+
 def _fix_price_order(text, cards):
     """REC_BUDGET_SHARE: every ORDER or SUPERLATIVE claim about estimates in the reply is checked against the estimates of ALL venues shown.
-    Covered: "X is the lowest / cheapest / least expensive / highest / most expensive (estimate, total, pick...)" in any sentence that names
-    X (also "has the lowest total"); "then X", "X is next", "next, X", "followed by X", "after that X" - X must be the next-cheapest shown
-    venue after the one named before it. A false claim is neutralised, never reworded into a new claim: the superlative becomes
-    "one of the picks" (after is/are) or "an estimate"; the sequence word becomes "and" / "also". True claims are untouched.
+    Covered: "X is the lowest / cheapest / least expensive / highest / most expensive (estimate, total, pick...)" in a sentence that names X
+    before the claim (also "has the lowest total"); "then X", "X is next", "next, X", "followed by X", "after that X" - X must be the
+    next-cheapest shown venue after the one named before it. A false claim is rewritten only in the forms _neutralise_superlative and the
+    order rewrite below produce (each keeps a grammatical sentence and the venue's own figure); in any other form the WHOLE sentence is
+    removed. True claims are untouched; "lowest to highest" style ranges are never read as a claim about one venue.
     NOT covered (known gaps): "closest", "leads", "the one to beat", "best", "mid-range" (judgements or non-price orders), a claim about a
-    venue no card shows, comparisons made only in a table or list, and "second/third" counted from an unstated start.
+    venue no card shows or named only by a short form, comparisons made only in a table or list, "second/third" counted from an unstated start.
     Returns (text, number_of_claims_fixed)."""
     est = {str(c.get("name") or "").lower(): c.get("estimate_total") for c in cards or []
            if c.get("name") and isinstance(c.get("estimate_total"), (int, float)) and c.get("estimate_total") > 0}
@@ -595,58 +647,67 @@ def _fix_price_order(text, cards):
     for li, line in enumerate(lines):
         sents = _split_sentences(line)
         for si, sent in enumerate(sents):
-            low = sent.lower()
-            hits = _names_in(low, names)
+            hits = _names_in(sent.lower(), names)
+            ranges = [(r.start(), r.end()) for r in _RANGE_WORDS.finditer(sent)]
             for m in list(_SUP.finditer(sent))[::-1]:
-                cand = [h for h in hits if h[0] < m.start()] or hits
-                if not cand:
+                if any(a_ <= m.start() < b_ or a_ < m.end() <= b_ for a_, b_ in ranges):
                     continue
-                subj = (cand[-1] if [h for h in hits if h[0] < m.start()] else cand[0])[1]
+                before = [h for h in hits if h[0] < m.start()]
+                if not before:
+                    continue
+                subj = before[-1][1]
                 word = m.group(1).lower()
-                true = est[subj] <= lo if word in ("lowest", "cheapest", "least expensive") else est[subj] >= hi
-                if true:
+                if (est[subj] <= lo) if word in ("lowest", "cheapest", "least expensive") else (est[subj] >= hi):
                     continue
-                pre = sent[:m.start()].rstrip().lower()
-                rep = "one of the picks" if re.search(r"\b(?:is|are|was)$", pre) else "an estimate"
-                sent = sent[:m.start()] + rep + sent[m.end():]
                 fixed += 1
-                low = sent.lower()
-                hits = _names_in(low, names)
-            pos = 0
-            while True:
+                sent = _neutralise_superlative(sent, m)
+                if not sent:
+                    break
                 hits = _names_in(sent.lower(), names)
-                fixed_one = False
-                for m in _ORD_BEFORE.finditer(sent, pos):
-                    before = [h for h in hits if h[0] < m.start()]
-                    after = [h for h in hits if h[0] >= m.end()]
-                    w = m.group(0).lower()
-                    if re.match(r"(?:is|comes|are)\s", w):
-                        if not before:
+            if sent:
+                pos = 0
+                while True:
+                    hits = _names_in(sent.lower(), names)
+                    did = False
+                    for m in _ORD_BEFORE.finditer(sent, pos):
+                        before = [h for h in hits if h[0] < m.start()]
+                        after = [h for h in hits if h[0] >= m.end()]
+                        w = m.group(0).lower()
+                        is_form = bool(re.match(r"(?:is|comes|are)\s", w))
+                        if is_form:
+                            if not before:
+                                continue
+                            v, prev = before[-1][1], (before[-2][1] if len(before) > 1 else last)
+                        elif after:
+                            v, prev = after[0][1], (before[-1][1] if before else last)
+                        else:
                             continue
-                        v, prev = before[-1][1], (before[-2][1] if len(before) > 1 else last)
-                    elif after:
-                        v, prev = after[0][1], (before[-1][1] if before else last)
-                    else:
-                        continue
-                    if not prev or prev == v or prev not in est:
-                        continue
-                    above = [t for t in est.values() if t > est[prev]]
-                    if above and est[v] == min(above):
-                        continue                      # v really is the next-cheapest after prev
-                    rep = "is also shown" if re.match(r"(?:is|comes|are)\s", w) else ("and" if w.startswith(("then", "followed")) else "also")
-                    sent = sent[:m.start()] + rep + sent[m.end():]
-                    pos = m.start() + len(rep)
-                    fixed += 1
-                    fixed_one = True
-                    break
-                if not fixed_one:
-                    break
+                        if not prev or prev == v or prev not in est:
+                            continue
+                        above = [t for t in est.values() if t > est[prev]]
+                        if above and est[v] == min(above):
+                            continue                  # v really is the next-cheapest after prev
+                        fixed += 1
+                        did = True
+                        tail_fig = bool(re.search(r"\$\d", sent[m.end():]))
+                        if not tail_fig:
+                            sent = ""                 # no figure to keep: the whole sentence goes
+                        elif is_form:
+                            fm = re.match(r"\s*(?:at|with|:)?\s*", sent[m.end():])
+                            sent = (sent[:m.start()] + "comes to " + sent[m.end() + fm.end():]) if _FIG_NEXT.match(sent[m.end():]) else ""
+                        else:
+                            sent = sent[:m.start()] + "and" + sent[m.end():]
+                            pos = m.start() + 3
+                        break
+                    if not did or not sent:
+                        break
             sents[si] = sent
-            tail = _names_in(sent.lower(), names)
+            tail = _names_in(sent.lower(), names) if sent else []
             if tail:
                 last = tail[-1][1]
-        lines[li] = " ".join(sents)
-    return "\n".join(lines), fixed
+        lines[li] = " ".join(x for x in sents if x)
+    out = "\n".join(lines)
+    return re.sub(r"\n{3,}", "\n\n", out), fixed
 
 
 def _fix_lowest_claims(text, cards):
@@ -1851,6 +1912,7 @@ def run(token, user, paid, messages, profile_override=None, memory_notes=None, o
     # The budget the couple stated, as the model passed it (amount + what it covers). Carried across turns as that same pair,
     # so a whole-wedding amount is halved once, whenever it is used.
     bud = {"amount": 0, "kind": ""}
+    bare_n = budget_share.bare_number(last_user) if share_on and not light else 0     # "we're working with 40, 90 guests": what is the 40?
     if share_on and not light:
         bud = {"amount": active.get("stated_budget") or 0, "kind": active.get("stated_budget_kind") or ""}
     gst = {"n": guests}   # the guest count cards and totals are priced at; search_venues sets it to the count it searched
@@ -3005,6 +3067,10 @@ def run(token, user, paid, messages, profile_override=None, memory_notes=None, o
                         "question which city or area of %s they want to be close to - in the message itself, not only "
                         "as a chip. It takes the place of the closing next-step line in this reply."
                         % (", ".join(states), " or ".join(states)))
+    if bare_n:
+        context += ("\nBARE NUMBER: the couple wrote %d with no unit next to a separate guest count. Do NOT use %d as a guest count or a budget, "
+                    "do not search with it, and do not say \"%d guests\". The reply ends with one question asking what %d refers to."
+                    % (bare_n, bare_n, bare_n, bare_n))
     if free:
         context += "\nDETAIL: FREE. This couple has no Tulle plan: no prices of any kind (see FREE MODE)."
         try:
@@ -3588,13 +3654,22 @@ def run(token, user, paid, messages, profile_override=None, memory_notes=None, o
         if _fr_review:
             usage["price_framing_for_review"] = _fr_review      # recorded only: this guard never changes the reply
         text = _attach_minimum_notes(text, cards)
-        if re.search(r"\b(?:above|below|under|over|higher than|lower than|more than|less than)\s+(?:the\s+)?(?:[A-Z][a-z]+(?: [A-Z][a-z]+)?\s+|state\s+)?(?:average|median|typical)\b[^$]{0,40}(?:[.!?]|$)", text):
-            usage["state_comparison_without_figure"] = True      # recorded only: the reply is not edited
+        text, _sc = _drop_figureless_state_comparisons(text)
+        if _sc:
+            usage["state_comparison_removed"] = _sc
         text, _lf = _fix_price_order(text, cards)
         _rg = _fix_reason_claims(cards)
         if _lf or _rg:
             usage["price_order_corrected"] = {"reply": _lf, "card_reasons": _rg}
-        if bud.get("ask"):
+        if bare_n:
+            # never state the bare number as a guest count; the one question goes in the budget slot
+            _say = re.compile(r"\b%d\s+guests?\b" % bare_n, re.I)
+            _kept = "\n".join(" ".join(x for x in _split_sentences(ln) if not _say.search(x)) for ln in str(text or "").split("\n"))
+            text = re.sub(r"\n{3,}", "\n\n", _kept).strip() or text
+            text, _asked = _end_with_question(text, budget_share.bare_number_ask(bare_n))
+            usage["bare_number_question_added"] = True
+            chips_out, usage["chip_ids"] = ["$%s budget" % format(bare_n * 1000, ","), "%d guests" % bare_n], ["code:bare"] * 2
+        elif bud.get("ask"):
             text, _asked = _end_with_question(text, bud["ask"])
             if _asked:
                 usage["unclear_budget_question_added"] = True
@@ -3610,7 +3685,7 @@ def run(token, user, paid, messages, profile_override=None, memory_notes=None, o
             _keep = [i for i, c in enumerate(chips_out or []) if i < len(_ids) and str(_ids[i]).startswith("step:") and _ids[i] != "step:area"]
             chips_out = [chips_out[i] for i in _keep]         # the model's chips answered the dropped question: they go with it
             usage["chip_ids"] = [_ids[i] for i in _keep]
-    if config.CONTEXT_QUESTIONS and not (share_on and not light and bud.get("ask")) and venue_searches and cards:
+    if config.CONTEXT_QUESTIONS and not (share_on and not light and (bud.get("ask") or bare_n)) and venue_searches and cards:
         # ONE closing question added by code (never two): area first. The unclear-budget question above has priority and skips this.
         _cq = context_questions.pick(profile, states, known_area, active, searches, messages, memory_notes, user_context,
                                      profile_questions, cards, text)

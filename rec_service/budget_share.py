@@ -115,6 +115,27 @@ def has_scope_words(message):
     return bool(_WHOLE_CUE.search(str(message or ""))) or bool(_PART_CUE.search(str(message or "")))
 
 
+_BARE_CUE = re.compile(r"(?:working with|budget(?:'s| is| of)?|we have|we've got|we got|got|spend(?:ing)?|around|about)\s+(?:like\s+)?(\d{1,3})\b"
+                       r"(?!\s*(?:k\b|thousand|grand|guests?|people|persons?|pax|%|miles?|mi\b|th\b|st\b|nd\b|rd\b|years?|months?|weeks?|days?|,\d))", re.I)
+_GUESTS_WORD = re.compile(r"\b\d{2,4}\s*(?:guests?|people|persons?|pax|attendees)\b", re.I)
+
+
+def bare_number(message):
+    """A bare number with no unit that could be a budget in thousands ("we're working with 40") next to a SEPARATE explicit guest count
+    ("90 guests"): returns that number, else 0. Narrow on purpose: the cue words (working with, budget is, we have, spending, around) must
+    sit right before it, it must be 1-3 digits with no k / guests / date unit, and the message must also state a guest count - a plain
+    "90 guests" never triggers it."""
+    m = _BARE_CUE.search(str(message or ""))
+    if not m or not _GUESTS_WORD.search(str(message or "")):
+        return 0
+    n = int(m.group(1))
+    return n if 10 <= n <= 999 else 0
+
+
+def bare_number_ask(n):
+    return "When you say %d, do you mean a budget of $%s, or %d guests?" % (n, format(n * 1000, ","), n)
+
+
 def resolve(budget_amount, budget_covers, carried_amount=0, carried_kind="", message=""):
     """What search_venues does with the model's two budget inputs.
     Returns {amount, kind, cap, venue_fee_limit, carried, line, ask} - cap is the venue + food + rentals limit (0 = none),

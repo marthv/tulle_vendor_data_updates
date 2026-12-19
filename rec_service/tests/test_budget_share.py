@@ -916,12 +916,13 @@ def test_search_rows_carry_a_rank_computed_from_the_figures(w, monkeypatch):
     assert sorted(ranks) == list(range(1, len(ranks) + 1)) and len(ranks) >= 2
 
 
-def test_a_state_comparison_with_no_figure_is_recorded(w, monkeypatch):
+def test_a_state_comparison_with_no_figure_is_removed_in_the_reply(w, monkeypatch):
     on(monkeypatch)
-    _, usage = w["run"]([("search_venues", {"states": ["New York"]}), present(["V1"], msg="This venue is above the Texas average.")], ask="v")
-    assert usage.get("state_comparison_without_figure") is True
-    _, usage = w["run"]([("search_venues", {"states": ["New York"]}), present(["V1"], msg="This venue is about $5,000 above the Texas average of $30,000.")], ask="v")
-    assert not usage.get("state_comparison_without_figure")
+    res, usage = w["run"]([("search_venues", {"states": ["New York"]}), present(["V1"], msg="Here is a venue. This venue is above the Texas average.")], ask="v")
+    assert res["text"] == "Here is a venue." and usage["state_comparison_removed"] == 1
+    res, usage = w["run"]([("search_venues", {"states": ["New York"]}),
+                           present(["V1"], msg="This venue is about $5,000 above the Texas average of $30,000.")], ask="v")
+    assert "state_comparison_removed" not in usage
 
 
 # ---------------------------------------------------------------- review FIX round: order claims, bare amounts, chips, carried amount, rollback
@@ -931,7 +932,7 @@ _C5 = [{"name": "The Hamilton", "estimate_total": 11280}, {"name": "McColl Cente
 
 @pytest.mark.parametrize("text,fixed", [
     ("The Hamilton is the lowest at $11,280, then McColl Center at $19,154, then Charlotte City Club at $19,250.", 0),   # all true
-    ("The Hamilton is lowest. Charlotte City Club is next, then McColl Center.", 2),                                    # C1
+    ("The Hamilton is lowest. Charlotte City Club is next, then McColl Center.", 1),                                    # C1
     ("Charlotte City Club is the cheapest option here.", 1),
     ("Lacuna Lofts has the highest total at $24,960.", 0),
     ("McColl Center has the highest total at $19,154.", 1),
@@ -981,3 +982,57 @@ def test_replaced_or_added_questions_bring_their_own_chips(w, monkeypatch):
     res, usage = w["run"]([("search_venues", {"states": ["New York"], "budget_amount": 15000, "budget_covers": "unclear"}),
                            present(["V1"], msg="Here is a venue.")], ask="our budget is like 15")
     assert res["chips"] == list(agent.BUDGET_CHIPS) and usage["chip_ids"] == ["code:budget"] * 3
+
+
+# ---------------------------------------------------------------- round 8: grammatical rewrites, a bare number, a figureless state comparison
+@pytest.mark.parametrize("text,expected,n", [
+    # a range is never a claim about one venue (O2: "Ranked lowest to an estimate" came from reading "highest estimate" as a claim)
+    ("Ranked lowest to highest estimate for 90 guests: The Hamilton about $11,280, McColl Center about $19,154.",
+     "Ranked lowest to highest estimate for 90 guests: The Hamilton about $11,280, McColl Center about $19,154.", 0),
+    ("McColl Center is the cheapest at $19,154 before tax.", "McColl Center is one of the picks at $19,154 before tax.", 1),
+    ("McColl Center has the lowest total at $19,154.", "McColl Center has an estimate at $19,154.", 1),
+    ("McColl Center comes to about $19,154, the lowest estimate of the venues in the search, so open it first.",
+     "McColl Center comes to about $19,154, so open it first.", 1),
+    ("McColl Center is the cheapest option here.", "", 1),                                   # no clean rewrite: the sentence goes
+    ("The Hamilton is lowest at $11,280. Charlotte City Club is next at about $19,250.",
+     "The Hamilton is lowest at $11,280. Charlotte City Club comes to about $19,250.", 1),
+    ("The Hamilton is lowest at $11,280. Charlotte City Club is next, then McColl Center.", "The Hamilton is lowest at $11,280.", 1),
+    ("The Hamilton is the lowest at $11,280, then Charlotte City Club at $19,250.",
+     "The Hamilton is the lowest at $11,280, and Charlotte City Club at $19,250.", 1)])
+def test_every_rewrite_leaves_a_whole_grammatical_sentence(text, expected, n):
+    out, fixed = agent._fix_price_order(text, _C5)
+    assert fixed == n and out == expected
+
+
+@pytest.mark.parametrize("text,expected", [
+    ("Its 25% service charge is well above the New Jersey norm, so check it in the PDF.", "Its 25% service charge applies, so check it in the PDF."),
+    ("The $5,000 minimum is above the typical, so ask about it.", "The $5,000 minimum applies, so ask about it."),
+    ("This venue is above the Texas average.", ""),
+    ("Its 25% service charge is well above the New Jersey norm of 20%, so check it.", "Its 25% service charge is well above the New Jersey norm of 20%, so check it."),
+    ("Open the PDF first. The total is below the state median.", "Open the PDF first.")])
+def test_a_state_comparison_without_its_figure_is_removed_whole(text, expected):
+    assert agent._drop_figureless_state_comparisons(text)[0] == expected
+
+
+@pytest.mark.parametrize("msg,n", [("we're working with 40, 90 guests", 40), ("we have 25, 120 guests in Chicago", 25),
+                                   ("budget is like 60 and 150 guests", 60)])
+def test_a_bare_number_next_to_a_guest_count_is_a_question_not_a_guess(msg, n):
+    assert bs.bare_number(msg) == n and str(n) in bs.bare_number_ask(n) and "$%s" % format(n * 1000, ",") in bs.bare_number_ask(n)
+
+
+@pytest.mark.parametrize("msg", ["90 guests in Chicago", "we're working with 40k, 90 guests", "we have 90 guests", "working with 40 guests",
+                                 "about 120 guests, budget 50,000", "June 15, 90 guests", "we're working with 40"])
+def test_the_bare_number_check_stays_narrow(msg):
+    assert bs.bare_number(msg) == 0
+
+
+def test_a_bare_number_gets_one_question_and_is_never_stated_as_guests(w, monkeypatch):
+    on(monkeypatch)
+    res, usage = w["run"]([("search_venues", {"states": ["New York"], "guests": 90}),
+                           present(["V1"], msg="For 90 guests here is a venue. For 40 guests, minimums decide the cost.")],
+                          ask="we're working with 40, 90 guests")
+    assert "40 guests" not in res["text"].replace(bs.bare_number_ask(40), "") and res["text"].endswith(bs.bare_number_ask(40)) and res["text"].count("?") == 1
+    assert usage["bare_number_question_added"] is True and res["chips"] == ["$40,000 budget", "40 guests"]
+    res2, usage2 = w["run"]([("search_venues", {"states": ["New York"], "guests": 90}), present(["V1"], msg="Here is a venue for 90 guests.")],
+                            ask="90 guests in new york")
+    assert "bare_number_question_added" not in usage2 and "do you mean a budget" not in res2["text"]
