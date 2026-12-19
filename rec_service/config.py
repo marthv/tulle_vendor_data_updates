@@ -419,6 +419,13 @@ BUDGET_SHARE = os.environ.get("REC_BUDGET_SHARE", "0").strip() == "1"
 CONTEXT_QUESTIONS = os.environ.get("REC_CONTEXT_QUESTIONS", "0").strip() == "1"
 
 
+# REC_REPLY_REWRITES (2026-12-19, default OFF, separate from the three switches above): the after-the-fact rewriters that edit the model's reply
+# (price-order fixer, card-reason blanker, state-comparison remover, neutral lead, chip neutraliser, judgement-label blanker, damaged fallback, the
+# code-attached minimum note). Off: the model's text, card reasons, labels and chips pass through untouched; the checks still run and only
+# record what they WOULD have changed (usage "rewrite_would_change"). Review 2 of 06166ea found these rewriters damage true content.
+REPLY_REWRITES = os.environ.get("REC_REPLY_REWRITES", "0").strip() == "1"
+
+
 def budget_share_on():
     """The feature is live only with BOTH flags: it reads the guest count / budget the couple states (REC_STATED_GUESTS)."""
     return bool(BUDGET_SHARE and STATED_GUESTS)

@@ -466,6 +466,9 @@ def _split_sentences(line):
 BUDGET_CHIPS = ("The whole wedding", "Just the venue fee", "Venue plus food and drink")
 STYLE_CHIPS = ("Rustic", "Elegant", "Modern")
 _ASK_WORDS = re.compile(r"whole wedding|venue fee|venue plus food|just the venue|food and drink", re.I)
+# the model's own budget question: it names a scope AND asks what the amount is / covers (a question that only mentions "food and drink"
+# - "compare food and drink minimums?" - is not it)
+_ASK_COVERS = re.compile(r"cover|mean|\$\s?\d|\bbudget\b|\bamount\b|\bfigure\b|\b\d+\s?k\b", re.I)
 
 
 _Q_TAIL_MARK = re.compile(r"[\s*_\"'\u201d\u2019)\]\u200b\u00a0]+$")
@@ -474,6 +477,13 @@ _Q_TAIL_MARK = re.compile(r"[\s*_\"'\u201d\u2019)\]\u200b\u00a0]+$")
 def _is_question(sentence):
     """A sentence that ends in "?" - ignoring trailing markup (bold, quotes, brackets, spaces)."""
     return _Q_TAIL_MARK.sub("", str(sentence or "")).endswith("?")
+
+
+class _BudgetAsk:
+    """search() true only for a question that names a scope and asks what the amount covers."""
+    @staticmethod
+    def search(s):
+        return bool(_ASK_WORDS.search(s) and _ASK_COVERS.search(s))
 
 
 def _end_with_question(text, ask, words=None):
@@ -485,6 +495,8 @@ def _end_with_question(text, ask, words=None):
     if not body:
         return ask, True
     rx = words or _ASK_WORDS
+    if words is None:
+        rx = _BudgetAsk()
     lines = body.split("\n")
     parts = [_split_sentences(ln) for ln in lines]
     flat = [(i, j) for i, ps in enumerate(parts) for j in range(len(ps)) if ps[j].strip()]
@@ -3753,31 +3765,50 @@ def run(token, user, paid, messages, profile_override=None, memory_notes=None, o
         if _fr_review:
             usage["price_framing_for_review"] = _fr_review      # recorded only: this guard never changes the reply
         _orig_text = text
-        text = _attach_minimum_notes(text, cards)
-        text, _sc = _drop_figureless_state_comparisons(text)
-        text, _yn = _neutral_price_lead(text, last_user, states[0] if states else "")
-        if _yn:
-            usage["price_judgement_lead_replaced"] = True
-        _jd = 0
-        for _c in cards:
-            if isinstance(_c.get("reason"), str) and _JUDGE_LABEL.search(_c["reason"]):
-                _c["reason"] = ""             # a label that frames a price ("Mid-range"): the whole short reason goes
-                _jd += 1
-        if _jd:
-            usage["price_label_removed"] = _jd
-        chips_out = _neutral_chips(chips_out, states)
+        _would = {}                      # what the rewriters would change; applied only with REC_REPLY_REWRITES (default off), recorded always
+        _t = _attach_minimum_notes(text, cards)
+        if _t != text:
+            _would["minimum_note"] = True
+        _t, _sc = _drop_figureless_state_comparisons(_t)
         if _sc:
-            usage["state_comparison_removed"] = _sc
-        text, _lf = _fix_price_order(text, cards)
-        _rg = _fix_reason_claims(cards)
-        if _lf or _rg:
-            usage["price_order_corrected"] = {"reply": _lf, "card_reasons": _rg}
-        if _damaged(_orig_text, text):      # final safety net: a rewrite hurt the reply -> the model's own text, with only the code-built sentence
-            text = _attach_minimum_notes(_orig_text, cards)
-            _fx = _order_sentence(cards) if _price_claims_false(_orig_text, cards) else ""
-            if _fx:
-                text = _insert_before_question(text, _fx)
-            usage["rewrite_fallback"] = True
+            _would["state_comparison_removed"] = _sc
+        _t, _yn = _neutral_price_lead(_t, last_user, states[0] if states else "")
+        if _yn:
+            _would["price_judgement_lead_replaced"] = True
+        _jd = [i for i, _c in enumerate(cards) if isinstance(_c.get("reason"), str) and _JUDGE_LABEL.search(_c["reason"])]
+        if _jd:
+            _would["price_label_removed"] = len(_jd)
+        _chips_new = _neutral_chips(chips_out, states)
+        if _chips_new != chips_out:
+            _would["chips_neutralised"] = True
+        _t, _lf = _fix_price_order(_t, cards)
+        if _lf:
+            _would["price_order_reply"] = _lf
+        _rg_cards = [dict(c) for c in cards]
+        _rg = _fix_reason_claims(_rg_cards)
+        if _rg:
+            _would["price_order_card_reasons"] = _rg
+        if _damaged(_orig_text, _t):
+            _would["rewrite_fallback"] = True
+        if _would:
+            usage["rewrite_would_change"] = _would
+        if config.REPLY_REWRITES:
+            text = _t
+            for i in _jd:
+                cards[i]["reason"] = ""
+            chips_out = _chips_new
+            _fix_reason_claims(cards)
+            for _k in ("state_comparison_removed", "price_judgement_lead_replaced", "price_label_removed"):
+                if _would.get(_k):
+                    usage[_k] = _would[_k]
+            if _lf or _rg:
+                usage["price_order_corrected"] = {"reply": _lf, "card_reasons": _rg}
+            if _would.get("rewrite_fallback"):      # final safety net: a rewrite hurt the reply -> the model's own text, with only the code-built sentence
+                text = _attach_minimum_notes(_orig_text, cards)
+                _fx = _order_sentence(cards) if _price_claims_false(_orig_text, cards) else ""
+                if _fx:
+                    text = _insert_before_question(text, _fx)
+                usage["rewrite_fallback"] = True
         if bare_n:
             # never state the bare number as a guest count; the one question goes in the budget slot
             _say = re.compile(r"\b%d\s+guests?\b" % bare_n, re.I)

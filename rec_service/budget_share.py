@@ -117,6 +117,7 @@ def has_scope_words(message):
 
 _BARE_CUE = re.compile(r"(?:working with|budget(?:'s| is| of)?|we have|we've got|we got|got|spend(?:ing)?|around|about)\s+(?:like\s+)?(\d{1,3})\b"
                        r"(?!\s*(?:k\b|thousand|grand|guests?|people|persons?|pax|%|miles?|mi\b|th\b|st\b|nd\b|rd\b|years?|months?|weeks?|days?|,\d))", re.I)
+_BARE_TAIL = re.compile(r"\s*(?:$|[.,;!?)\-\u2013\u2014]|(?:to\s+(?:spend|work\s+with|play\s+with)|for\s+(?:everything|it\s+all|the\s+(?:wedding|whole\s+thing)))\b|(?:and|but|with|so)\s+(?:about\s+|around\s+)?(?=\d)|(?=(?:about\s+|around\s+)?\d{2,4}\s*(?:guests?|people|persons?|pax|attendees)\b))", re.I)
 _GUESTS_WORD = re.compile(r"\b\d{2,4}\s*(?:guests?|people|persons?|pax|attendees)\b", re.I)
 
 
@@ -125,11 +126,16 @@ def bare_number(message):
     ("90 guests"): returns that number, else 0. Narrow on purpose: the cue words (working with, budget is, we have, spending, around) must
     sit right before it, it must be 1-3 digits with no k / guests / date unit, and the message must also state a guest count - a plain
     "90 guests" never triggers it."""
-    m = _BARE_CUE.search(str(message or ""))
-    if not m or not _GUESTS_WORD.search(str(message or "")):
+    msg = str(message or "")
+    if not _GUESTS_WORD.search(msg):
         return 0
-    n = int(m.group(1))
-    return n if 10 <= n <= 999 else 0
+    for m in _BARE_CUE.finditer(msg):
+        n = int(m.group(1))
+        # the number must sit in a budget cue and be followed by nothing but punctuation, "to spend" / "to work with", or the guest clause:
+        # "12 bridesmaids", "25 minutes from Austin", "3 kids", "50 of our 150 guests" are counted things, not a budget
+        if 10 <= n <= 999 and _BARE_TAIL.match(msg[m.end():]):
+            return n
+    return 0
 
 
 def bare_number_ask(n):

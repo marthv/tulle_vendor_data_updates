@@ -21,6 +21,12 @@ from test_repeats_and_filters import _Msg, _search_result, present, venue, world
 def on(monkeypatch):
     monkeypatch.setattr(config, "STATED_GUESTS", True)
     monkeypatch.setattr(config, "BUDGET_SHARE", True)
+    monkeypatch.setattr(config, "REPLY_REWRITES", True)      # the rewriters have their own switch (default off); the older tests cover them switched on
+
+
+def on_no_rewrites(monkeypatch):
+    on(monkeypatch)
+    monkeypatch.setattr(config, "REPLY_REWRITES", False)
 
 
 # ---------------------------------------------------------------- pure arithmetic
@@ -1164,3 +1170,82 @@ def test_r10_yes_no_lead_replaced_on_price_judgement_question():
     out, ch = agent._neutral_price_lead(t, "is this expensive for Texas?", "Texas")
     assert ch and not out.lower().startswith("yes") and "$10,700" in out
     assert agent._neutral_price_lead(t, "show me venues", "Texas") == (t, False)
+
+
+# ---- round 11: the rewriters sit behind REC_REPLY_REWRITES (default off) ----
+def test_reply_rewrites_default_is_off():
+    assert config.REPLY_REWRITES is False
+
+
+@pytest.mark.parametrize("msg", [
+    "Venue V1 has the lowest service charge here. Its rental is typical for New York.",
+    "That rental is average for New York venues.",
+    "Yes, somewhat. It is $10,700 across Texas.",
+    "Venue V1 is not the cheapest, but it is a fit.",
+])
+def test_rewrites_off_the_model_reply_card_reason_and_chips_pass_through(w, monkeypatch, msg):
+    on_no_rewrites(monkeypatch)
+    chips = ["Is this a good price for New York?", "Cheaper options"]
+    res, usage = w["run"]([("search_venues", {"states": ["New York"]}),
+                           ("present_recommendations", {"message": msg, "vendor_ids": ["V1"], "reasons": ["Mid-range all-inclusive"],
+                                                        "chips": chips})], ask="is this expensive for Texas?")
+    assert res["text"] == msg
+    assert res["cards"][0]["reason"] == "Mid-range all-inclusive"
+    assert res["chips"] == chips
+    assert not usage.get("rewrite_fallback") and not usage.get("price_label_removed")
+
+
+def test_rewrites_off_still_records_what_would_have_changed(w, monkeypatch):
+    on_no_rewrites(monkeypatch)
+    res, usage = w["run"]([("search_venues", {"states": ["New York"]}),
+                           ("present_recommendations", {"message": "Here is a venue.", "vendor_ids": ["V1"], "reasons": ["Mid-range all-inclusive"],
+                                                        "chips": ["Is this a good price for New York?"]})], ask="venues")
+    assert res["cards"][0]["reason"] == "Mid-range all-inclusive"
+    assert usage["rewrite_would_change"]["price_label_removed"] == 1 and usage["rewrite_would_change"]["chips_neutralised"]
+
+
+def test_rewrites_off_the_code_added_question_still_replaces_the_closing_question(w, monkeypatch):
+    on_no_rewrites(monkeypatch)
+    res, usage = w["run"]([("search_venues", {"states": ["New York"], "budget_amount": 18000, "budget_covers": "unclear"}),
+                           present(["V1"], msg="Venue V1 is a fit.\n\nWant to see more?")], ask="venues around 18k")
+    assert res["text"].startswith("Venue V1 is a fit.") and "whole wedding" in res["text"] and "Want to see more?" not in res["text"]
+
+
+def test_m5_a_food_and_drink_question_that_is_not_the_budget_question_does_not_skip_it():
+    t = "Here are venues.\n\nWant me to compare food and drink minimums?"
+    out, added = agent._end_with_question(t, bs.ask_line(18000))
+    assert added and out.endswith("venue plus food and drink?") and "compare food and drink minimums" not in out
+    own = "Here are venues.\n\nIs $18,000 your whole wedding budget or just the venue fee?"
+    assert agent._end_with_question(own, bs.ask_line(18000)) == (own, False)
+    own2 = "Here are venues.\n\nDoes that $18,000 cover venue plus food and drink?"
+    assert agent._end_with_question(own2, bs.ask_line(18000)) == (own2, False)
+
+
+@pytest.mark.parametrize("msg", [
+    "We have 12 bridesmaids and 150 guests",
+    "around 25 minutes from Austin, 100 guests",
+    "we've got 20 out-of-town families, 120 guests",
+    "about 50 of our 150 guests are kids",
+    "we have 30 vendors to book and 100 guests",
+    "we have 3 kids and 90 guests",
+    "we have 2 ceremonies, 120 guests",
+    "we're having 14 groomsmen with 100 guests",
+    "got 12 tables for 120 guests",
+    "around 6 pm, 80 guests",
+    "we have 45 relatives flying in, 110 guests",
+    "about 15 dogs, 60 guests",
+    "we have 40 days left and 100 guests",
+    "budget is 40000 and 90 guests",
+])
+def test_m6_counted_things_never_trigger_the_bare_number_question(msg):
+    assert bs.bare_number(msg) == 0
+
+
+@pytest.mark.parametrize("msg,n", [
+    ("we're working with 40, 90 guests", 40),
+    ("budget is 60 and about 100 guests", 60),
+    ("we have 40 to spend, 90 guests", 40),
+    ("working with 40. 120 guests", 40),
+])
+def test_m6_a_number_in_a_budget_cue_still_triggers(msg, n):
+    assert bs.bare_number(msg) == n
