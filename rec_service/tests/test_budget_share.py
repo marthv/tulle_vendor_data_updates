@@ -779,3 +779,37 @@ def test_unclear_amount_reply_always_ends_with_the_one_question(w, monkeypatch):
 def test_no_question_is_forced_with_the_flags_off(w, monkeypatch):
     res, _ = w["run"]([("search_venues", {"states": ["New York"]}), present(["V1"], msg="Here is a venue.")], ask="x")
     assert res["text"] == "Here is a venue."
+
+
+# ---------------------------------------------------------------- prepared (owner not yet chosen): the 40-50% guideline is replaced by the 50% rule
+def _bench2():
+    pts = {200: (165.92, 181.2, 228), 125: (165.92, 183.92, 259.2), 75: (183.33, 219.6, 272)}
+    return {"metrics": {"all_in_pg_%d" % k: {"p25": v[0], "median": v[1], "p75": v[2], "n_spaces": 27, "scope": "CT venues that seat 151-250"}
+                        for k, v in pts.items()}}
+
+
+def test_budget_check_is_unchanged_with_the_flags_off():
+    bc = agent.budget_check(_bench2(), 160, 60000)
+    assert bc["whole_wedding_budget_for_a_typical_venue"] == [58400, 73000] and "40-50%" in bc["note"] and "verdict" in bc
+
+
+def test_budget_check_returns_only_the_typical_figures_with_both_flags(monkeypatch):
+    on(monkeypatch)
+    bc = agent.budget_check(_bench2(), 160, 60000)
+    assert bc["typical_venue_and_food_total"] == 29200 and bc["per_guest"] == 183 and bc["n_spaces"] == 27 and bc["middle_half_range"]
+    for gone in ("whole_wedding_budget_for_a_typical_venue", "share_of_their_budget_pct", "guideline_for_their_budget", "verdict"):
+        assert gone not in bc
+    assert "40-50" not in json.dumps(bc) and "whole-wedding" not in json.dumps(bc)
+    assert agent.budget_check(_bench2(), 0, 60000) is None
+
+
+def test_the_two_guideline_lines_become_the_50_percent_rule_only_with_both_flags(monkeypatch):
+    off = agent.system_prompt()
+    assert "usually 40-50% of the total wedding budget" in off and "the whole-wedding budget a typical venue implies" in off
+    monkeypatch.setattr(config, "BUDGET_SHARE", True)
+    assert agent.system_prompt() == off                      # one flag alone: nothing changes
+    on(monkeypatch)
+    new = agent.system_prompt()
+    assert "usually 40-50% of the total wedding budget" not in new and "the whole-wedding budget a typical venue implies" not in new
+    assert "verdict word for word" not in new and "Budget split: when the couple has a whole-wedding budget, about half" in new
+    assert "about half of their whole-wedding budget" in new

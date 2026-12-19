@@ -261,11 +261,28 @@ def system_prompt(listings=None):
     if config.COMPARE_MEMORY:
         text += "\n\n" + COMPARE_MEMORY_RULES
     if config.budget_share_on():
+        text = _drop_guideline_lines(text)
         text += "\n\n" + BUDGET_SHARE_RULES
     return text
 
 
 # Appended to SYSTEM only when config.budget_share_on() (REC_BUDGET_SHARE and REC_STATED_GUESTS).
+_GUIDE_LINE = "- Budget rule of thumb: venue plus food and drink is usually 40-50% of the total wedding budget."
+_GUIDE_LINE_NEW = ("- Budget split: when the couple has a whole-wedding budget, about half of it goes to venue, food and drink and rentals "
+                   "(the couple can change that); say it as a starting point, not a measured figure.")
+_CHECK_OLD = ("the share of their budget and its verdict word for word, and the whole-wedding budget a typical venue implies. Then name the "
+              "cheapest real pick shown so far as the way to stay inside it. Never multiply a per-guest figure by guests or call a share "
+              "\"above\" or \"within\" yourself - budget_check has done it.")
+_CHECK_NEW = ("and set it against about half of their whole-wedding budget. Then name the cheapest real pick shown so far as the way to stay "
+              "inside it. Never multiply a per-guest figure by guests or work out a whole-wedding budget a typical venue implies.")
+
+
+def _drop_guideline_lines(text):
+    """REC_BUDGET_SHARE + REC_STATED_GUESTS (prepared, owner has not chosen yet): the two 40-50% guideline lines become the 50% rule.
+    A line that no longer matches is left as it is (nothing breaks, the old wording stays)."""
+    return text.replace(_GUIDE_LINE, _GUIDE_LINE_NEW).replace(_CHECK_OLD, _CHECK_NEW)
+
+
 BUDGET_SHARE_RULES = (
     "BUDGET INPUTS, MINIMUMS AND KINDS OF VENUE:\n"
     "- When the couple states an amount of money for the wedding, pass it to search_venues as budget_amount and say what it covers "
@@ -993,6 +1010,10 @@ def budget_check(bench, guests, budget):
     if q["median"] is None:
         return None
     tot = {k: _r100(v * guests) for k, v in q.items() if v is not None}
+    if config.budget_share_on():     # only the typical venue-plus-food figures: no implied whole-wedding budget, no 40-50% share or verdict
+        return {"guests": guests, "scope": m["all_in_pg_200"].get("scope"), "n_spaces": m["all_in_pg_200"].get("n_spaces"),
+                "typical_venue_and_food_total": tot["median"], "per_guest": int(round(q["median"])),
+                "middle_half_range": [tot.get("p25"), tot.get("p75")], "note": "Before tax and gratuity."}
     out = {"guests": guests, "scope": m["all_in_pg_200"].get("scope"), "n_spaces": m["all_in_pg_200"].get("n_spaces"),
            "typical_venue_and_food_total": tot["median"], "per_guest": int(round(q["median"])),
            "middle_half_range": [tot.get("p25"), tot.get("p75")],
