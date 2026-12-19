@@ -178,3 +178,52 @@ def test_the_budget_question_beats_style_too(w, monkeypatch):
     text, usage = go(w, script=[("search_venues", {"states": ["New York"], "budget_amount": 15000, "budget_covers": "unclear"}),
                                 present(["V1"], msg="Here is a venue.")], ask="our budget is like 15")
     assert text.endswith(bs.ask_line(15000)) and text.count("?") == 1 and "style_question_added" not in usage
+
+
+# ---------------------------------------------------------------- re-test round (12-19): the model's OWN area question follows the same rules
+@pytest.mark.parametrize("q", ["Which city or area of New York do you want to be close to?",
+                               "Which part of New York do you want to be near: Manhattan only, Brooklyn, or the Hudson Valley?",
+                               "Which part of Chicago, or which suburbs, do you want to be close to?"])
+def test_the_pure_area_question_check_reads_any_wording(q):
+    assert cq.is_area_question(q) and not cq.is_area_question("Want to see Fridays?") and not cq.is_area_question("Which part do you like.")
+    text, gone = cq.drop_area_question("Here are venues. " + q)
+    assert gone and text == "Here are venues."
+    text, gone = cq.drop_area_question("Para one.\n\n" + q)
+    assert gone and text == "Para one."
+    assert cq.drop_area_question("Here are venues. Want Fridays?") == ("Here are venues. Want Fridays?", False)
+
+
+@pytest.mark.parametrize("case", ["profile_borough", "city_in_search", "city_in_chat", "asked_before_other_words", "active_city"])
+def test_the_models_own_area_question_is_dropped_when_the_area_is_known(w, monkeypatch, case):
+    on(monkeypatch)
+    own = "Here are two venues. Which city or area of New York do you want to be close to?"
+    kw = {"msg": own}
+    if case == "profile_borough":
+        monkeypatch.setattr(xano, "profile_of", lambda u: {"Wedding_Location_Updated": ["New York"], "Wedding_Location": "Manhattan"})
+    elif case == "city_in_search":
+        w["geo"]["Albany"] = (42.6, -73.7, "Albany, New York")
+        kw["script"] = [("search_venues", {"states": ["New York"], "city": "Albany"}), present(["V1"], msg=own)]
+    elif case == "city_in_chat":
+        kw["messages"] = [{"role": "user", "content": "venues in brooklyn for 100 guests"}]
+    elif case == "asked_before_other_words":
+        kw["messages"] = [{"role": "user", "content": "venues"},
+                          {"role": "assistant", "content": "Some venues. Which city or area of New York do you want to be close to?"},
+                          {"role": "user", "content": "what about for 80 guests instead?"}]
+    elif case == "active_city":
+        kw["active"] = {"city": "Albany", "states": ["New York"]}
+    text, usage = go(w, **kw)
+    assert "close to" not in text and usage.get("area_question_dropped") is True and "Here are two venues." in text
+
+
+def test_the_models_own_area_question_stays_when_the_area_is_not_known(w, monkeypatch):
+    on(monkeypatch)
+    own = "Here are two venues. Which city or area of New York do you want to be close to?"
+    text, usage = go(w, msg=own)
+    assert text == own and "area_question_dropped" not in usage
+
+
+def test_the_drop_does_nothing_with_the_flag_off(w):
+    own = "Here are two venues. Which city or area of New York do you want to be close to?"
+    import xano as _x
+    text, usage = go(w, msg=own, messages=[{"role": "user", "content": "venues in brooklyn"}])
+    assert text == own

@@ -44,23 +44,61 @@ def area_question(states):
     return "Which part of %s %s - %s?" % (where, AREA_MARKER, tail)
 
 
+def _sentences(text):
+    return [x for x in re.split(r"(?<=[.!?])\s+(?=[A-Z$\"(0-9])", str(text or "").strip()) if x.strip()]
+
+
+def is_area_question(sentence):
+    """A question about WHERE in the state ("Which city or area do you want to be close to?", "Which part of Chicago...?")."""
+    t = str(sentence or "").strip()
+    return t.rstrip("*_\"') ").endswith("?") and bool(WORDS["area"].search(t))
+
+
+def area_asked_before(messages):
+    """An earlier reply in this chat already closed with an area question, in ANY wording."""
+    for t in _texts(messages, "assistant"):
+        ss = _sentences(t)
+        if AREA_MARKER in t or (ss and is_area_question(ss[-1])):
+            return True
+    return False
+
+
+def area_known(profile, known_area, active, searches, messages):
+    """The couple's area is already known: a city or borough in the profile, an area they chose, a city in the chat's filters or in a
+    search this turn (the model passes the city the couple named), or a place named in what they wrote (any known city or area)."""
+    if (profile or {}).get("Wedding_Location") or known_area or (active or {}).get("city"):
+        return True
+    if any((s.get("filters") or {}).get("city") for s in searches or []):
+        return True
+    users = " ".join(_texts(messages, "user")).lower()
+    return bool(_STATEWIDE.search(users) or any(re.search(r"\b%s\b" % re.escape(n), users) for n in _area_names()))
+
+
+def drop_area_question(text):
+    """The reply's closing area question removed (the last sentence when it is one); the rest of the reply is untouched.
+    Returns (text, dropped)."""
+    body = str(text or "").rstrip()
+    lines = body.split("\n")
+    ss = _sentences(lines[-1]) if lines else []
+    if not ss or not is_area_question(ss[-1]):
+        return text, False
+    head = " ".join(ss[:-1]).strip()
+    rest = "\n".join(lines[:-1]).rstrip()
+    return ("\n\n".join(x for x in (rest, head) if x) if head else rest), True
+
+
 def area_applies(profile, states, known_area, active, searches, messages, notes, user_context, profile_questions, cards):
     """True when the reply showed venues for a couple whose location is only a state and nobody has named an area yet."""
     states = [s for s in (states or []) if s]
     if not states or states == ["International"] or not cards:
         return False
-    if (profile or {}).get("Wedding_Location") or known_area or (active or {}).get("city"):
-        return False
-    if any((s.get("filters") or {}).get("city") for s in searches or []):
+    if area_known(profile, known_area, active, searches, messages):
         return False
     if any((q or {}).get("id") == "area" for q in profile_questions or ()):
         return False                                  # the page asks it, with tap answers
-    users = " ".join(_texts(messages, "user")).lower()
-    if _STATEWIDE.search(users) or any(re.search(r"\b%s\b" % re.escape(n), users) for n in _area_names()):
-        return False
     if re.search(r"stay near|wants to be near|near:|which part of", (json.dumps(notes or []) + " " + str(user_context or "")).lower()):
         return False
-    if any(AREA_MARKER in t for t in _texts(messages, "assistant")):
+    if area_asked_before(messages):
         return False                                  # asked once in this chat already
     return True
 

@@ -1,7 +1,8 @@
 """REC_BUDGET_SHARE: a stated TOTAL wedding budget is not the venue budget. Pure helpers, no network, no text guessing.
 
 The model reads what the couple MEANS and passes it to search_venues as two inputs (budget_amount, budget_covers); this
-module only does the arithmetic and words the result. Nothing here reads a couple's message.
+module only does the arithmetic and words the result. The one place it reads the message: whole_wedding_cue(), which corrects a
+narrower reading of an amount the couple called "all in" / "total" / "everything" (and named no part of the wedding).
 
   whole_wedding     the amount is everything -> venue + food and drink + rentals get about half of it (a starting point
                     the couple can change; a rule of thumb, not a measured figure)
@@ -80,12 +81,27 @@ def _kind(v):
     return k if k in KINDS else ""
 
 
-def resolve(budget_amount, budget_covers, carried_amount=0, carried_kind=""):
+_WHOLE_CUE = re.compile(r"\ball[\s-]*in\b|\bin total\b|\btotal (?:wedding )?budget\b|\btotal\b|\beverything\b|\baltogether\b|\boverall\b"
+                        r"|\bentire\b|\bwhole (?:wedding|thing|budget)\b|\ball[\s-]*up\b|\bwedding budget\b", re.I)
+_PART_CUE = re.compile(r"\bvenue|\bfood|\bcater|\bbar\b|\brental|\bper (?:head|person|guest)|\bfee\b|\bbeverage|\bdrink", re.I)
+
+
+def whole_wedding_cue(message):
+    """True when the couple's own words say the amount is for EVERYTHING ("12k all in", "$30,000 total", "our whole wedding budget")
+    and name no part of it (venue, food, caterer, fee, rentals). Used only to correct a model that read such an amount as venue plus
+    food and drink or as unclear; never to override venue_fee_only, and never to invent an amount."""
+    m = str(message or "")
+    return bool(_WHOLE_CUE.search(m)) and not _PART_CUE.search(m)
+
+
+def resolve(budget_amount, budget_covers, carried_amount=0, carried_kind="", message=""):
     """What search_venues does with the model's two budget inputs.
     Returns {amount, kind, cap, venue_fee_limit, carried, line, ask} - cap is the venue + food + rentals limit (0 = none),
     venue_fee_limit the venue-fee limit (0 = none). A new amount (the latest statement) wins over the carried one; no amount
     uses the carried pair; an amount with no valid kind is "unclear" (no limit, one question)."""
     amount, kind, carried = _amount(budget_amount), _kind(budget_covers), False
+    if amount and kind in ("", "unclear", "venue_food_drink") and whole_wedding_cue(message):
+        kind = "whole_wedding"          # "12k all in": the couple said everything; the model's narrower reading does not stand
     if not amount:
         amount, kind, carried = _amount(carried_amount), _kind(carried_kind), True
         if kind in ("", "unclear"):     # a carried amount with no clear meaning is not carried: never guess it

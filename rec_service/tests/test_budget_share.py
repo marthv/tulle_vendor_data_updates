@@ -824,3 +824,67 @@ def test_plain_words_note_drops_the_40_50_example_only_with_both_flags(w, monkey
     kw, _ = _tools_given(w, monkeypatch)
     new = json.dumps(kw["messages"])
     assert "40-50% of a wedding budget" not in new and "how a budget is usually split" in new
+
+
+# ---------------------------------------------------------------- re-test round (12-19): one question, "all in", a minimum already explained
+@pytest.mark.parametrize("model_q", [
+    "Is $15,000 your whole wedding, just the venue fee, or venue plus food and drink?",          # no "budget": the live wording
+    "**Is $15,000 your whole wedding, just the venue fee, or venue plus food and drink?**",
+    "Is $15k the whole wedding, or venue plus food and drink?\u00a0"])
+def test_a_question_the_model_already_wrote_is_never_asked_twice(model_q):
+    ask = bs.ask_line(15000)
+    text, added = agent._end_with_question("Here is a venue. " + model_q, ask)
+    assert not added and text.count("?") == 1
+    both = "Here is a venue. " + model_q + "\n\n" + ask          # a copy already stacked: one is dropped
+    fixed, _ = agent._end_with_question(both, ask)
+    assert fixed.count("?") == 1 and fixed.rstrip().endswith("?")
+
+
+def test_the_models_question_in_the_middle_moves_to_the_end_once():
+    ask = bs.ask_line(15000)
+    t = "Is $15k your whole wedding, or venue plus food? Here is a venue.\n\nFridays are cheaper."
+    fixed, added = agent._end_with_question(t, ask)
+    assert added and fixed.count("?") == 1 and fixed.endswith(ask) and "Fridays are cheaper." in fixed
+
+
+@pytest.mark.parametrize("msg", ["12k all in, 150 guests, San Francisco", "our budget is 30,000 total", "$40k for everything",
+                                 "about 25k altogether", "our wedding budget is 50000", "50k overall"])
+def test_all_in_total_everything_read_as_the_whole_wedding(msg):
+    for model_kind in ("venue_food_drink", "unclear", ""):
+        r = bs.resolve(12000, model_kind, message=msg)
+        assert r["kind"] == "whole_wedding" and r["cap"] == 6000 and not r["ask"]
+
+
+@pytest.mark.parametrize("msg", ["12k for the venue all in", "we have 12k for food and drink in total", "12k venue fee", "budget's like 15",
+                                 "can we do it for 18k?", ""])
+def test_the_cue_never_overrides_when_a_part_is_named_or_no_cue(msg):
+    assert not bs.whole_wedding_cue(msg)
+    assert bs.resolve(12000, "venue_food_drink", message=msg)["kind"] == "venue_food_drink"
+
+
+def test_the_cue_never_turns_a_venue_fee_into_the_whole_wedding():
+    assert bs.resolve(12000, "venue_fee_only", message="12k all in")["kind"] == "venue_fee_only"
+
+
+def test_the_tool_doc_says_all_in_is_the_whole_wedding_and_k_is_thousand():
+    doc = agent.__dict__  # the doc text lives in the module source
+    src = open(agent.__file__, encoding="utf-8").read()
+    assert '"12k\\" is 12000' in src and "mean whole_wedding" in src
+
+
+def test_a_minimum_the_reply_explains_with_its_name_dropped_gets_no_second_note():
+    note = "Food and drink comes to the venue's $22,500 minimum here, because $185 x 80 guests is $14,800; the minimum replaces that, it is not added."
+    cards = [{"name": "The Prospect Park Boathouse", "food_minimum_note": note, "estimate_total": 35280,
+              "estimate_label": "About $35,280 for 80 guests before tax and gratuity"},
+             {"name": "Central Park Boathouse", "food_minimum_note": "Food and drink comes to the venue's $40,000 minimum here, because "
+              "$450 x 80 guests is $36,000; the minimum replaces that, it is not added.", "estimate_total": 56560,
+              "estimate_label": "About $56,560 for 80 guests before tax and gratuity"}]
+    reply = ("For 80 guests, The Prospect Park Boathouse is about $35,280 before tax and gratuity. Its $22,500 food and drink minimum "
+             "decides the cost, because $185 x 80 is $14,800, and the minimum replaces that rather than adding to it. Central Park "
+             "Boathouse runs about $56,560. Which area do you want?")
+    out = agent._attach_minimum_notes(reply, cards)
+    assert out.count("$22,500") == 1 and "For The Prospect Park Boathouse" not in out      # explained already: no second copy
+    assert "For Central Park Boathouse: Food and drink comes to the venue's $40,000 minimum" in out   # the other venue is not covered
+    # the carry stops at another venue's name
+    other = ("The Prospect Park Boathouse is about $35,280. Central Park Boathouse is about $56,560. Its $22,500 minimum replaces the per-person total.")
+    assert "For The Prospect Park Boathouse" in agent._attach_minimum_notes(other, cards[:1] + cards[1:])

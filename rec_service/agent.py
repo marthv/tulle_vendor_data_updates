@@ -466,19 +466,50 @@ def _split_sentences(line):
 _ASK_WORDS = re.compile(r"whole wedding|venue fee|venue plus food|just the venue|food and drink", re.I)
 
 
+_Q_TAIL_MARK = re.compile(r"[\s*_\"'\u201d\u2019)\]\u200b\u00a0]+$")
+
+
+def _is_question(sentence):
+    """A sentence that ends in "?" - ignoring trailing markup (bold, quotes, brackets, spaces)."""
+    return _Q_TAIL_MARK.sub("", str(sentence or "")).endswith("?")
+
+
 def _end_with_question(text, ask, words=None):
     """REC_BUDGET_SHARE: a stated amount whose meaning is unclear (budget_covers "unclear") gets ONE question at the end of the reply.
-    Already there (the last sentence is a question about what the amount covers): untouched. Another closing question: replaced by
-    this one (a reply asks one thing). None: this question is the last paragraph. Returns (text, added)."""
+    A reply carries exactly one: a question the model already wrote about it (any wording that names what the amount covers, at the end
+    or earlier, with or without "budget") is the one - a second copy anywhere is dropped, never added. Another closing question is
+    replaced by this one (a reply asks one thing). None: this question is the last paragraph. Returns (text, added)."""
     body = str(text or "").rstrip()
     if not body:
         return ask, True
+    rx = words or _ASK_WORDS
+    lines = body.split("\n")
+    parts = [_split_sentences(ln) for ln in lines]
+    flat = [(i, j) for i, ps in enumerate(parts) for j in range(len(ps)) if ps[j].strip()]
+    mine = [(i, j) for i, j in flat if _is_question(parts[i][j]) and rx.search(parts[i][j])]
+    last_ij = flat[-1] if flat else None
+    if mine and mine[-1] == last_ij:
+        keep = mine[-1]                       # the model's own question closes the reply: it stays, earlier copies go
+    elif mine:
+        keep = None                           # asked earlier, then something else: the one question moves to the end
+    else:
+        keep = None
+    drop = {ij for ij in mine if ij != keep}
+    if drop:
+        kept = []
+        for i, ps in enumerate(parts):
+            ln = " ".join(x for j, x in enumerate(ps) if (i, j) not in drop).strip() if any((i, j) in drop for j in range(len(ps))) else lines[i]
+            if ln.strip() or not any((i, j) in drop for j in range(len(ps))):
+                kept.append(ln)
+        body = re.sub(r"\n{3,}", "\n\n", "\n".join(kept)).rstrip()
+        if keep is not None:
+            return body, True
+    elif keep is not None:
+        return text, False
     lines = body.split("\n")
     sents = _split_sentences(lines[-1])
     last = sents[-1].rstrip()
-    if last.endswith("?") and (words or _ASK_WORDS).search(last):
-        return text, False
-    if last.endswith("?"):
+    if _is_question(last):
         head = " ".join(sents[:-1]).strip()
         pieces = ["\n".join(lines[:-1]).rstrip(), head, ask]
         return "\n\n".join(x for x in pieces if x), True
@@ -488,11 +519,16 @@ def _end_with_question(text, ask, words=None):
 _LISTLINE = re.compile(r"^\s*(?:[-*\u2022]|\d+[.)])\s+")
 
 
-def _venue_units(body, name):
+_CARRY = re.compile(r"^\W*(?:its|it|it's|their|the minimum|that|this|the venue|the food|food and drink|the \$)\b", re.I)
+
+
+def _venue_units(body, name, others=()):
     """The parts of a reply that are ABOUT one venue: each sentence that holds its name (with or without a leading "The"), or the
-    whole line when it is a list item. A figure counts as that venue's only when it sits in one of these."""
+    whole line when it is a list item - and a sentence that follows one of those and opens with a pronoun or "the minimum" ("Its $22,500
+    minimum decides the cost...") while naming no other venue. A figure counts as that venue's only when it sits in one of these."""
     n = str(name or "").strip().lower()
     short = n[4:] if n.startswith("the ") else n
+    rivals = [(x[4:] if x.startswith("the ") else x) for x in (str(o or "").strip().lower() for o in others) if x and x != n]
     out = []
     for line in str(body or "").split("\n"):
         low = line.lower()
@@ -500,8 +536,17 @@ def _venue_units(body, name):
             continue
         if _LISTLINE.match(line):
             out.append(line)
-        else:
-            out.extend(x for x in _split_sentences(line) if n in x.lower() or short in x.lower())
+            continue
+        cur = False
+        for x in _split_sentences(line):
+            xl = x.lower()
+            if n in xl or short in xl:
+                out.append(x)
+                cur = True
+            elif cur and _CARRY.match(x) and not any(r and r in xl for r in rivals):
+                out.append(x)
+            else:
+                cur = False
     return out
 
 
@@ -522,7 +567,7 @@ def _attach_minimum_notes(text, cards):
         m = re.search(r"venue's (\$[\d,]+) minimum", note or "")
         if not (note and m):
             continue
-        units = " ".join(_venue_units(body, c.get("name")))
+        units = " ".join(_venue_units(body, c.get("name"), [x.get("name") for x in cards or []]))
         if not _figures(units):
             continue                                         # named in passing, or not priced in the reply: no note
         minimum = float(m.group(1).replace("$", "").replace(",", ""))
@@ -1806,7 +1851,7 @@ def run(token, user, paid, messages, profile_override=None, memory_notes=None, o
         bres = None
         if share_on and not light:
             # REC_BUDGET_SHARE: the model read what the amount means; the code does the arithmetic (budget_share.resolve)
-            bres = budget_share.resolve(budget_amount, budget_covers, bud["amount"], bud["kind"])
+            bres = budget_share.resolve(budget_amount, budget_covers, bud["amount"], bud["kind"], last_user)
             bud["ask"] = bres["ask"] if bres["kind"] == "unclear" else ""     # the reply must end with this one question (enforced in run)
             if bres["amount"]:
                 bud.update(amount=bres["amount"], kind=bres["kind"])
@@ -2131,7 +2176,8 @@ def run(token, user, paid, messages, profile_override=None, memory_notes=None, o
     _SV_DOC = _search_venues.__doc__
     _SV_BUDGET_DOC = ("    budget_amount: the dollar amount the couple is working to NOW for the wedding (0 = none stated). Not money\n"
                       "        already spent or set aside for other things; their latest statement wins; for a range pass the top of it\n"
-                      "        and say so. Do not pass a guest count, a per-person price or a photographer budget.\n"
+                      "        and say so. Do not pass a guest count, a per-person price or a photographer budget. \"12k\" is 12000. \"All in\", \"total\",\n"
+                      "        \"everything\", \"overall\" or \"our wedding budget\" mean whole_wedding.\n"
                       "    budget_covers: what budget_amount covers: whole_wedding (everything), venue_fee_only, venue_food_drink\n"
                       "        (venue plus food and drink), or unclear when you cannot tell. The code applies it: whole_wedding searches\n"
                       "        about half of it for venue, food and drink and rentals; venue_fee_only becomes the venue-fee limit; unclear\n"
@@ -2808,6 +2854,10 @@ def run(token, user, paid, messages, profile_override=None, memory_notes=None, o
     elif known_area and not (active or {}).get("city"):
         context += ("\nLOCATION AREA: the couple chose to stay near %s - pass it as city to search_venues "
                     "(don't ask where again)." % known_area)
+    elif config.CONTEXT_QUESTIONS and states != ["International"] and not (active or {}).get("city") and (profile or {}).get("Wedding_Location"):
+        # the profile holds a city or borough (Manhattan, Brooklyn...): it is where they want to be, not "state only"
+        context += ("\nLOCATION AREA: the profile says they want to be near %s - pass it as city to search_venues "
+                    "(don't ask where again)." % (profile or {}).get("Wedding_Location"))
     elif states != ["International"] and not (active or {}).get("city") and "area" not in pq_ids:
         # 2026-10-21 chat 247: the profile only says "Texas", so the opening picks were Abilene, San Antonio and
         # Plano for a couple near Flower Mound, and nothing asked where. The profile has no city field.
@@ -3407,6 +3457,18 @@ def run(token, user, paid, messages, profile_override=None, memory_notes=None, o
             text, _asked = _end_with_question(text, bud["ask"])
             if _asked:
                 usage["unclear_budget_question_added"] = True
+    if config.CONTEXT_QUESTIONS and venue_searches and (
+            context_questions.area_known(profile, known_area, active, searches, messages) or context_questions.area_asked_before(messages[:-1])):
+        # the model (or the next-step line) asked where in the state although the area is known (a city or borough in the profile, a city the
+        # couple named, one in this chat's filters) or the chat already asked it: that closing question goes, and its area chips with it
+        text, _gone = context_questions.drop_area_question(text)
+        if _gone:
+            usage["area_question_dropped"] = True
+            _ids = list(usage.get("chip_ids") or [])
+            _keep = [i for i, c in enumerate(chips_out or []) if not (i < len(_ids) and _ids[i] == "step:area") and not str(c).lower().startswith("near ")]
+            chips_out = [chips_out[i] for i in _keep]
+            if _ids:
+                usage["chip_ids"] = [_ids[i] for i in _keep if i < len(_ids)]
     if config.CONTEXT_QUESTIONS and not (share_on and not light and bud.get("ask")) and venue_searches and cards:
         # ONE closing question added by code (never two): area first. The unclear-budget question above has priority and skips this.
         _cq = context_questions.pick(profile, states, known_area, active, searches, messages, memory_notes, user_context,
