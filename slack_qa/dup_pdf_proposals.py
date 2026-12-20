@@ -482,6 +482,11 @@ def apply(payload: dict, user: str, proposal_id: str, dry_run: bool = True, mode
         return out(False, f"Xano answered something I don't recognise ({esc(err)}), so I can't tell whether it ran.", unknown=True)
     result = {k: v for k, v in res.items() if k != "secret"}
     st = res.get("status")
+    if st in ("applied_rebuild_failed", "undone_rebuild_failed", "rebuild_failed"):   # 2026-12-18: hide/unhide wrote, the price rebuild did not finish
+        return out(False, ":warning: Not finished: the PDF flag changed on " + esc(vid) + " but the listing's prices were not rebuilt "
+                          "(" + esc(", ".join(str(x.get("fn")) for x in (res.get("rebuild_log") or []) if isinstance(x, dict) and x.get("ok") is False)[:200]) + "). "
+                          "Couples may still see the old prices. Press Rebuild again, then Re-check.",
+                   unknown=True, result=result)
     if st not in (("undone", "undone_with_warnings") if undo else ("applied", "applied_with_warnings")):
         return out(False, f"Xano replied with a status I don't know ({esc(st or 'none')}), so I can't tell whether it ran.",
                    unknown=True, result=result)
@@ -500,13 +505,43 @@ def apply(payload: dict, user: str, proposal_id: str, dry_run: bool = True, mode
                result=result)
 
 
-def status(payload: dict) -> dict:
+def rebuild(payload: dict, proposal_id: str) -> dict:
+    """The "Rebuild again" button: ep578 hide_rebuild re-runs the three idempotent price rebuilds for the listing (no Show_PDF write).
+    Skipped while PDF_HIDE_DRY_RUN is on. Returns {"ok": bool, "text": str}."""
+    import appliers
+    if config.pdf_hide_dry_run():
+        return {"ok": False, "text": "Hide cards are paused (dry run is on), so I did not rebuild anything."}
+    if not proposal_id or not config.merge_url() or not config.merge_secret():
+        return {"ok": False, "text": "No endpoint is set up, so I did not rebuild anything."}
+    res = appliers._post(config.merge_url(), {"mode": "hide_rebuild", "survivor_vendor_id": payload.get("vendor_id"),
+                                              "proposal_id": proposal_id, "approved_by": "tulle-bot", "secret": config.merge_secret()},
+                         timeout=config.merge_timeout())
+    if not res.get("ok"):
+        return {"ok": False, "text": f"The rebuild did not run ({esc(res.get('error'))})."}
+    if res.get("not_finished"):
+        return {"ok": False, "text": "The rebuild ran but did not finish. Press Rebuild again."}
+    return {"ok": True, "text": "Rebuilt."}
+
+
+def status(payload: dict, proposal_id: str = "") -> dict:
+    """Re-check is a READ. 'Done' needs the extra copy hidden in table 10 AND ep578 status saying the price rebuild finished
+    (not_finished false). Hiding takes the PDF's prices off the listing, so Show_PDF alone proves nothing about what couples see."""
+    import appliers
+    vid = payload["vendor_id"]
     try:
-        rows = live_rows(payload["vendor_id"])
+        rows = live_rows(vid)
     except Exception as e:  # noqa: BLE001
         return {"state": "unknown", "text": f"Reading the listing failed ({type(e).__name__})."}
     ids = {int(h.get("row_id") or 0) for h in payload.get("hide") or []}
     still = [r for r in rows if int(r.get("id") or 0) in ids and visible(r)]
-    if not still:
-        return {"state": "applied", "text": "Confirmed: the extra copy is hidden."}
-    return {"state": "none", "text": "Confirmed: the extra copy is still visible, so nothing changed."}
+    if still:
+        return {"state": "none", "text": "Confirmed: the extra copy is still visible, so nothing changed."}
+    if not proposal_id or not config.merge_url() or not config.merge_secret():
+        return {"state": "unknown", "text": "The extra copy is hidden, but I can't check the listing's prices (no endpoint set up), so I can't call it done."}
+    res = appliers._post(config.merge_url(), {"mode": "status", "proposal_id": proposal_id, "survivor_vendor_id": vid,
+                                              "approved_by": "tulle-bot", "secret": config.merge_secret()}, timeout=config.merge_timeout())
+    if not res.get("ok"):
+        return {"state": "unknown", "text": f"The extra copy is hidden, but I couldn't check the listing's prices ({esc(res.get('error'))}). Not done yet."}
+    if res.get("not_finished") is not False or res.get("status") not in ("applied", "applied_with_warnings"):
+        return {"state": "unknown", "text": "The extra copy is hidden, but the listing's prices are not rebuilt yet. Not done: press Rebuild again."}
+    return {"state": "applied", "text": "Confirmed: the extra copy is hidden and the listing's prices were rebuilt."}

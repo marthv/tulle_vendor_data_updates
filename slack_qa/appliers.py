@@ -449,9 +449,9 @@ def pdf_hide(payload: dict, user: str, proposal_id: str, dry_run: bool = True, m
     return dup_pdf_proposals.apply(payload, user, proposal_id, dry_run or config.pdf_hide_dry_run(), mode=mode)
 
 
-def pdf_hide_status(payload: dict) -> dict:
+def pdf_hide_status(payload: dict, proposal_id: str = "") -> dict:
     import dup_pdf_proposals
-    return dup_pdf_proposals.status(payload)
+    return dup_pdf_proposals.status(payload, proposal_id)
 
 
 APPLIERS = {"merge": merge, "vendor_edit": vendor_edit, "task": task, "visibility": visibility, "pdf_hide": pdf_hide}

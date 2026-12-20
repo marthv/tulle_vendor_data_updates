@@ -36,8 +36,12 @@ def db(monkeypatch):
     def search(table, search):
         reads.append((table, search[0]))
         if table == 11:
+            if "merged_into" in search[0]:      # 2026-12-18: hidden_pdf_ids asks which listings were merged into this one
+                return [r for r in t11.values() if r.get("merged_into") == search[0]["merged_into"]]
             r = t11.get(search[0]["Vendor_ID"])
             return [r] if r else []
+        if table == 10:   # 2026-12-18: venue_details asks table 10 (by listing) which PDFs are hidden; none is
+            return []
         return [r for r in t36 if r["VENDOR_ID"] == search[0]["VENDOR_ID"]]
 
     def meta(method, path, **kw):

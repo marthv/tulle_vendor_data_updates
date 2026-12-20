@@ -176,3 +176,76 @@ def test_undo_unknown_reply_is_not_called_undone(tmp_path, monkeypatch):
 def test_merge_undo_still_only_for_merges_and_old_buttons_unchanged():
     assert cards.BUTTON_WORDS == {"pdf_hide": ("Hide the extra copy", "Leave as is")}
     assert "Undo merge" not in str(cards.render({"id": "x", "kind": "pdf_hide", "status": "applied", "payload": {}, "title": "t"})[1])
+
+
+@pytest.mark.parametrize("mode,status", [("apply", "applied_rebuild_failed"), ("undo", "undone_rebuild_failed")])
+def test_failed_price_rebuild_is_never_reported_as_done(tmp_path, monkeypatch, mode, status):
+    """2026-12-18: hiding also takes the PDF's prices off the listing; if the rebuild fails ep578 says so and the bot must not
+    say 'Hid' / 'Showing again'. Not ok, unknown (so the card offers Re-check), names the rebuild that failed."""
+    slack, store, p = card(tmp_path, monkeypatch)
+    Sent(monkeypatch, {"status": status, "hide_pdf_ids": ["P2"], "restored_total": 1, "rebuild_ok": False,
+                       "rebuild_log": [{"fn": "recompute_vendor_filter_aggregates", "ok": False, "error": "boom"},
+                                       {"fn": "utils/rebuild_venue_spaces", "ok": True}]})
+    res = appliers.pdf_hide(p["payload"], OWNER, p["id"], dry_run=False, mode=mode)
+    assert not res["ok"] and res.get("unknown") and "Not finished" in res["text"]
+    assert "recompute_vendor_filter_aggregates" in res["text"] and "Hid P2" not in res["text"] and "Showing again" not in res["text"]
+
+
+# ---- Re-check is a READ (2026-12-18): done only when ep578 status says the price rebuild finished; "Rebuild again" calls hide_rebuild
+def _recheck(monkeypatch, tmp_path, reply, hidden=True, dry_run_env="0"):
+    slack, store, p = card(tmp_path, monkeypatch)
+    monkeypatch.setenv("PDF_HIDE_DRY_RUN", dry_run_env)
+    rows = [row(1, assign="Primary"), row(2, assign="Supplemental 1", show=not hidden)] if hidden else ROWS
+    monkeypatch.setattr(dp, "live_rows", lambda vid: rows)
+    bodies = []
+
+    def post(url, body, headers=None, timeout=None):
+        bodies.append(body)
+        return {"ok": True, **reply}
+    monkeypatch.setattr(appliers, "_post", post)
+    return p, bodies
+
+
+def test_recheck_done_only_when_rebuild_finished(monkeypatch, tmp_path):
+    p, bodies = _recheck(monkeypatch, tmp_path, {"status": "applied", "not_finished": False})
+    assert dp.status(p["payload"], p["id"])["state"] == "applied"
+    assert [b["mode"] for b in bodies] == ["status"]                       # a read: no write mode is ever sent
+
+
+@pytest.mark.parametrize("reply", [{"status": "applied_rebuild_failed", "not_finished": True},
+                                   {"status": "applied", "not_finished": True}, {"status": "applied"}])
+def test_recheck_not_finished_is_never_done(monkeypatch, tmp_path, reply):
+    p, bodies = _recheck(monkeypatch, tmp_path, reply)
+    got = dp.status(p["payload"], p["id"])
+    assert got["state"] == "unknown" and "Rebuild again" in got["text"] and [b["mode"] for b in bodies] == ["status"]
+
+
+def test_recheck_still_visible_never_asks_xano(monkeypatch, tmp_path):
+    p, bodies = _recheck(monkeypatch, tmp_path, {}, hidden=False)
+    assert dp.status(p["payload"], p["id"])["state"] == "none" and bodies == []
+
+
+def test_rebuild_again_sends_hide_rebuild_once(monkeypatch, tmp_path):
+    p, bodies = _recheck(monkeypatch, tmp_path, {"status": "applied", "not_finished": False})
+    assert dp.rebuild(p["payload"], p["id"])["ok"] is True
+    assert [b["mode"] for b in bodies] == ["hide_rebuild"] and bodies[0]["proposal_id"] == p["id"]
+
+
+def test_rebuild_again_reports_a_rebuild_that_did_not_finish(monkeypatch, tmp_path):
+    p, _ = _recheck(monkeypatch, tmp_path, {"status": "rebuild_failed", "not_finished": True})
+    assert dp.rebuild(p["payload"], p["id"])["ok"] is False
+
+
+def test_rebuild_again_is_paused_with_hide_cards(monkeypatch, tmp_path):
+    p, bodies = _recheck(monkeypatch, tmp_path, {}, dry_run_env="1")
+    assert dp.rebuild(p["payload"], p["id"])["ok"] is False and bodies == []
+
+
+def test_unknown_hide_card_offers_rebuild_again_and_only_hide_cards_do(tmp_path, monkeypatch):
+    slack, store, p = card(tmp_path, monkeypatch)
+
+    def actions(q):
+        _, blocks = cards.render(q)
+        return {e.get("action_id", "").split(":")[0] for b in blocks if b.get("type") == "actions" for e in b["elements"]}
+    assert cards.ACTION_REBUILD in actions(dict(p, status="unknown")) and cards.ACTION_RECHECK in actions(dict(p, status="unknown"))
+    assert cards.ACTION_REBUILD not in actions(dict(p, status="applied"))

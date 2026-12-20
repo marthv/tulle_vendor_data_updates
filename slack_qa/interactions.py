@@ -22,7 +22,7 @@ import config
 from proposals import Store
 
 log = logging.getLogger("slack_qa.interactions")
-ACTIONS = (cards.ACTION_APPROVE, cards.ACTION_REJECT, cards.ACTION_UNDO, cards.ACTION_RECHECK, cards.ACTION_DETAILS,
+ACTIONS = (cards.ACTION_APPROVE, cards.ACTION_REJECT, cards.ACTION_UNDO, cards.ACTION_RECHECK, cards.ACTION_REBUILD, cards.ACTION_DETAILS,
            cards.ACTION_PDF_HIDE, cards.ACTION_PDF_KEEP, cards.ACTION_PDF_RECHECK, cards.ACTION_PRICE_RECHECK,
            cards.ACTION_SWAP, cards.ACTION_ALLOW, cards.ACTION_QUEUE_CANCEL, cards.ACTION_QUEUE_RESUME, cards.ACTION_LIST_APPROVE,
            cards.ACTION_SWEEP_ALL, cards.ACTION_SWEEP_ONE, cards.ACTION_SWEEP_DISMISS, cards.ACTION_SWEEP_NO)
@@ -75,7 +75,7 @@ def _status_fns():
             "vendor_edit": lambda p: appliers.vendor_edit_status(p["payload"]),
             "task": lambda p: appliers.task_status(p["payload"], p["id"]),
             "visibility": lambda p: appliers.visibility_status(p["payload"]),
-            "pdf_hide": lambda p: appliers.pdf_hide_status(p["payload"])}
+            "pdf_hide": lambda p: appliers.pdf_hide_status(p["payload"], p["id"])}
 
 
 class Interactions:
@@ -207,6 +207,8 @@ class Interactions:
             return self._undo(p, user, chan, thread)
         if aid == cards.ACTION_RECHECK:
             return self._recheck(p, user, chan, thread)
+        if aid == cards.ACTION_REBUILD:
+            return self._rebuild(p, user, chan, thread)
         if aid == cards.ACTION_QUEUE_CANCEL:
             return self._cancel(p, user, chan, thread)
         return self._approve(p, user, chan, thread, act.get("block_id") or "")
@@ -693,6 +695,17 @@ class Interactions:
         self._refresh(p)
         self.pump()                        # the queue waits while an undo runs
         return "undo:" + ("unknown" if res.get("unknown") else "ok" if res.get("ok") else "failed")
+
+    def _rebuild(self, p, user, chan, thread) -> str:
+        """"Rebuild again" on a hide card whose price rebuild did not finish: one ep578 hide_rebuild call, then say what happened.
+        Press Re-check afterwards to read the result."""
+        import dup_pdf_proposals
+        if p.get("kind") != "pdf_hide" or p.get("status") != "unknown":
+            self._ephemeral(chan, user, "Nothing to rebuild on this card.", thread)
+            return "noop:rebuild"
+        res = dup_pdf_proposals.rebuild(p["payload"], p["id"])
+        self._ephemeral(chan, user, res["text"] + (" Press Re-check." if res["ok"] else ""), thread)
+        return "rebuild:" + ("ok" if res["ok"] else "failed")
 
     def _recheck(self, p, user, chan, thread) -> str:
         if p.get("status") != "unknown":

@@ -29,6 +29,7 @@ KIND_LABEL = {"merge": "Merge duplicate vendors", "vendor_edit": "Vendor data fi
 BUTTON_WORDS = {"pdf_hide": ("Hide the extra copy", "Leave as is")}
 ACTION_APPROVE, ACTION_REJECT, ACTION_UNDO, ACTION_RECHECK = "tb_approve", "tb_reject", "tb_undo", "tb_recheck"
 ACTION_DETAILS = "tb_details"
+ACTION_REBUILD = "tb_rebuild"                                    # pdf_hide card in "unknown": re-run the price rebuild (ep578 hide_rebuild)
 # duplicate-PDF choices on a merge card: value = "<proposal id>|<flag number>"; what it hides is read from the store
 ACTION_PDF_HIDE, ACTION_PDF_KEEP, ACTION_PDF_RECHECK = "tb_pdf_hide", "tb_pdf_keep", "tb_pdf_recheck"
 ACTION_ALLOW = "tb_allow"                                      # value = "<proposal id>|hidden / unhide / gold"
@@ -231,6 +232,8 @@ def render(p: dict, extra_blocks: list[dict] | None = None, confirm_text: str | 
         blocks.append(_context(outcome_line(p)))
         if status == "unknown":
             buttons.append(_btn(ACTION_RECHECK, p["id"], "Re-check"))
+            if kind == "pdf_hide":
+                buttons.append(_btn(ACTION_REBUILD, p["id"], "Rebuild again"))
         if status == "queued":
             if p.get("queue_stalled"):         # paused queue: the way out is on every waiting card, not only on the pause note (owner 2026-12-07)
                 buttons.append(_btn(ACTION_QUEUE_RESUME, "queue", "Resume the queue", "primary"))

@@ -1260,6 +1260,26 @@ def top_venues_for_warm(per_state=40, max_pages=4):
     return out
 
 
+def hidden_pdf_ids(vendor_id, pdf_ids):
+    """Which of these PDF ids are hidden FOR THIS LISTING? (owner 2026-12-18: hiding a PDF takes its prices off the listing.)
+    PDF_ID is NOT unique in table 10 (7 ids have two rows, 6 of them on two different listings), so the id alone is not enough:
+    an id counts as hidden only when a table-10 row with that PDF_ID and Show_PDF false sits on this listing or on a listing
+    merged into it (table 11 merged_into). One table-10 read per listing (the (Vendor_ID, PDF_ID) index), one per merged-in
+    listing (normally none), never one per PDF. An id with no hidden row on the listing is not hidden. Two rows on the same
+    listing: hidden if either is."""
+    ids = {str(p) for p in pdf_ids or [] if p not in (None, "")}
+    if not ids or not vendor_id:
+        return set()
+    listings = [vendor_id] + [r.get("Vendor_ID") for r in _search_all(11, [{"merged_into": vendor_id}])
+                              if r.get("merged_into") == vendor_id and r.get("Vendor_ID")]
+    hidden = set()
+    for lid in listings:
+        for r in _search_all(10, [{"Vendor_ID": lid}]):
+            if r.get("Vendor_ID") == lid and r.get("Show_PDF") is False and str(r.get("PDF_ID")) in ids:
+                hidden.add(str(r.get("PDF_ID")))
+    return hidden
+
+
 def venue_details(vendor_id, with_amounts):
     """Facts we already extracted but the PI panel doesn't show: per-space menu/bar per person, off-peak
     (lowest Saturday) prices, peak months, other fees, preferred vendors, outdoor ceremony space - from
@@ -1272,6 +1292,8 @@ def venue_details(vendor_id, with_amounts):
         t11 = [follow_merge(t11[0])]
         vendor_id = t11[0].get("Vendor_ID") or vendor_id
     rows = [r for r in _search_all(36, [{"VENDOR_ID": vendor_id}]) if r.get("VENDOR_ID") == vendor_id]
+    hid = hidden_pdf_ids(vendor_id, (r.get("PDF_ID") for r in rows))   # 2026-12-18: a hidden PDF's prices are not shown or used
+    rows = [r for r in rows if str(r.get("PDF_ID")) not in hid]
     latest = {}
     for r in rows:   # dedupe: latest extraction per (PDF, space)
         k = (r.get("PDF_ID"), r.get("Venue_Space_Name") or "")
