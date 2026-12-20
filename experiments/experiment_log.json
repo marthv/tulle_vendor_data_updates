@@ -8102,6 +8102,13 @@
       ],
       "source": "owner request 2026-12-16",
       "ref": "tulle-landing 0a7e91c; WeWeb editor backup weweb_assistant_beta_pills_pre_remove_2026-12-16.json"
+    },
+    {
+      "date": "2026-12-19",
+      "what": "Prices from hidden pricing PDFs no longer show to couples (data change, not an experiment; owner 12-17 'removing a bad PDF takes its prices too', go-ahead 12-19). 60 hidden PDFs across 58 listings. Xano rebuild functions and the listing tables published and rebuilt about 22:00 UTC 2026-12-19; benchmarks, locked-prices and merge/hide endpoints the same evening; favourites endpoint about 16:30 UTC 2026-12-20. Venue pages cache for 4 hours and Discovery for 24, so pages caught up over the following day. Listings whose only PDFs are hidden (for example V16796, V3797) now show no stored prices. Counts of venues 'with pricing', price ranges on cards and price-filter results before and after 2026-12-19 are not comparable for these 58 listings.",
+      "affects": [],
+      "source": "owner go-ahead 2026-12-19 and 2026-12-20",
+      "ref": "tulletogether .claude/decisions_2026-12-18/hide_pdf_prices (BEFORE_AFTER.csv); Xano backups *_pre_hide_pdf_prices_2026-12-19.xs; Assistant and bot patch eb3a2eb"
     }
   ]
 }
