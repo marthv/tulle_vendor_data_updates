@@ -1,6 +1,6 @@
 """Independent check of spec 2026-12-22 voice input, bar line 5 (server + Apps Script). Fake sheet writer only: the
 queue is captured, the worker never starts and requests.post raises. planner_sheet.gs runs in node against a fake
-SpreadsheetApp. "Today" = git HEAD of this worktree (the change is uncommitted)."""
+SpreadsheetApp. "Today" = base commit f16ad13 (before the voice change)."""
 import json
 import os
 import pathlib
@@ -27,7 +27,7 @@ VOICE_TAIL = ["voice", "yes", "barns near Boston"]
 
 
 def _git(path):
-    return subprocess.run(["git", "-C", str(REPO), "show", "HEAD:" + path], capture_output=True, check=True).stdout.decode("utf8")
+    return subprocess.run(["git", "-C", str(REPO), "show", "f16ad13:" + path], capture_output=True, check=True).stdout.decode("utf8")
 
 
 @pytest.fixture
