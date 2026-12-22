@@ -979,7 +979,7 @@ class Interactions:
     def _resume(self, user, chan, thread, typed_ts=None) -> str:
         """typed_ts: set when the resume was typed; the visible answer goes under that message, not under the paused card."""
         if not self.store.meta("merge_queue_paused"):
-            n = self.lists.release_paused_items(user) if getattr(self, "lists", None) else 0
+            n = self.lists.release_paused_items(user) if config.merge_lists() and getattr(self, "lists", None) else 0
             if n:
                 out = self.lists.resume()
                 self._ephemeral(chan, user, f"Picked the merge list up again ({n} paused pair{'s' if n != 1 else ''} re-checked at its turn).", thread)
@@ -1001,6 +1001,7 @@ class Interactions:
         except Exception:  # noqa: BLE001
             log.exception("could not post what resuming will do")
         self.store.set_meta("merge_queue_paused", "")
+        self.store.set_meta("merge_queue_run", [])   # the finish line counts only what runs from here; the pause already reported itself
         at = self.clock().isoformat(timespec="seconds")
         self.store.set_meta("merge_queue_resumed", {"by": user, "at": at, "card": was.get("card"), "reason": str(was.get("reason"))[:300]})
         log.info("merge queue resumed by %s", user)
