@@ -34,17 +34,23 @@ def _money(n):
     return "$" + format(int(round(n)), ",")
 
 
-def split_line(total, share=SHARE):
-    """The ONE short line that says the split: a starting point, not a measured figure."""
+def split_line(total, share=SHARE, source="stated"):
+    """The ONE short line that says the split: a starting point, not a measured figure. source says whose number it is."""
     c = ceiling(total, share)
     if not c:
         return ""
-    return ("Your %s is the whole wedding, so I'm searching venue, food and drink and rentals at about half of it, %s "
-            "- a starting point you can change." % (_money(total), _money(c)))
+    lead = {"profile": "Your profile budget is %s", "earlier": "The %s you mentioned earlier is the whole wedding"}.get(
+        source, "Your %s is the whole wedding") % _money(total)
+    return ("%s, so I'm searching venue, food and drink and rentals at about half of it, %s "
+            "- a starting point you can change." % (lead, _money(c)))
 
 
-def venue_food_line(amount):
-    return "I'm searching for venue plus food and drink within your %s." % _money(amount)
+def _whose(amount, source):
+    return ("the %s you mentioned earlier" if source == "earlier" else "your %s") % _money(amount)
+
+
+def venue_food_line(amount, source="stated"):
+    return "I'm searching for venue plus food and drink within %s." % _whose(amount, source)
 
 
 def ask_line(amount):
@@ -138,40 +144,196 @@ def bare_number(message):
     return 0
 
 
+# ---- a figure tied to ONE vendor category ("$30k on florals", "photography budget is 5k") is that category's budget -----------
+# (2026-12-22, chat 3446: florals money was searched as the whole wedding, then called the "profile budget"). Venue figures are
+# not in this list: a venue figure is a real venue-search limit, only never a whole-wedding budget (see resolve).
+_CATS = (r"florals?|flowers?|florist|floristry|bouquets?|photograph(?:y|er|ers)|videograph(?:y|er|ers)|video|photo[\s-]*booth|"
+         r"dj|djs|band|live music|music|musicians?|entertainment|cater(?:ing|er|ers)|cake|bakery|"
+         r"desserts?|(?:wedding |bridal )?(?:dress|gown)|attire|suits?|tux(?:edo)?|hair|make[\s-]*up|d[eé]cor(?:ations?|ator)?|"
+         r"planner|planning|coordinator|officiant|invitations?|invites|stationery|(?:wedding )?rings?|honeymoon|"
+         r"transportation|limo|shuttles?|favou?rs|linens|lighting|rehearsal dinner|welcome party|after[\s-]*party")
+_VENUE_WORDS = r"venue|venue fee|rental fee|space|food|drinks?|bar|beverages?"     # venue, food and drink: one grain
+_DET = r"(?:(?:the|our|my|a|an|just|only|some|wedding|bridal|their|getting)\s+)*"
+_FIGURE = re.compile(r"\$?\s?(?<![\d.,])(\d[\d,]*(?:\.\d+)?)(?![\d])\s?(k\b|thousand\b|grand\b)?", re.I)
+_LINK_AFTER = (r"^\)?\s*(?:dollars\s+)?(?:(?:or so|max|maximum|budget|total)\s+)?(?:(?:to|that we can|we can|i can)\s+(?:spend|put|use)\s+)?"
+               r"(?:of (?:that|it|this|which)\s+)?(?:(?:is|will be)\s+)?(?:(?:set aside|budgeted|earmarked|going|goes)\s+)?"
+               r"(?:(?:just|only)\s+)?(?:(?:on|for|towards?|into|in)\s+)?" + _DET + r"(?:%s)\b")
+_LINK_BEFORE = (r"\b(?:%s)\b(?:\s+(?:budget|spend|spending|cost))?(?:\s*[,:=]?\s*(?:(?:we|i)(?:'ve|'re|'d|'m| are| will| would| can)?\s*"
+                r"(?:have|got|want to spend|can spend|spending|spend|would spend|budgeted|set aside|plan to spend|thinking)|"
+                r"budget|costs?(?: us| me)?|can be|could be|can cost|comes to|runs?(?: us)?|is|of|for|with|will be|should be|would be|:|=))*(?:\s+(?:about|around|under|up to|like|roughly|max))*\s*$")
+_CAT_AFTER = re.compile(_LINK_AFTER % _CATS, re.I)
+_CAT_BEFORE = re.compile(_LINK_BEFORE % _CATS, re.I)
+_VENUE_AFTER = re.compile(_LINK_AFTER % _VENUE_WORDS + r"|^\s*(?:dollars\s+)?(?:venue|rental)\b", re.I)
+_VENUE_BEFORE = re.compile(_LINK_BEFORE % _VENUE_WORDS, re.I)
+# the words right after the figure call it everything, whatever came before it ("we love flowers - 30k is our budget")
+_WHOLE_AFTER = re.compile(r"^\s*(?:is\s+)?(?:(?:our|my|the)\s+)?(?:total(?!\s+(?:on|for)\b)|all[\s-]*in|in total|overall|altogether|"
+                          r"(?:(?:whole|entire|total)\s+)?(?:wedding\s+)?budget(?!\s+(?:on|for))|for (?:everything|it all|the (?:whole )?wedding))\b", re.I)
+
+
+def figure_ties(message):
+    """[(dollars, tie, word)] for every money figure in a message: tie is "category", "venue" or "" (tied to neither)."""
+    msg = str(message or "")
+    out = []
+    for m in _FIGURE.finditer(msg):
+        try:
+            v = float(m.group(1).replace(",", ""))
+        except ValueError:
+            continue
+        if m.group(2):
+            v *= 1000
+        if v < MIN_AMOUNT:
+            continue
+        before, after = msg[:m.start()], msg[m.end():]
+        tie, word = "", ""
+        if not _WHOLE_AFTER.match(after):
+            a, b = _CAT_AFTER.match(after), _CAT_BEFORE.search(before)
+            va, vb = _VENUE_AFTER.match(after), _VENUE_BEFORE.search(before)
+            # what follows the figure names it before what precedes it ("for flowers ... 30k on the venue")
+            if va:
+                tie = "venue"
+            elif a:
+                tie, word = "category", re.findall(r"(?:%s)\b" % _CATS, a.group(0), re.I)[-1]
+                if re.match(r"\s*(?:and|&|\+|plus)\s+" + _DET + r"venue", after[a.end():], re.I):
+                    tie, word = "venue", ""
+            elif vb:
+                tie = "venue"
+            elif b:
+                tie, word = "category", re.match(r"(?:%s)\b" % _CATS, b.group(0), re.I).group(0)
+                if re.search(r"venue\s*(?:and|&|\+|plus)\s+" + _DET + r"$", before[:b.start()], re.I):
+                    tie, word = "venue", ""
+            if not tie and re.match(r"\s*(?:dollars\s+)?worth\b", after, re.I):      # "Flowers matter, like $25,000 worth"
+                named = re.findall(r"\b(?:%s)\b" % _CATS, before, re.I)
+                if named:
+                    tie, word = "category", named[-1]
+        out.append((int(round(v)), tie, word.lower()))
+    return out
+
+
+def tie_of(amount, message, history=()):
+    """How the couple tied THIS amount: the current message first, else their earlier ones (newest first). "" when any of
+    the message's mentions is not tied to a category or the venue, or nobody typed it."""
+    amt = _amount(amount)
+    if not amt:
+        return "", ""
+    for text in [message] + list(reversed(list(history or ()))):
+        hits = [(t, w) for v, t, w in figure_ties(text) if abs(v - amt) <= 0.5 or abs(v * 1000 - amt) <= 0.5]
+        if hits:
+            if any(not t for t, _ in hits):
+                return "", ""
+            return next(((t, w) for t, w in hits if t == "venue"), hits[0])
+    return "", ""
+
+
+def category_figures(message):
+    """[(dollars, category word)] the message ties to one vendor category."""
+    return [(v, w) for v, t, w in figure_ties(message) if t == "category"]
+
+
+def category_note(amount, word):
+    return "The %s you gave for %s is its own line, so it doesn't change that." % (_money(amount), word)
+
+
 def bare_number_ask(n):
     return "When you say %d, do you mean a budget of $%s, or %d guests?" % (n, format(n * 1000, ","), n)
 
 
-def resolve(budget_amount, budget_covers, carried_amount=0, carried_kind="", message=""):
+def resolve(budget_amount, budget_covers, carried_amount=0, carried_kind="", message="", profile=0, history=()):
     """What search_venues does with the model's two budget inputs.
     Returns {amount, kind, cap, venue_fee_limit, carried, line, ask} - cap is the venue + food + rentals limit (0 = none),
     venue_fee_limit the venue-fee limit (0 = none). A new amount (the latest statement) wins over the carried one; no amount
-    uses the carried pair; an amount with no valid kind is "unclear" (no limit, one question)."""
+    uses the carried pair; an amount with no valid kind is "unclear" (no limit, one question).
+    A figure tied to one vendor category never counts (not as new, not as carried); a turn that states one searches against
+    the carried whole figure, else the PROFILE budget. A venue figure is never a whole-wedding budget. history = the couple's
+    earlier messages; source = "stated" | "earlier" | "profile"."""
     amount, kind, carried = _amount(budget_amount), _kind(budget_covers), False
-    if amount and kind in ("", "unclear", "venue_food_drink") and whole_wedding_cue(message):
+    said_again = whole_wedding_cue(message) and not figure_ties(message)     # "that's the whole wedding": the couple re-labels it
+    cats = category_figures(message)
+    if amount and tie_of(amount, message, history)[0] == "category" and not said_again:
+        amount, kind = 0, ""
+    if _amount(carried_amount) and tie_of(carried_amount, "", history)[0] == "category" and not said_again:
+        carried_amount, carried_kind = 0, ""
+    venue_tied = tie_of(amount or carried_amount, message, history)[0] == "venue"
+    if venue_tied and kind == "whole_wedding" and not said_again:
+        kind = "venue_food_drink"
+    if amount and not venue_tied and kind in ("", "unclear", "venue_food_drink") and whole_wedding_cue(message):
         kind = "whole_wedding"          # "12k all in": the couple said everything; the model's narrower reading does not stand
     if amount and kind in ("whole_wedding", "venue_fee_only", "venue_food_drink") and message and amount_in(message, amount) \
             and not has_scope_words(message) and not (carried_kind == kind and _amount(carried_amount) == amount):
         kind = "unclear"                # a bare amount ("can we do it for 18k?"): the couple did not say what it covers - ask, never guess
-    if not amount and _kind(carried_kind) == "unclear" and kind in ("whole_wedding", "venue_fee_only", "venue_food_drink"):
+    if not amount and not cats and _kind(carried_kind) == "unclear" and kind in ("whole_wedding", "venue_fee_only", "venue_food_drink"):
         amount, carried = _amount(carried_amount), True       # they have just answered the question: the amount asked about applies now
     if not amount:
         amount, kind, carried = _amount(carried_amount), _kind(carried_kind), True
         if kind in ("", "unclear"):     # a carried amount with no clear meaning is not carried: never guess it
             amount = 0
+    elif message and amount == _amount(carried_amount) and not amount_in(message, amount):
+        carried = True                  # the model passed the earlier figure again
+    source = "earlier" if carried else "stated"
+    if not amount and (cats or any(category_figures(t) for t in history or ())) and _amount(profile):
+        amount, kind, carried, source = _amount(profile), "whole_wedding", False, "profile"
     out = {"amount": amount, "kind": "", "cap": 0, "venue_fee_limit": 0, "carried": carried and bool(amount),
-           "line": "", "ask": ""}
+           "line": "", "ask": "", "source": source if amount else "",
+           "note": " ".join(category_note(v, w) for v, w in cats)}
     if not amount:
         return out
     if kind == "whole_wedding":
-        out.update(kind=kind, cap=ceiling(amount), line=split_line(amount))
+        out.update(kind=kind, cap=ceiling(amount), line=split_line(amount, source=source))
     elif kind == "venue_food_drink":
-        out.update(kind=kind, cap=amount, line=venue_food_line(amount))
+        out.update(kind=kind, cap=amount, line=venue_food_line(amount, source))
     elif kind == "venue_fee_only":
-        out.update(kind=kind, venue_fee_limit=amount, line="Using your %s as the venue-fee limit." % _money(amount))
+        out.update(kind=kind, venue_fee_limit=amount, line="Using %s as the venue-fee limit." % _whose(amount, source))
     else:
         out.update(kind="unclear", ask=ask_line(amount))
     return out
+
+
+_FIG_TXT = r"\$\s?(\d[\d,]*(?:\.\d+)?)(\s?k\b)?"
+_PROFILE_CLAIMS = tuple(re.compile(p, re.I) for p in (
+    r"\b(?:your|the|a)\s+" + _FIG_TXT + r"\s+profile(?:'s)?\s+budget\b",
+    r"\b(?:your|the)\s+profile(?:'s)?\s+budget\s*(?:of|at|:|,|\()\s*" + _FIG_TXT + r"\)?",
+    r"\b(?:your|the)\s+profile(?:'s)?\s+" + _FIG_TXT + r"(?:\s+budget\b)?",
+    r"\b(?:your|the)\s+" + _FIG_TXT + r"\s+budget\s+(?:in|from|on)\s+your\s+profile\b",
+    r"\b(?:your|the)\s+" + _FIG_TXT + r"\s+(?:in|from|on)\s+your\s+profile\b",
+))
+_PROFILE_IS = re.compile(r"\b((?:your|the)\s+)profile(?:'s)?\s+(budget\s+(?:is|says|shows)\s+(?:about\s+)?" + _FIG_TXT + r")", re.I)
+
+
+def fix_profile_claims(text, profile, message="", history=()):
+    """A reply may say "profile budget" only about the profile's own number. Any other figure called that is reworded to what
+    it is: one the couple mentioned (now or earlier), else just a limit. Returns the text unchanged when nothing is wrong."""
+    s = str(text or "")
+    if "profile" not in s.lower():
+        return text
+    profile = _amount(profile)
+
+    def value(num, k):
+        return float(num.replace(",", "")) * (1000 if k else 1)
+
+    def whose(v):
+        said = lambda t: any(abs(x - v) <= 0.5 for x, _, _ in figure_ties(t))
+        if said(message):
+            return "the %s you mentioned" % _money(v)
+        if any(said(t) for t in history or ()):
+            return "the %s you mentioned earlier" % _money(v)
+        return "a %s limit" % _money(v)
+
+    def cap(m, out):
+        head = m.string[:m.start()].rstrip(" *\"'")
+        return out[:1].upper() + out[1:] if (not head or head[-1] in ".!?\n") else out
+
+    def rep(m):
+        v = value(m.group(1), m.group(2))
+        return m.group(0) if profile and abs(v - profile) <= 0.5 else cap(m, whose(v))
+
+    def rep_is(m):
+        v = value(m.group(3), m.group(4))
+        if profile and abs(v - profile) <= 0.5:
+            return m.group(0)
+        return m.group(1) + m.group(2)          # "your budget is $30,000": the word "profile" goes
+
+    for rx in _PROFILE_CLAIMS:
+        s = rx.sub(rep, s)
+    return _PROFILE_IS.sub(rep_is, s)
 
 
 MINIMUM_RULE = ("FOOD AND DRINK MINIMUM: the venue charges whichever is HIGHER of (price per person x guests) and its food and "

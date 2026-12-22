@@ -296,6 +296,9 @@ BUDGET_SHARE_RULES = (
     "- budget_amount is the amount they are working to now, not money already spent or set aside for something else; their latest "
     "statement wins; for a range pass the top of it and say you did. If you cannot tell whether an amount is the whole wedding, "
     "the venue fee, or venue plus food and drink, pass budget_covers \"unclear\" and ask the one question the result gives.\n"
+    "- A figure the couple ties to ONE vendor category (florals, photography, a DJ...) is that category's budget, not the wedding's: "
+    "pass budget_amount 0. Say \"profile budget\" only about the number in their profile; a figure from an earlier message is "
+    "\"the $X you mentioned earlier\".\n"
     + budget_share.MINIMUM_RULE + "\n"
     "- A comparison to a state figure (\"above the Texas typical\", \"below the state median\") must carry that figure and its scope from the State "
     "benchmarks in the same sentence, or not be made. When rows are not in price order, use estimate_rank_low_to_high for any \"lowest\" claim.\n"
@@ -2024,7 +2027,14 @@ def run(token, user, paid, messages, profile_override=None, memory_notes=None, o
     # so a whole-wedding amount is halved once, whenever it is used.
     bud = {"amount": 0, "kind": ""}
     bare_n = budget_share.bare_number(last_user) if share_on and not light else 0     # "we're working with 40, 90 guests": what is the 40?
+    said = [m["content"] for m in messages if m.get("role") == "user" and isinstance(m.get("content"), str)]
+    said_before = said[:-1]
     if share_on and not light:
+        # a figure an earlier turn wrongly stored from ONE category (florals...) is not a budget: forget it
+        if active.get("stated_budget") and budget_share.tie_of(active["stated_budget"], "", said_before)[0] == "category":
+            if not (budget_share.whole_wedding_cue(last_user) and not budget_share.figure_ties(last_user)):
+                active.pop("stated_budget", None)
+                active.pop("stated_budget_kind", None)
         bud = {"amount": active.get("stated_budget") or 0, "kind": active.get("stated_budget_kind") or ""}
     gst = {"n": guests}   # the guest count cards and totals are priced at; search_venues sets it to the count it searched
     guests_default = guests
@@ -2033,6 +2043,8 @@ def run(token, user, paid, messages, profile_override=None, memory_notes=None, o
     bfit = None
     if config.FREE_BUDGET_FIT and light:
         _tgt = free_mode.budget_target(last_user, budget)
+        if _tgt and budget_share.tie_of(_tgt, last_user)[0] == "category":
+            _tgt = budget      # "fits my budget if we spend $30k on florals": judge against their own budget
         if _tgt:
             bfit = {"target": _tgt, "basis": free_mode.budget_basis(last_user)}
 
@@ -2148,9 +2160,10 @@ def run(token, user, paid, messages, profile_override=None, memory_notes=None, o
         bres = None
         if share_on and not light:
             # REC_BUDGET_SHARE: the model read what the amount means; the code does the arithmetic (budget_share.resolve)
-            bres = budget_share.resolve(budget_amount, budget_covers, bud["amount"], bud["kind"], last_user)
+            bres = budget_share.resolve(budget_amount, budget_covers, bud["amount"], bud["kind"], last_user,
+                                        profile=_profile_budget(profile), history=said_before)
             bud["ask"] = bres["ask"] if bres["kind"] == "unclear" else ""     # the reply must end with this one question (enforced in run)
-            if bres["amount"]:
+            if bres["amount"] and bres["source"] != "profile":      # the profile's number is never stored as "stated"
                 bud.update(amount=bres["amount"], kind=bres["kind"])
             if bres["venue_fee_limit"]:
                 max_venue_fee = bres["venue_fee_limit"]
@@ -2393,9 +2406,12 @@ def run(token, user, paid, messages, profile_override=None, memory_notes=None, o
                                                        outdoor_ceremony=bool(outdoor_ceremony)).items()
                              if val not in (None, "", 0, [], False)},
                  "ids": ids}
-        if max_total:
+        from_profile = bool(bres and bres["source"] == "profile")
+        if max_total and not from_profile:
             entry["filters"]["stated_budget"] = max_total   # carried to the chat's next turns
-        if bres and bres["kind"] in ("whole_wedding", "venue_food_drink", "venue_fee_only", "unclear") and bres["amount"]:
+        elif from_profile and bud["amount"] and bud["kind"]:
+            entry["filters"].update(stated_budget=bud["amount"], stated_budget_kind=bud["kind"])
+        if bres and not from_profile and bres["kind"] in ("whole_wedding", "venue_food_drink", "venue_fee_only", "unclear") and bres["amount"]:
             # carry what the couple STATED and what it covers (not the limit worked out from it): halved once, whenever used
             entry["filters"]["stated_budget"] = bres["amount"]
             entry["filters"]["stated_budget_kind"] = bres["kind"]
@@ -2417,10 +2433,11 @@ def run(token, user, paid, messages, profile_override=None, memory_notes=None, o
                 res["budget_share"] = {"covers": bres["kind"], "amount_stated": bres["amount"], "searched_against": share_cap,
                                        "fit_within_it": _fit, "over_it": _over,
                                        "left_out_over_it": removed.get("total_over_stated_budget", 0),
-                                       "say_this": bres["line"], "if_few": budget_share.levers_note(_fit, _over)}
+                                       "say_this": " ".join(x for x in (bres["line"], bres["note"]) if x),
+                                       "amount_from": bres["source"], "if_few": budget_share.levers_note(_fit, _over)}
             elif bres["kind"] == "venue_fee_only":
                 res["budget_share"] = {"covers": bres["kind"], "amount_stated": bres["amount"], "applied_as": "venue-fee limit",
-                                       "say_this": bres["line"]}
+                                       "amount_from": bres["source"], "say_this": " ".join(x for x in (bres["line"], bres["note"]) if x)}
             else:       # unclear: no limit was applied
                 res["budget_share"] = {"covers": "unclear", "amount_stated": bres["amount"], "limit_applied": False,
                                        "ask": bres["ask"], "instruction": "No price limit was applied. Ask this ONE short question "
@@ -3315,6 +3332,9 @@ def run(token, user, paid, messages, profile_override=None, memory_notes=None, o
                     + json.dumps(shown_f) + ". search_venues applies guests, city and price caps automatically when "
                     "you leave them empty; pass relax=[...] only for one the couple changed or dropped, and keep the "
                     "states unless they asked for another place.")
+        if config.budget_share_on() and shown_f.get("stated_budget"):
+            context += (" stated_budget is a figure they mentioned earlier in this chat, NOT their profile budget: call it "
+                        "\"the $X you mentioned earlier\".")
     if config.STATED_GUESTS and (stated_g or guests != profile_guests):
         context += ("\nGUEST COUNT FOR THIS CHAT: %d (%s; the saved profile says %s). Use %d for every search, estimate and "
                     "comparison in this answer and say \"for %d guests\"; do not ask them to update their profile."
@@ -3846,6 +3866,15 @@ def run(token, user, paid, messages, profile_override=None, memory_notes=None, o
                 usage[_cq + "_question_added"] = True
                 _opts = [o["label"] for o in profile_questions_mod.area_options([s for s in states if s in profile_questions_mod.CITIES_BY_STATE][:2])][:4] if _cq == "area" else list(STYLE_CHIPS)
                 chips_out, usage["chip_ids"] = _opts, ["code:" + _cq] * len(_opts)
+    if not light:
+        # "profile budget" is said only about the profile's own number (chat 3446: a carried $30,000 was called that over a $70,000 profile)
+        _mine = lambda t: budget_share.fix_profile_claims(t, _profile_budget(profile), last_user, said_before)
+        _fixed = _mine(text)
+        if _fixed != text:
+            text, usage["profile_budget_claim_corrected"] = _fixed, True
+        for _c in cards:
+            if isinstance(_c, dict) and isinstance(_c.get("reason"), str):
+                _c["reason"] = _mine(_c["reason"])
     result = {"text": text, "cards": cards, "chips": chips_out, "sources": final.get("sources") or [],
               **({"chip_ids": usage.get("chip_ids") or [], "closing_kind": usage.get("closing_kind") or "", "v2_diag": usage.get("v2_diag") or {}} if config.CORE_V2 else {}),
               "more_cards": more_cards(pool, {**extra, **seen}, cards, prior),
