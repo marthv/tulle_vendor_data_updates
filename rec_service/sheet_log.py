@@ -5,7 +5,11 @@ message, Show more, a rating, a thumbs up/down, a "still looking for" note, an o
 save. Columns (the Apps Script in planner_sheet.gs owns the header and the Category dropdown):
 
     Time (ET) | User | User id | Plan at the time | Chat # | Action | What they did or said | Tulle's answer |
-    Vendors shown | Filters used | Flag | (Category, Notes: left blank for the team) | Device | Browser
+    Vendors shown | Filters used | Flag | (Category, Notes: left blank for the team) | Device | Browser |
+    Input | Edited before sending | Heard (before edits)
+
+The last three (2026-12-22, voice input) are sent only for messages from a page with the microphone switched on: "voice"
+or "typed", "yes"/"no", and the heard text when it differs from what was sent. Text only; no audio exists here.
 
 Device + Browser (owner 2026-11-03) come from the request's User-Agent: app.py's middleware puts it in UA (a
 contextvar) for the length of each request, event() copies it into the queued row. They sit after Notes so no
@@ -91,7 +95,7 @@ def _filters(f):
     return " · ".join(parts)[:500]
 
 
-def event(user, action, did="", answer="", chat_id=0, cards=None, filters=None, flag="", latency_ms=None):
+def event(user, action, did="", answer="", chat_id=0, cards=None, filters=None, flag="", latency_ms=None, voice=None):
     """Queue one row. Never raises, never blocks."""
     if not URL or not user:
         return
@@ -103,7 +107,7 @@ def event(user, action, did="", answer="", chat_id=0, cards=None, filters=None, 
         _Q.put_nowait({"at": time.time(), "user": dict(user), "action": action, "did": str(did or "")[:2000],
                        "answer": str(answer or "")[:ANSWER_CHARS], "chat_id": int(chat_id or 0),
                        "vendors": _vendors(cards), "filters": _filters(filters), "flag": flag,
-                       "ua": UA.get(), "surface": xano.SURFACE.get()})
+                       "ua": UA.get(), "surface": xano.SURFACE.get(), "voice": voice})
         _ensure_worker()
     except Exception as e:
         print("sheet_log.event skipped:", repr(e)[:200])
@@ -195,8 +199,12 @@ def _plan(user):
 def _row(e):
     u = e["user"]
     who = str(u.get("email") or "").strip() or str(u.get("name") or "")
-    return [_when(e["at"]), who, u.get("id"), _plan(u), e["chat_id"] or "", e["action"], e["did"], e["answer"],
-            e["vendors"], e["filters"], _flag_with_surface(e), device_of(e.get("ua", "")), browser_of(e.get("ua", ""))]
+    row = [_when(e["at"]), who, u.get("id"), _plan(u), e["chat_id"] or "", e["action"], e["did"], e["answer"],
+           e["vendors"], e["filters"], _flag_with_surface(e), device_of(e.get("ua", "")), browser_of(e.get("ua", ""))]
+    v = e.get("voice")
+    if v:      # voice input: three more values, only on rows whose page sent them; other rows stay 13 long
+        row += [str(v.get("mode") or ""), str(v.get("edited") or ""), str(v.get("heard") or "")[:2000]]
+    return row
 
 
 def _flag_with_surface(e):

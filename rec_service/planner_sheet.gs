@@ -23,6 +23,9 @@ var HEADER = ['Time (ET)', 'User', 'User id', 'Plan at the time', 'Chat #', 'Act
 var SERVER_COLS = 11;      // A:K
 var EXTRA_COL = 14;        // N: first of the server columns after the team's Category + Notes
 var EXTRA_COLS = 2;        // N:O Device, Browser
+// 2026-12-22 voice input: found by header name, added after the last used column if missing (nothing is moved or renamed).
+// A row carries them only when the page sent them.
+var VOICE_HEADER = ['Input', 'Edited before sending', 'Heard (before edits)'];
 var CATEGORIES = ['Venue search', 'Specific venue', 'Other vendor type', 'Pricing / cost question', 'Budget / planning',
                   'Profile update', 'Feedback', 'Missing venue / data gap', 'Bug / bad answer', 'Other'];
 
@@ -49,6 +52,18 @@ function ensureHeader(sh) {
   }
 }
 
+function voiceColumns(sh) {
+  return VOICE_HEADER.map(function (name) {
+    var have = sh.getRange(1, 1, 1, sh.getLastColumn()).getValues()[0];
+    var i = have.indexOf(name);
+    if (i >= 0) return i + 1;
+    var col = sh.getLastColumn() + 1;
+    if (col > sh.getMaxColumns()) sh.insertColumnAfter(sh.getMaxColumns());
+    sh.getRange(1, col).setValue(name).setFontWeight('bold').setBackground('#EDF9F3');
+    return col;
+  });
+}
+
 function clean(v) {        // never let a cell start a formula
   var s = v === null || v === undefined ? '' : v;
   return (typeof s === 'string' && /^[=+\-@]/.test(s)) ? "'" + s : s;
@@ -60,7 +75,10 @@ function doPost(e) {
   try { body = JSON.parse(e.postData.contents); } catch (err) { return out({ ok: false, error: 'bad json' }); }
   var secret = PropertiesService.getScriptProperties().getProperty('SECRET');
   if (!secret || body.secret !== secret) return out({ ok: false, error: 'bad secret' });
+  var voice = [];          // per row: the three voice cells, or null
   var rows = (body.rows || []).filter(function (r) { return Array.isArray(r); }).map(function (r) {
+    var n = SERVER_COLS + EXTRA_COLS;
+    voice.push(r.length > n ? [0, 1, 2].map(function (k) { return clean(r[n + k]); }) : null);
     var row = r.slice(0, SERVER_COLS + EXTRA_COLS);
     while (row.length < SERVER_COLS + EXTRA_COLS) row.push('');   // an older server sends 11: N:O stay blank
     return row.map(clean);
@@ -75,6 +93,12 @@ function doPost(e) {
     var at = sh.getLastRow() + 1;
     sh.getRange(at, 1, rows.length, SERVER_COLS).setValues(rows.map(function (r) { return r.slice(0, SERVER_COLS); }));
     sh.getRange(at, EXTRA_COL, rows.length, EXTRA_COLS).setValues(rows.map(function (r) { return r.slice(SERVER_COLS); }));
+    if (voice.some(function (v) { return v; })) {
+      var cols = voiceColumns(sh);
+      voice.forEach(function (v, i) {
+        if (v) v.forEach(function (value, k) { sh.getRange(at + i, cols[k]).setValue(value); });
+      });
+    }
   } finally {
     lock.releaseLock();
   }

@@ -403,6 +403,36 @@ class RefineBody(BaseModel):
     def _idx_or_default(cls, v):
         return v if isinstance(v, int) and not isinstance(v, bool) else -1
 
+    # 2026-12-22 voice input (component prop voiceInput): TEXT ONLY, for the team's activity sheet. No audio ever comes here.
+    # Sent only when the switch is on; a value that does not fit is ignored, never a 422.
+    input_mode: str = ""                  # "voice" | "typed" | "" (not sent: the sheet row is written as before)
+    voice_edited: bool = False            # the couple changed the heard text before sending
+    voice_heard: str = ""                 # what was heard, only when it differs from the message
+
+    @field_validator("input_mode", mode="before")
+    @classmethod
+    def _mode_or_blank(cls, v):
+        return v if v in ("voice", "typed") else ""
+
+    @field_validator("voice_edited", mode="before")
+    @classmethod
+    def _flag_or_false(cls, v):
+        return v is True
+
+    @field_validator("voice_heard", mode="before")
+    @classmethod
+    def _heard_or_blank(cls, v):
+        return v[:2000] if isinstance(v, str) else ""
+
+
+def _voice_of(body):
+    """The voice columns for this message's sheet row, or None (the client did not send them)."""
+    if not body.input_mode:
+        return None
+    spoken = body.input_mode == "voice"
+    return {"mode": body.input_mode, "edited": ("yes" if body.voice_edited else "no") if spoken else "",
+            "heard": body.voice_heard if spoken else ""}
+
 
 QUOTE_KEYS = ("document_type", "summary", "vendor_name", "category", "total_cost", "package_name", "deposit_or_paid",
               "included_sum", "notes", "contact_information")
@@ -1947,7 +1977,7 @@ def _save_profile_answers(user, pending, text):
     return answers, [n["note"] for n in added if n.get("note")]
 
 
-def _refine_in_chat(token, user, chat, text, background, tracker=None, quote=None, fit_chip=False):
+def _refine_in_chat(token, user, chat, text, background, tracker=None, quote=None, fit_chip=False, voice=None):
     """One typed question inside a stored conversation: server-held history in, both turns saved after."""
     _chat_used(chat.get("id") if isinstance(chat, dict) else chat)
     t0 = time.time()
@@ -1984,7 +2014,7 @@ def _refine_in_chat(token, user, chat, text, background, tracker=None, quote=Non
     action = ("Answered a profile question" if answered else
               "Tapped a suggested reply" if is_chip else "Typed a question")
     if out.get("stopped"):
-        sheet_log.event(user, action, text, "", chat["id"], flag="stopped by the couple")
+        sheet_log.event(user, action, text, "", chat["id"], flag="stopped by the couple", voice=voice)
         return dict(out, chat_id=chat["id"])   # nothing saved: not even the question (as on an error)
     if config.CORE_V2:      # no generic top-up chips: none when no real next step exists (core_v2.py)
         out["chips"] = _chips_v2(out, history)
@@ -2008,7 +2038,7 @@ def _refine_in_chat(token, user, chat, text, background, tracker=None, quote=Non
         xano.add_message(chat["id"], "assistant", out["text"], _stored_cards(out), out["chips"])
         xano.touch_chat(chat)
         sheet_log.event(user, action, text, out.get("text"), chat["id"], out.get("cards"), out.get("search_filters"),
-                        sheet_log.flag_of(out), int((time.time() - t0) * 1000))
+                        sheet_log.flag_of(out), int((time.time() - t0) * 1000), voice=voice)
     background.add_task(persist)
     return _public(_pf(out, user, asked=text), chat_id=chat["id"])
 
@@ -2043,7 +2073,8 @@ def refine(body: RefineBody, background: BackgroundTasks, authorization: str = H
     except HTTPException as e:
         if e.status_code in (402, 429):   # out of free questions / daily limit: the team sees the ask it blocked
             sheet_log.event(user, "Typed a question", body.message or "", "", body.chat_id or 0,
-                            flag="blocked: %s" % ("out of free questions" if e.status_code == 402 else "daily limit"))
+                            flag="blocked: %s" % ("out of free questions" if e.status_code == 402 else "daily limit"),
+                            voice=_voice_of(body))
         raise
 
 
@@ -2141,7 +2172,8 @@ def _refine(token, user, body, background, tracker):
         text = (body.message or "").strip()[:2000]
         if not text:
             raise HTTPException(400, "message required")
-        return _refine_in_chat(token, user, chat, text, background, tracker, quote=body.quote, fit_chip=body.ctx_arm == "context")
+        return _refine_in_chat(token, user, chat, text, background, tracker, quote=body.quote, fit_chip=body.ctx_arm == "context",
+                               voice=_voice_of(body))
     # No chat_id (the page asks before any opening has created a conversation). Until 2026-10-12 this ran
     # statelessly and saved nothing: user 827's 3 rated questions were lost and each one started from scratch,
     # so a state named in one question was forgotten by the next. Now: continue the user's conversation from
@@ -2160,7 +2192,8 @@ def _refine(token, user, body, background, tracker):
     # legacy shape (prior turns in `messages`) still continues the recent chat.
     chat = _recent_chat(user["id"]) if len(body.messages or []) > 1 and not (config.ONBOARDING and body.onboarding) else None
     if chat:
-        return _refine_in_chat(token, user, chat, text, background, tracker, quote=body.quote, fit_chip=body.ctx_arm == "context")
+        return _refine_in_chat(token, user, chat, text, background, tracker, quote=body.quote, fit_chip=body.ctx_arm == "context",
+                               voice=_voice_of(body))
     # New conversation: the client's turns are the history this once. Create the chat only AFTER the guard
     # allowed and the model answered, so a blocked or failed question leaves no empty conversation behind.
     last_a = next((m["content"] for m in reversed(msgs[:-1]) if m["role"] == "assistant"), "")
@@ -2200,7 +2233,7 @@ def _refine(token, user, body, background, tracker):
         xano.add_message(chat["id"], "assistant", out["text"], _stored_cards(out), out["chips"])
         xano.touch_chat(chat)
         sheet_log.event(user, "Typed a question", text, out.get("text"), chat["id"], out.get("cards"),
-                        out.get("search_filters"), sheet_log.flag_of(out))
+                        out.get("search_filters"), sheet_log.flag_of(out), voice=_voice_of(body))
     background.add_task(persist)
     return _public(_pf(out, user, asked=text), chat_id=chat["id"])
 
@@ -3738,7 +3771,7 @@ def _ww_refine(token, user, body, background, tracker):
         xano.add_message(chat["id"], "assistant", out["text"], _stored_cards(out), [])
         xano.touch_chat(chat)
         sheet_log.event(user, "Whole wedding: %s" % (action if step == "proposal" else step), say, out.get("text"),
-                        chat["id"], None, None, "" if out.get("widgets") else sheet_log.flag_of(out), ms)
+                        chat["id"], None, None, "" if out.get("widgets") else sheet_log.flag_of(out), ms, voice=_voice_of(body))
     background.add_task(persist)
     return _public(photo_first.strip(out) if config.PHOTO_FIRST else out, chat_id=chat["id"])   # whole wedding: not photo-first
 
