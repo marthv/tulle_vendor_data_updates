@@ -41,6 +41,7 @@ def _age(iso) -> float:
 
 QUEUE_RETRY_S = 60
 PIN_RECHECK_S = 600          # while merging is off for drift: how often the live functions are looked at again
+NOT_APPROVER = "Only approvers can apply or reject Tulle Bot changes, so nothing happened."
 FIXED_WARN = "no --full manifest on both sides: changes to rows that reference neither listing were NOT checked"   # owner 2026-11-28: the one warning that never pauses
 
 
@@ -168,8 +169,7 @@ class Interactions:
         if aid == cards.ACTION_DETAILS:                 # read-only: anyone in the workspace may open it
             return self._details(pid, user, chan, msg_ts, thread)
         if user not in config.approvers():
-            self._ephemeral(chan, user, "Only approvers can apply or reject Tulle Bot changes, so nothing happened.",
-                            thread)
+            self._ephemeral(chan, user, NOT_APPROVER, thread)
             return "denied:not-approver"
         if aid == cards.ACTION_QUEUE_RESUME:
             return self._resume(user, chan, thread)
@@ -965,7 +965,19 @@ class Interactions:
             log.exception("could not post the queue-pause note")
         self._refresh_queue()
 
-    def _resume(self, user, chan, thread) -> str:
+    def resume_command(self, user, chan, thread, reply_ts) -> str:
+        """The typed "resume queue": the same approver check and the same _resume as the button."""
+        if user not in config.approvers():
+            self._ephemeral(chan, user, NOT_APPROVER, thread)
+            return "denied:not-approver"
+        return self._resume(user, chan, thread, typed_ts=reply_ts)
+
+    def _resume_plan(self) -> str:
+        import plain_msgs as pm
+        return pm.resume_plan(len(self.store.queue_ids()), config.merge_lists(), config.merge_auto())
+
+    def _resume(self, user, chan, thread, typed_ts=None) -> str:
+        """typed_ts: set when the resume was typed; the visible answer goes under that message, not under the paused card."""
         if not self.store.meta("merge_queue_paused"):
             n = self.lists.release_paused_items(user) if getattr(self, "lists", None) else 0
             if n:
@@ -982,6 +994,12 @@ class Interactions:
                     "the live Xano functions still differ from the copies the bot checks against. It has to be updated first."
                     if now.get("drift") else "I could not read the live functions just now."), thread)
                 return "noop:drift"
+        try:                                   # said before anything runs, so an old list restarting is never a surprise
+            if chan:
+                self.slack.post_message(chan, f"<@{user}> is resuming the merge queue. {self._resume_plan()}",
+                                        thread_ts=typed_ts or thread)
+        except Exception:  # noqa: BLE001
+            log.exception("could not post what resuming will do")
         self.store.set_meta("merge_queue_paused", "")
         at = self.clock().isoformat(timespec="seconds")
         self.store.set_meta("merge_queue_resumed", {"by": user, "at": at, "card": was.get("card"), "reason": str(was.get("reason"))[:300]})
@@ -991,7 +1009,7 @@ class Interactions:
             self._refresh(self.store.set_check_note(pc["id"], ""))
         try:                                   # who cleared it, in the thread (plan: "until a named person clears it")
             if pc and pc.get("channel"):
-                self.slack.post_message(pc["channel"], f"Merge queue resumed by <@{user}> at {at}.", thread_ts=thread or pc.get("ts"))
+                self.slack.post_message(pc["channel"], f"Merge queue resumed by <@{user}> at {at}.", thread_ts=(None if typed_ts else thread) or pc.get("ts"))
         except Exception:  # noqa: BLE001
             log.exception("could not post the resume note")
         self._ephemeral(chan, user, "Queue resumed.", thread)
@@ -1014,6 +1032,7 @@ class Interactions:
             import plain_msgs as pm
             self._ephemeral(chan, user, f"Taken out of the queue: {pm.venue_name(q)}. Nothing was merged.", thread)
         self._refresh_queue()              # positions move up
+        self._redraw_cardless(q["id"])
         self.pump()                        # posts the "queue finished" line if this was the last one
         return "queue:cancelled"
 
@@ -1116,13 +1135,47 @@ class Interactions:
         chan = next((c for c in [(r.get("queued") or {}).get("channel") for r in rows] + [paused.get("channel")] if c), None)
         if not chan:
             return
+        text, blocks = self._cardless_blocks(rows)
+        res = self.slack.post_blocks(chan, text, blocks)
+        self.store.set_meta("merge_queue_cardless_offered", sorted(offered | {p["id"] for p in rows[:20]}))
+        ts = res.get("ts") if isinstance(res, dict) else None
+        if ts:                             # remembered so taking an item out can redraw this message
+            msgs = list(self.store.meta("merge_queue_cardless_msgs") or [])
+            msgs.append({"channel": chan, "ts": ts, "ids": [p["id"] for p in rows[:20]]})
+            self.store.set_meta("merge_queue_cardless_msgs", msgs[-5:])
+
+    def _cardless_blocks(self, rows: list) -> tuple[str, list]:
+        """The list of queued merges with no card, ending with the total and (unless drift) the Resume button."""
         import plain_msgs as pm
-        blocks = [cards._section(pm.cardless_head(len(rows)))]
+        paused = self.store.meta("merge_queue_paused")
+        drift = isinstance(paused, dict) and paused.get("kind") == "drift"
+        head = pm.cardless_head(len(rows), drift)
+        blocks = [cards._section(head)]
         for p in rows[:20]:
             blocks.append(cards._section(pm.cardless_line(p, self.store.queue_position(p["id"]))))
             blocks.append({"type": "actions", "elements": [cards._btn(cards.ACTION_QUEUE_CANCEL, p["id"], "Take out of the queue")]})
-        self.slack.post_blocks(chan, pm.cardless_head(len(rows)), blocks)
-        self.store.set_meta("merge_queue_cardless_offered", sorted(offered | {p["id"] for p in rows[:20]}))
+        ids = self.store.queue_ids()
+        total = pm.queue_total(len(ids), sum(1 for i in ids if not (self.store.get(i) or {}).get("ts")))
+        if not paused:
+            blocks.append(cards._section(f"{total} The queue is not paused."))
+        elif drift:
+            blocks.append(cards._section(f"{total} {paused.get('reason') or ''}".strip()))
+        else:
+            blocks.append(cards._section(f"{total}\nIf you press Resume: {self._resume_plan()}"))
+            blocks.append({"type": "actions", "elements": [cards._btn(cards.ACTION_QUEUE_RESUME, "queue", "Resume the queue")]})
+        return head, blocks
+
+    def _redraw_cardless(self, pid: str) -> None:
+        for m in self.store.meta("merge_queue_cardless_msgs") or []:
+            if pid not in m.get("ids", []):
+                continue
+            queued = set(self.store.queue_ids())
+            rows = [p for p in (self.store.get(i) for i in m["ids"] if i in queued) if p and not p.get("ts")]
+            try:
+                text, blocks = self._cardless_blocks(rows)
+                self.slack.update_message(m["channel"], m["ts"], text, blocks)
+            except Exception:  # noqa: BLE001 - the item is out either way
+                log.exception("could not redraw the list of queued merges with no card")
 
     def _finished(self) -> None:
         """One short line when the queue empties after running at least one card."""

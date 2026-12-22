@@ -145,9 +145,23 @@ def skipped_cant_pair(name: str) -> str:
             f"open and the queue carries on.")
 
 
-def cardless_head(n: int) -> str:
+def cardless_head(n: int, drift: bool = False) -> str:
+    if not n:
+        return "No merges without a card are left to take out from this list. Nothing from it has been merged."
     return (f"{n} approved merge{'s are' if n != 1 else ' is'} waiting in the queue with no card of {'their' if n != 1 else 'its'} "
-            f"own. Nothing has been merged. Take out any you don't want before pressing Resume.")
+            f"own. Nothing has been merged. " + ("Take out any you don't want." if drift else "Take out any you don't want before pressing Resume."))
+
+
+def queue_total(total: int, cardless: int) -> str:
+    return (f"{total} merge{'s remain' if total != 1 else ' remains'} queued in total "
+            f"({total - cardless} with a card, {cardless} without).")
+
+
+def resume_plan(n: int, lists_on: bool, auto_on: bool) -> str:
+    run = (f"{n} queued merge{'s' if n != 1 else ''} will run, one at a time, after the usual checks." if n
+           else "No merges are waiting in the queue.")
+    return (f"{run} Merge lists are {'ON (an unfinished list carries on)' if lists_on else 'off'}. "
+            f"Automatic merges are {'ON' if auto_on else 'off'}.")
 
 
 def cardless_line(p: dict, pos) -> str:

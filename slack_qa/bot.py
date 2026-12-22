@@ -70,6 +70,13 @@ def bot_user_id(payload: dict, slack: Slack | None = None) -> str | None:
     return config.bot_user_id() or (slack.bot_user_id() if slack is not None else None)
 
 
+# the whole message and nothing else: a longer question must never restart merging
+RESUME_COMMAND = re.compile(r"(?:resume (?:the )?(?:merge )?queue|resume (?:the )?merges)")
+RESUME_HOWTO = re.compile(r"(?=.*\b(?:how|can|can't|cant|cannot|could|where|please)\b.{0,40}?\b(?:resume|un-?pause)\b)"
+                          r"(?=.*\b(?:queue|merges|merging)\b)", re.I | re.S)
+RESUME_HOWTO_TEXT = "To resume the merge queue, press *Resume the queue* on the paused note, or type `@Tulle Bot resume queue`."
+
+
 def is_approver_dm(ev: dict) -> bool:
     """BOT_DM_COMMANDS on, a one-to-one DM (never a group DM) and the sender is an approver. Bot messages are already ignored before this."""
     return bool(config.bot_dm_commands() and ev.get("channel_type") == "im" and ev.get("type") == "message"
@@ -210,6 +217,13 @@ class Bot:
         if cmd in ("mute", "unmute", "status", "help", "rules", ""):
             return self.command(cmd or "help", channel, ev.get("user", ""), reply_ts)
         question = MENTION.sub("", text).strip()
+        if RESUME_COMMAND.fullmatch(" ".join(question.lower().split()).strip(" .!`*_\"'")):
+            from founder_actions import _interactions
+            thread = ev.get("thread_ts") if ev.get("thread_ts") != ev.get("ts") else None
+            return _interactions(self).resume_command(ev.get("user", ""), channel, thread, reply_ts)
+        if len(question) <= 120 and RESUME_HOWTO.match(question):       # never left to the model ("I can't take actions")
+            self.post(channel, RESUME_HOWTO_TEXT, reply_ts, footer=False)
+            return "queue:resume-howto"
         fm = FORGET.match(question)
         if fm:
             gone = self.state.remove_rule(int(fm.group(1)))
