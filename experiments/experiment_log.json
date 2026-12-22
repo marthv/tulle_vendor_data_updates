@@ -265,6 +265,10 @@
         {
           "date": "2026-10-25",
           "note": "Owner decision: keep current prices. Brief keep/revert prompts turned off (bnpl_watch PRICING_DECIDED); revenue line stays as monitoring."
+        },
+        {
+          "date": "2026-12-22",
+          "note": "2026-12-22 about 04:50 UTC: location pricing ended (owner 2026-12-21: California and international same as the rest of the US). The $149 Forever price with $39 / $69 is gone for international (CA left $149 on 2026-11-08); both now $35 / $60 / $135."
         }
       ],
       "id": "EXP-2026-10-ca-intl-149",
@@ -334,7 +338,8 @@
       ],
       "outcome": "shipped",
       "decided_on": "2026-10-25",
-      "framework_version": 2
+      "framework_version": 2,
+      "location_price_ended_on": "2026-12-22"
     },
     {
       "guardrail": "",
@@ -729,6 +734,10 @@
         {
           "date": "2026-10-25",
           "note": "Owner decision: keep current prices. Brief keep/revert prompts turned off (bnpl_watch PRICING_DECIDED); revenue line stays as monitoring."
+        },
+        {
+          "date": "2026-12-22",
+          "note": "2026-12-22 about 04:50 UTC: location pricing ended (owner 2026-12-21: California and international same as the rest of the US). California and international are no longer a raised-price arm."
         }
       ],
       "stat_sig": "not computed",
@@ -793,7 +802,8 @@
       ],
       "outcome": "shipped",
       "decided_on": "2026-10-25",
-      "framework_version": 2
+      "framework_version": 2,
+      "location_price_ended_on": "2026-12-22"
     },
     {
       "id": "EXP-2026-10-ny-tier",
@@ -4251,6 +4261,10 @@
         {
           "date": "2026-11-19",
           "note": "Engine now filters payments by wedding location: CA revenue/day before vs after 11-08 is computed every 6 h (was blocked: 'geo cohorts need a wedding-location join')."
+        },
+        {
+          "date": "2026-12-22",
+          "note": "2026-12-22 about 04:50 UTC: location pricing ended (owner 2026-12-21: California and international same as the rest of the US). California couples now see and pay $35 / $60 / $135 (1 week and 4 weeks were $39 / $69; Forever was already $135). International moved from $39 / $69 / $149 to the same. Any CA revenue before/after read for this entry ends here."
         }
       ],
       "decision": "Recorded as an owner price decision (set 11-08, confirmed 2026-11-21: 'keep this as is'), not a test: no hypothesis, baseline or lift was ever set. California Forever stays $135. Live price on the plans page for CA couples not re-verified 11-21.",
@@ -4305,7 +4319,8 @@
       "review_note": "2026-11-20: review = start 11-08 + 21 days (same run as Texas-only); hard stop 12-20. Money tier, before/after on a geo cohort. Still no hypothesis or baseline (spec_gaps); if it stays an owner price decision, record it as decided: shipped at the review.",
       "outcome": "shipped",
       "decided_on": "2026-11-21",
-      "in_rotation": false
+      "in_rotation": false,
+      "location_price_ended_on": "2026-12-22"
     },
     {
       "id": "EXP-2026-11-limit-cards-plans-copy",
@@ -7106,6 +7121,81 @@
           "by": "owner (logged by Claude Code)"
         }
       ]
+    },
+    {
+      "id": "EXP-2026-12-assistant-budget-share",
+      "category": "Assistant",
+      "name": "Tulle Assistant: split a total budget into a venue share, use the stated guest count, ask one context question",
+      "status": "live",
+      "framework_version": 2,
+      "owner": "Vivek",
+      "launched_by": "Claude Code",
+      "tier": "ux",
+      "themes": [
+        "planner"
+      ],
+      "bucket": "planner_engagement",
+      "in_rotation": false,
+      "tldr": "On since 2026-12-22 04:19 UTC (12-21 ET). Review 2026-12-28: thumbs-down share no higher than the 7 days before.",
+      "what_changed": "REC_BUDGET_SHARE, REC_STATED_GUESTS and REC_CONTEXT_QUESTIONS set to \"1\" on Railway service rec-engine 2026-12-22 04:19 UTC (deploy 9d0ea448, commit 35bd834). A stated total budget is sized to about half for venue and food and the reply says so; a guest count in the message is used; missing context can get one closing question. REC_REPLY_REWRITES stays off. REC_STATED_GUESTS was already logged as set to 1 on 2026-12-08 (changes[]), so the new behaviour tonight is mainly the budget share and context questions; its value just before this switch was hidden and not checked.",
+      "hypothesis": "If the Assistant treats a total budget as a total (about half to venue and food), uses the stated guest count and asks one context question, then the thumbs-down share will not rise and answers will fit budgets better, because a $50,000 all-in budget was being searched as a $50,000 venue budget (Des, 2026-12-18).",
+      "tests": "Do the three switches leave the thumbs-down share on Assistant answers no higher than in the 7 days before?",
+      "goal": "Stop treating a couple's whole-wedding budget as the venue budget, without worse answers.",
+      "metric": {
+        "key": "manual",
+        "params": {},
+        "direction": "decrease",
+        "baseline": 0.031,
+        "baseline_note": "2 thumbs-down (rec_answer_rated vote=down) on 64 answers shown (rec_answer_loaded), Mixpanel project 3963130, 2026-12-15..12-21; both thumbs came from one couple. Listed internal user ids not present; anonymous device ids not checked.",
+        "mde_rel": 1.0,
+        "label": "thumbs-down per Assistant answer"
+      },
+      "primary_metric": "Thumbs-down share of Assistant answers, 2026-12-22..12-28 vs 2026-12-15..12-21.",
+      "guardrails": [],
+      "guardrail": "",
+      "surfaces": [
+        "rec-engine",
+        "weweb:planner"
+      ],
+      "audience": {
+        "segment": "Couples who can use the Assistant (Forever; unpaid per the current rec-engine settings)",
+        "est_daily_exposed": 4,
+        "est_note": "About 64 answers in 7 days before the switch (Mixpanel); couples per day is a rough estimate."
+      },
+      "exposure": {
+        "source": "mixpanel:rec_refine_sent",
+        "surfaces": [
+          "rec-engine"
+        ]
+      },
+      "assignment": {
+        "type": "pre_post",
+        "pre": [
+          "2026-12-15",
+          "2026-12-21"
+        ],
+        "post_start": "2026-12-22T04:19:00Z",
+        "note": "Before/after, no holdout. Volume is too small to detect anything but a large rise; read the thumbs-down answers one by one."
+      },
+      "start_date": "2026-12-22",
+      "end_date": null,
+      "planned_days": 7,
+      "max_days": 28,
+      "review_date": "2026-12-28",
+      "reporting": "manual",
+      "rollback": "Unset REC_BUDGET_SHARE, REC_STATED_GUESTS and REC_CONTEXT_QUESTIONS on Railway service rec-engine (no code change).",
+      "links": [
+        "specs/2026-12-21-assistant-switch-on.md (tulletogether)",
+        ".claude/decisions_2026-12-21/assistant_switch_on/ (tulletogether)",
+        "commit 35bd834; deploy 9d0ea448"
+      ],
+      "results": [
+        {
+          "date": "2026-12-22",
+          "note": "Five live questions on the test account after switch-on: four as expected (all-in halved and said so; bare amount halved and said so; stated guests and venue-plus-food budget used as given; New York City only). The vague first message is inconclusive: no 'which part of California' question, and the account's saved budget and guest count were used. The start-up log line was not checked."
+        }
+      ],
+      "decision": ""
     }
   ],
   "changes": [
@@ -8109,6 +8199,33 @@
       "affects": [],
       "source": "owner go-ahead 2026-12-19 and 2026-12-20",
       "ref": "tulletogether .claude/decisions_2026-12-18/hide_pdf_prices (BEFORE_AFTER.csv); Xano backups *_pre_hide_pdf_prices_2026-12-19.xs; Assistant and bot patch eb3a2eb"
+    },
+    {
+      "date": "2026-12-22",
+      "what": "Tulle Assistant: REC_BUDGET_SHARE, REC_STATED_GUESTS and REC_CONTEXT_QUESTIONS set to 1 on rec-engine 04:19 UTC (deploy 9d0ea448, commit 35bd834); REC_REPLY_REWRITES off. Answers change: a total budget is sized to about half for venue and food, and one context question may be added. Confounds Assistant metrics from this time.",
+      "affects": [
+        "EXP-2026-12-assistant-budget-share",
+        "EXP-2026-12-assistant-forever-only",
+        "EXP-2026-12-planner-members-only",
+        "EXP-2026-11-planner-compare",
+        "EXP-2026-12-assistant-venue-lookup-fix"
+      ],
+      "source": "Railway variables (owner yes 2026-12-21)",
+      "ref": "9d0ea448 / 35bd834; specs/2026-12-21-assistant-switch-on.md"
+    },
+    {
+      "date": "2026-12-22",
+      "what": "One price list: location pricing ended about 04:50 UTC. Table 17 location rows parked (Product_ID 6/8/9 -> 106/108/109), so California and international couples see and pay $35 / $60 / $135; fn63 (upgrade offer) now uses $135 for international. ERROR WINDOW about 04:12-04:50 UTC: those couples were shown $39 / $69 / $149 but charged $35 / $60 / $135 (corrected). Left over at the time of logging: ep313 ('too expensive' offer) still looks up the parked rows, so international couples get no offer and California couples only the Forever one. The rendered plans page was not checked. Affects payment reads only for California and international couples (about 1% of new plans-page viewers have a location on their account: 16 of 1,393, 11-19 to 12-18).",
+      "affects": [
+        "EXP-2026-11-ca-forever-135",
+        "EXP-2026-10-ca-intl-149",
+        "EXP-2026-10-pricing-phase2",
+        "EXP-2026-12-assistant-forever-only",
+        "EXP-2026-12-planner-members-only",
+        "EXP-2026-11-pdf-limit-soft-redirect"
+      ],
+      "source": "Xano table 17 and fn63 (owner yes 2026-12-21)",
+      "ref": "tulletogether specs/2026-12-21-one-price-list.md LIVE STATE; .claude/xano_backups/table17_rows_9_11_12_pre_one_price_list_2026-12-21.json, fn63_pre_international_135_2026-12-21.xs"
     }
   ]
 }
