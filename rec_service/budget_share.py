@@ -160,7 +160,7 @@ _FIGURE = re.compile(r"\$?\s?(?<![\d.,])(\d{1,3}(?:,\d{3})+(?!\d)(?:\.\d+)?|\d+(
 # "venues with catering for 25k", "room for a band": the category describes the venue, the figure is not that category's budget
 _VENUE_HAS = re.compile(r"(?:\b(?:venues?|places?|spots?|spaces?|barns?)\s+(?:that\s+)?(?:with|including|includes?|has|have|offers?|allows?|and)|"
                         r"\b(?:room|space)\s+for)\s+(?:[\w-]+\s+){0,2}$", re.I)
-_RANGE_JOIN = re.compile(r"^\s*(?:-|\u2013|to|and)\s*$", re.I)
+_RANGE_JOIN = re.compile(r"^\s*(?:-|\u2013|to)\s*$", re.I)
 _LINK_AFTER = (r"^\)?\s*(?:dollars\s+)?(?:(?:or so|max|maximum|budget|total)\s+)?(?:(?:to|that we can|we can|i can)\s+(?:spend|put|use)\s+)?"
                r"(?:of (?:that|it|this|which)\s+)?(?:(?:is|will be)\s+)?(?:(?:set aside|budgeted|earmarked|going|goes)\s+)?"
                r"(?:(?:just|only)\s+)?(?:(?:on|for|towards?|into|in)\s+)?" + _DET + r"(?:%s)\b")
@@ -176,15 +176,31 @@ _WHOLE_AFTER = re.compile(r"^\s*(?:is\s+)?(?:(?:our|my|the)\s+)?(?:total(?!\s+(?
                           r"(?:(?:whole|entire|total)\s+)?(?:wedding\s+)?budget(?!\s+(?:on|for))|for (?:everything|it all|the (?:whole )?wedding))\b", re.I)
 
 
-_LIST = re.compile(r"(?:\s*(?:,\s*(?:and\s+)?|and\s+|&\s*|\+\s*|plus\s+)" + _DET +
-                   r"(?:%s|venue|food|drinks?|bar|everything(?: else)?)\b)+" % _CATS, re.I)
-_WIDE = re.compile(r"\b(?:venue|food|drinks?|bar|everything)\b", re.I)
+_ITEM = re.compile(r"\s*(,\s*(?:and\s+)?|and\s+|&\s*|\+\s*|plus\s+)" + _DET +
+                   r"(%s|venue|food|drinks?|bar|everything(?: else)?)\b" % _CATS, re.I)
+_WIDE = re.compile(r"venue|food|drinks?|bar|everything(?: else)?", re.I)
+_NOT_LISTED = re.compile(r"\s+(?:ideas?|options?|suggestions?|recs?|recommendations?|choices|(?:on|for)\s+(?:the\s+|our\s+)?venue)\b", re.I)
+
+
+def _wide_items(rest):
+    """The venue / food / "everything" words a list after a category takes in ("for music, food and venue"). A lone word after a
+    comma is the next clause ("30k on florals, venue ideas?"), so a comma counts only inside a real list of three or more."""
+    out, pos, n = [], 0, 0
+    while True:
+        m = _ITEM.match(rest, pos)
+        if not m:
+            return out
+        n, pos = n + 1, m.end()
+        if _WIDE.fullmatch(m.group(2)) and (m.group(1).strip().lower() != "," or n >= 2) and not _NOT_LISTED.match(rest[pos:]):
+            out.append(m.group(2).lower())
 
 
 def _with_range(found, spans, message):
     """"between 20k and 30k on florals": the low end is tied the way the high end is."""
     for i in range(len(found) - 2, -1, -1):
-        if not found[i][1] and found[i + 1][1] == "category" and _RANGE_JOIN.match(message[spans[i][1]:spans[i + 1][0]]):
+        gap = message[spans[i][1]:spans[i + 1][0]]
+        between = gap.strip().lower() == "and" and re.search(r"\bbetween\s*$", message[:spans[i][0]], re.I)
+        if not found[i][1] and found[i + 1][1] == "category" and (_RANGE_JOIN.match(gap) or between):
             found[i] = (found[i][0],) + found[i + 1][1:]
     return found
 
@@ -208,16 +224,17 @@ def figure_ties(message):
         if b and _VENUE_HAS.search(before[:b.start()]):
             b = None
         # "florals 30k budget", "a photography budget of 20k total": bare "budget"/"total" after it stays that category's
-        if not _WHOLE_AFTER.match(after) or (b and re.match(r"\s*(?:budget|total)\b", after, re.I)):
+        own = b and (re.fullmatch(r"(?:%s)\s*[:=]?\s*" % _CATS, b.group(0), re.I) or re.search(r"\bbudget\b", b.group(0), re.I))
+        if not _WHOLE_AFTER.match(after) or (own and re.match(r"\s*(?:budget|total)\b", after, re.I)):
             va, vb = _VENUE_AFTER.match(after), _VENUE_BEFORE.search(before)
             # what follows the figure names it before what precedes it ("for flowers ... 30k on the venue")
             if va:
                 tie = "venue"
             elif a:
                 tie, word = "category", re.findall(r"(?:%s)\b" % _CATS, a.group(0), re.I)[-1]
-                more = _LIST.match(after[a.end():])
-                if more and _WIDE.search(more.group(0)):      # a list that takes in the venue, food or everything
-                    tie, word = ("venue" if not re.search(r"everything", more.group(0), re.I) else ""), ""
+                wide = _wide_items(after[a.end():])
+                if wide:                                        # a list that takes in the venue, food or everything
+                    tie, word = ("" if any(w.startswith("everything") for w in wide) else "venue"), ""
             elif vb:
                 tie = "venue"
             elif b:
@@ -345,10 +362,11 @@ def fix_profile_claims(text, profile, message="", history=()):
         head = m.string[:m.start()].rstrip(" *\"'")
         return out[:1].upper() + out[1:] if (not head or head[-1] in ".!?\n") else out
 
-    def leave(m):
+    def leave(m, result=False):
         # "half of your profile budget ..." is arithmetic on the profile, a range or an "if" is not a claim
         head, tail = m.string[:m.start()], m.string[m.end():]
-        return bool(re.search(r"(?:\bhalf|\bshare|\bpart|\d\s?%|\bpercent)\s+(?:of\s+)?$", head, re.I)
+        result = result or "(" in m.group(0)
+        return bool((result and re.search(r"(?:\bhalf|\bshare|\bpart|\d\s?%|\bpercent)\s+(?:of\s+)?$", head, re.I))
                     or re.search(r"\bif\b[^.!?\n]*$", head, re.I)
                     or re.match(r"\s*(?:million\b|[-\u2013]\s*\$)", tail, re.I))
 
@@ -360,7 +378,7 @@ def fix_profile_claims(text, profile, message="", history=()):
 
     def rep_is(m):
         v = value(m.group(3), m.group(4))
-        if (profile and abs(v - profile) <= 0.5) or leave(m):
+        if (profile and abs(v - profile) <= 0.5) or leave(m, result=True):
             return m.group(0)
         return m.group(1) + m.group(2)          # "your budget is $30,000": the word "profile" goes
 
