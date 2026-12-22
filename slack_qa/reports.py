@@ -24,7 +24,7 @@ VENUE_LOG = "venue_lookup_log"
 EXPORT_ALLOWLIST = {1: "users", 16: "payment_log", 77: "nps_response", 79: "rec_usage", VENUE_LOG: VENUE_LOG}
 
 # Owner list 2026-11-18 + the ids experiments_brief.py already excludes (34249, 33167, 185).
-DEFAULT_INTERNAL_IDS = {14998, 30614, 32636, 31619, 118, 5622, 35757, 2333, 34429, 36173, 35866, 34249, 33167, 185,
+DEFAULT_INTERNAL_IDS = {14998, 40105, 40131, 30614, 32636, 31619, 118, 5622, 35757, 2333, 34429, 36173, 35866, 34249, 33167, 185,
                         # Des's + Kate's test accounts (owner 2026-11-20). Not excluded: real couples.
                         21414, 21797, 21800, 21801, 21998, 22002, 22007, 22118, 22548, 22549, 22581, 22694, 24403, 26339, 26647, 26649, 26726, 27701, 29112, 29564, 29747, 31971, 32114, 33154, 33155, 33602, 34096, 35020, 35212, 36553, 35527}
 

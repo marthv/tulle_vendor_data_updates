@@ -33,6 +33,8 @@ import requests
 import pandas as pd
 import streamlit as st
 
+from experiments_engine.xano import INTERNAL_IDS
+
 EXPORT_SECRET = os.environ.get(
     "ANALYTICS_EXPORT_SECRET",
     "",
@@ -175,6 +177,16 @@ def _update_order(xano_base, order_id, **fields):
     return _xpost(f"{xano_base}/roadmap_orders_admin_update", payload)
 
 
+def _paid_revenue(*frames):
+    """Summed amount_paid, leaving out team / test accounts (their orders stay in the queue)."""
+    total = 0.0
+    for f in frames:
+        if "user_id" in f.columns:
+            f = f[~pd.to_numeric(f["user_id"], errors="coerce").isin(INTERNAL_IDS)]
+        total += float(f["amount_paid"].sum())
+    return total
+
+
 # ── UI ──────────────────────────────────────────────────────────────────────────
 def render_roadmap_orders_tab(xano_base):
     st.markdown("### 🗺️ Budget Roadmap Orders")
@@ -211,7 +223,7 @@ def render_roadmap_orders_tab(xano_base):
             spans.append(int(np.busday_count(p.date(), d.date())))
     avg_span = f"{np.mean(spans):.1f}" if spans else "—"
 
-    revenue = float(delivered_df["amount_paid"].sum() + paid_df["amount_paid"].sum())
+    revenue = _paid_revenue(delivered_df, paid_df)
 
     m = st.columns(5)
     m[0].metric("Awaiting fulfilment", len(paid_df))

@@ -25,6 +25,8 @@ import requests
 import pandas as pd
 import streamlit as st
 
+from experiments_engine.xano import INTERNAL_IDS
+
 EXPORT_SECRET = os.environ.get(
     "ANALYTICS_EXPORT_SECRET",
     "",
@@ -205,6 +207,12 @@ def load_users(xano_base, secret):
         page += 1
         time.sleep(0.25)
     return _build_df(rows), _dt.datetime.utcnow().isoformat()
+
+
+def _real_users(users_df):
+    """Drop admin/test roles and the team / test account ids: they never count as users or revenue."""
+    internal = pd.to_numeric(users_df["id"], errors="coerce").isin(INTERNAL_IDS)
+    return users_df[~users_df["role_l"].isin(_ROLE_EXCLUDE) & ~internal].copy()
 
 
 # ── Metrics / filters / aggregations ─────────────────────────────────────────────
@@ -417,7 +425,7 @@ def render_cohorts_tab(xano_base):
         load_hubs.clear()
         tiers, hub_meta = load_hubs(xano_base, EXPORT_SECRET)
 
-    adf = users_df[~users_df["role_l"].isin(_ROLE_EXCLUDE)].copy()
+    adf = _real_users(users_df)
     adf["density_tier"] = [
         tiers.get(str(k), "Low density") if mapped else "Unmapped"
         for k, mapped in zip(adf["hub_key"], adf["hub_mapped"])

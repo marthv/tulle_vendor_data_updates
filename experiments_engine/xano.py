@@ -48,7 +48,7 @@ RETRY_STATUSES = (429, 502, 503, 504)
 MAX_RETRY_AFTER_S = 30.0
 
 # Internal accounts (experiments_brief.py:44-49, CLAUDE memory "Exclude internal accounts").
-INTERNAL_IDS = frozenset({14998, 30614, 32636, 31619, 118, 5622, 34249, 33167, 185, 35757,
+INTERNAL_IDS = frozenset({14998, 40105, 40131, 30614, 32636, 31619, 118, 5622, 34249, 33167, 185, 35757,
                           # Des's + Kate's test accounts (owner 2026-11-20). Not excluded: real couples.
                           21414, 21797, 21800, 21801, 21998, 22002, 22007, 22118, 22548, 22549, 22581, 22694, 24403, 26339, 26647, 26649, 26726, 27701, 29112, 29564, 29747, 31971, 32114, 33154, 33155, 33602, 34096, 35020, 35212, 36553, 35527})
 
