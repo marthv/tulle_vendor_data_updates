@@ -4973,7 +4973,7 @@
       "id": "EXP-2026-11-pdf-limit-soft-redirect",
       "category": "Paywall & PDF limit",
       "name": "PDF limit -> soft redirect to /pricing?src=pdf_limit with 'Keep browsing'",
-      "status": "live",
+      "status": "shipped",
       "themes": [
         "paywall"
       ],
@@ -4981,7 +4981,7 @@
       "primary_metric": "PDF-limit hitters paying within 7 d",
       "guardrail": "7-day return",
       "start_date": "2026-11-19",
-      "end_date": null,
+      "end_date": "2026-12-22",
       "review_date": "2026-12-15",
       "dates_note": "Editor switch var pdfLimitRedirect d304d5ca (default false); 6 limit triggers branch to /pricing?src=pdf_limit; record .claude/xano_backups/weweb_pdf_limit_redirect_build_2026-11-18.json. Source: memory project_payment_dip_2026-11-18. 2026-11-20 check: LIVE - production cacheVersion 1404 (asset Last-Modified 2026-11-19 05:04:29 UTC) has variable pdfLimitRedirect d304d5ca defaultValue true on both vendor pages (e49b4e74, d1d9bbf6) with the 'Redirect experiment on?' branches, and the plans-page bar a29f0974 / Keep browsing 33b41289; #deployment staging build 1404 (05:05 UTC) announced the bar. The owner's 'go' is not in memory.",
       "design": "pre/post",
@@ -5001,9 +5001,13 @@
         {
           "date": "2026-12-01",
           "note": "Owner 2026-12-01: keep the redirect and keep collecting data; the limit popup is NOT coming back (reverses the 11-25 note). Checked the same day: variable pdfLimitRedirect d304d5ca defaultValue true on the live site and on staging build 1411. From the EXP-2026-12-planner-members-only publish on, the two changes overlap for free couples."
+        },
+        {
+          "date": "2026-12-22",
+          "note": "Closed as kept by the owner without a read-out. No result was measured."
         }
       ],
-      "decision": "",
+      "decision": "Owner call 2026-12-22 ('Close all three as kept'): closed as shipped with no read-out, past its call date of 2026-12-15. The change stays live. No before/after number is claimed.",
       "owner": "Vivek",
       "launched_by": "Claude Code (backfill 2026-11-19)",
       "backfilled": true,
@@ -5108,7 +5112,10 @@
           "entry": "EXP-2026-12-pdf-limit-popup-plans",
           "outcome": "parked"
         }
-      ]
+      ],
+      "outcome": "shipped",
+      "decided_on": "2026-12-22",
+      "in_rotation": false
     },
     {
       "id": "EXP-2026-11-price-report-locked-compact",
@@ -5355,7 +5362,7 @@
       "id": "EXP-2026-11-planner-next-step",
       "category": "Assistant",
       "name": "Planner: 'Next for your wedding' suggestion back on, never the category just asked about",
-      "status": "planned",
+      "status": "shelved",
       "framework_version": 2,
       "owner": "Vivek",
       "launched_by": null,
@@ -5364,7 +5371,7 @@
         "planner"
       ],
       "bucket": "planner_engagement",
-      "in_rotation": true,
+      "in_rotation": false,
       "tldr": "One tappable 'Next for your wedding: Find a photographer...' line under Planner answers, once a couple has something in My wedding or has asked 3+ questions. It now skips the category the couple just asked about (the reason it was switched off on 11-07). Question: do more couples go on to a second vendor category?",
       "what_changed": "REC_PLAN_NEXT_STEP=1 on rec-engine: under the latest Planner answer, couples with something in My wedding (or 3+ typed questions) see one 'Next for your wedding' button for the first open slot (venue, photographer, catering, music, flowers, planner, hair and makeup). New in this build: the slot the answer was about (the tools' category or words in the question) is skipped. The button is already in ww-planner-chat (no publish needed).",
       "surfaces": [
@@ -5427,14 +5434,20 @@
         {
           "date": "2026-12-14",
           "note": "Hygiene 2026-12-14: left 'planned'. Flag set 11-22 but REC_PLAN_AB_PCT read 0 at the last check, so nobody sees it (not re-read tonight). Review date 12-08 has passed; decide to launch with a start date or shelve."
+        },
+        {
+          "date": "2026-12-22",
+          "note": "Never launched; closed by the owner."
         }
       ],
-      "decision": "",
+      "decision": "Owner call 2026-12-22 ('Close all three as kept'): closed. It was planned for 2026-12-08 and never launched, so the product stays as it is.",
       "spec_gaps": [],
       "links": [
         "tulle_vendor_data_updates branch planner-three-changes-1122",
         "tulletogether .claude/planner_changes_2026-11-22/before_after.md"
-      ]
+      ],
+      "outcome": "shelved",
+      "decided_on": "2026-12-22"
     },
     {
       "id": "EXP-2026-11-free-budget-fit",
@@ -5618,7 +5631,7 @@
       "id": "EXP-2026-11-planner-compare",
       "category": "Assistant",
       "name": "Planner: compare 2-3 venues side by side, then save to My Wedding",
-      "status": "live",
+      "status": "shipped",
       "framework_version": 2,
       "owner": "Vivek",
       "launched_by": null,
@@ -5710,11 +5723,15 @@
         {
           "date": "2026-12-14",
           "note": "Status corrected planned -> live and start_date set to an approximate 2026-11-28 from event evidence (read 2026-12-13/14, not independently verified; Mixpanel figures include internal accounts). Before/after is dirty: free couples left the Assistant 12-07 and Assistant V2 went live 12-13."
+        },
+        {
+          "date": "2026-12-22",
+          "note": "Closed as kept by the owner without a read-out. No result was measured."
         }
       ],
-      "decision": "",
-      "decided_on": null,
-      "outcome": null,
+      "decision": "Owner call 2026-12-22 ('Close all three as kept'): closed as shipped with no read-out, past its call date of 2026-12-18. The change stays live. No before/after number is claimed.",
+      "decided_on": "2026-12-22",
+      "outcome": "shipped",
       "spec_gaps": [],
       "links": [
         "tulle_vendor_data_updates branch rec-planner-compare",
@@ -5735,7 +5752,8 @@
           "what": "rec-engine bdddb53 adds compare_venues {pin, auto_pick}: the venue page's new Compare button (WeWeb editor, staging publish pending) opens the Assistant in-page and answers at once with this venue vs the couple's latest saved venue, else the nearest venue that seats their guests. Owner 11-28: no 50/50, everyone. REC_COMPARE_PICK=1 and REC_COMPARE_AB_PCT=100 set on rec-engine 2026-11-28 ~13:59 UTC (previous values not readable). Any production page already running a compare-capable ww-planner-chat sees Compare from now, so the pre window may end here rather than at the production publish - check rec_compare_eligible on production before using 11-20..12-03 as the baseline.",
           "by": "T0"
         }
-      ]
+      ],
+      "end_date": "2026-12-22"
     },
     {
       "id": "EXP-2026-11-onboarding-try-it",
@@ -7195,7 +7213,13 @@
           "note": "Five live questions on the test account after switch-on: four as expected (all-in halved and said so; bare amount halved and said so; stated guests and venue-plus-food budget used as given; New York City only). The vague first message is inconclusive: no 'which part of California' question, and the account's saved budget and guest count were used. The start-up log line was not checked."
         }
       ],
-      "decision": ""
+      "decision": "",
+      "changes": [
+        {
+          "date": "2026-12-22",
+          "what": "rec-engine 2f1080e pushed about 18:05 UTC (owner approved). A dollar figure named for one vendor category (for example '$30k on florals') is no longer used as the wedding budget: venue search then uses half the profile budget and says so; a figure carried from earlier in the chat reads 'you mentioned earlier'; a wrong '$X profile budget' line is rewritten. This changes answers inside this test from this time on, so the read on 2026-12-28 should split before and after. Tests: 3,428 passed; no real-model run before deploy; deploy not yet confirmed live at time of logging."
+        }
+      ]
     }
   ],
   "changes": [
@@ -8226,6 +8250,13 @@
       ],
       "source": "Xano table 17 and fn63 (owner yes 2026-12-21)",
       "ref": "tulletogether specs/2026-12-21-one-price-list.md LIVE STATE; .claude/xano_backups/table17_rows_9_11_12_pre_one_price_list_2026-12-21.json, fn63_pre_international_135_2026-12-21.xs"
+    },
+    {
+      "date": "2026-12-22",
+      "what": "Assistant budget fix (rec-engine 2f1080e, pushed about 18:05 UTC): a category figure is never treated as the wedding budget; 'profile budget' is used only for the profile's own number. Confounds the budget-share test from this time.",
+      "affects": [
+        "EXP-2026-12-assistant-budget-share"
+      ]
     }
   ]
 }
