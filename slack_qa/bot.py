@@ -520,7 +520,7 @@ class Bot:
                     return None
                 say(err)
                 return "merge:unresolved"
-            return self._propose_merge(vendors, ev, channel, reply_ts, say,
+            return self._propose_merge(vendors, dict(ev, _asked=True), channel, reply_ts, say,
                                        survivor_vid=str(vendors[-1].get("Vendor_ID")) if req["into"] else "")
         except Exception:  # noqa: BLE001
             log.exception("merge request failed")
@@ -702,6 +702,10 @@ class Bot:
         # a person asking again after an earlier Reject or Undo is a new decision: give it its own key
         k = pr["key"] + (f":asked:{ev.get('ts')}"
                          if any(p.get("status") in ("rejected", "undone") for p in prior) else "")
+        import founder_actions as fa
+        direct = bool(ev.get("_asked")) and fa.wants({"kind": "merge", "payload": pr["payload"]}, ev.get("user", ""))
+        if direct:
+            fa.mark(pr, ev["user"])
         p = self.store.create("merge", pr["title"], pr["what"], pr["why"], pr["next_steps"], pr["payload"],
                               key=k, source=f"mention:{channel}:{ev.get('ts')}", plain=pr["plain"])
         if p is None:
@@ -710,6 +714,9 @@ class Bot:
         if lead:
             say(lead(pr["payload"]))
         res = post_proposal(self.slack, self.store, channel, p, thread_ts=reply_ts)
+        if direct and res.get("ok"):
+            import merge_checks              # one queue: this runs after the card's price has been worked out
+            merge_checks.submit(lambda pid=p["id"], user=ev["user"]: fa.run(self, pid, user))
         return "merge:proposed" + ("" if res.get("ok") else f":post-failed:{res.get('error')}")
 
     def _merge_by_name(self, target, ev, channel, reply_ts, say, resolve) -> str:
@@ -967,10 +974,17 @@ class Bot:
             self.post(channel, pr, reply_ts, footer=False)
             return f"vendor:{req['kind']}:declined"
         from interactions import post_proposal
+        import founder_actions as fa
+        # "show V123" may be asking to see it, so it never unhides without a click
+        direct = req.get("verb") != "show" and fa.wants(pr, ev.get("user", ""))
+        if direct:
+            fa.mark(pr, ev["user"])
         p = self.store.create(pr["kind"], pr["title"], pr["what"], pr["why"], pr["next_steps"], pr["payload"],
                               source=f"mention:{channel}:{ev.get('ts')}")
         res = post_proposal(self.slack, self.store, channel, p, thread_ts=reply_ts)
         log.info("vendor action %s proposed by %s: %s", pr["kind"], ev.get("user"), pr["title"])
+        if direct and res.get("ok"):
+            fa.run(self, p["id"], ev["user"])
         return f"vendor:{pr['kind']}:proposed" + ("" if res.get("ok") else f":post-failed:{res.get('error')}")
 
     # --- feedback -> standing rule -------------------------------------------------------------------------

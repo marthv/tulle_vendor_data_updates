@@ -5,9 +5,9 @@ check below is that file's text. It does not import or read the merge endpoint o
   1. Xano token and address come from the bot's environment (XANO_METADATA_TOKEN, XANO_META_BASE, XANO_WORKSPACE_ID).
   2. The live rebuild code runs in quickjs (no network, time and memory limits) instead of a local node process, and is read
      from Xano on every run (the original cached it in a file that had to be deleted by hand).
-  3. Before anything is checked, that live code must be a generation this file knows (pins below): fn21 is re-implemented here,
-     and fn54/fn61 have their database steps re-implemented (with or without the 2026-11-25 merged_into guard). Anything else =
-     "can't run", never a pass.
+  3. Before anything is checked, that live code must be the copy this file was written against (pins.py, which says how a pin
+     is refreshed): fn21 and fn167 (utils/hidden_pdf_ids) are re-implemented here, and fn54/fn61 have their database steps
+     re-implemented. Anything else = "can't run" naming every function that differs, never a pass.
   4. Florists can't be checked here (their summary is rebuilt by scripts that aren't in this service): "can't run".
   5. Command line: `run` verbs write one JSON result file; exit 0 PASS, 1 FAIL, 3 can't run. Page views (clicks) are always read
      for verify, as the runbook's extra step did by hand. drain() takes its time limit as an argument.
@@ -22,16 +22,29 @@ import sys, os, json, re, time, hashlib, datetime, argparse, collections
 import urllib.request, urllib.error, concurrent.futures as cf
 import t1_4_rule
 import ident
+import pins
 # sha256 of t1_4_rule.py with CRLF line endings made LF (git may check it out either way). Must equal checker_t1_4/rule.py, 2026-11-26.
 T1_4_PIN = 'e5e7b52bf2fa3c9892addcacd4e583a611a56aeebf3b454d7ff167b8b806e479'
 META = (os.environ.get('XANO_META_BASE') or 'https://xqtb-2ma7-ijfy.n7e.xano.io/api:meta').rstrip('/') + \
     '/workspace/' + (os.environ.get('XANO_WORKSPACE_ID') or '1')
-# sha256[:16] of the live source this file knows (see pin()): {function: {pin: generation}}
-PINS = {54: {'d8d9b23f103482f9': 'old', 'd177d436565429cd': 'guard'}, 61: {'a0013eecf33a499e': 'old', '0d312e13012a934f': 'guard'}, 21: {'dd72526ae2890644': 'old'}}
+# sha256[:16] of the live source this file was written against (see pin() and pins.py): {function: pin}
+PINS = dict(pins.MERGE_CHECKER)
 
 
 class CantRun(RuntimeError):
     pass
+
+
+class CodeDrift(CantRun):
+    """A live function is not the copy this checker expects. Affects every merge: nothing can be checked until the bot is updated."""
+    def __init__(self, functions):
+        self.functions = sorted(functions)
+        super().__init__(f'the live Xano function{"s differ" if len(self.functions) > 1 else " differs"} from the copy this '
+                         f'checker expects: {pins.describe(self.functions)}')
+
+
+class PairCantRun(CantRun):
+    """This checker can't check THESE listings (other merges are not affected)."""
 
 # ---------------------------------------------------------------- what references a vendor (own inventory, see inventory.md)
 # kind: id text | ids text[] | json (deep) | rowid int t11 id.  action: move | derived | keep (history: must NOT change)
@@ -221,10 +234,25 @@ def remap(v, idmap, ridmap):
 uniq = lambda l: list(dict.fromkeys(l))
 
 
-def fn21(vid, t10, t36, n37, s11):
-    """Own port of recompute_vendor_filter_aggregates (function 21, v6) + trigger 5's keys."""
+def hidden_pdf_ids(vid, pdf_ids, t10, merged_in=()):
+    """Own port of utils/hidden_pdf_ids (function 167): the ids among pdf_ids with a table-10 row Show_PDF == false on this
+    listing or a listing merged into it (merged_in = those Vendor_IDs, direct only, as the function reads them)."""
+    ids = uniq([x for x in (str(p).strip() for p in pdf_ids if p is not None) if x])
+    if not ids or not str(vid or '').strip():
+        return []
+    listings, want = {vid, *merged_in}, set(ids)
+    return uniq([p['PDF_ID'] for p in t10
+                 if p.get('Vendor_ID') in listings and p.get('PDF_ID') in want and p.get('Show_PDF') is False])
+
+
+def fn21(vid, t10, t36, t37, s11, merged_in=()):
+    """Own port of recompute_vendor_filter_aggregates (function 21, v7) + trigger 5's keys. t37 = table-37 rows (any vendor)."""
     prim = {p['PDF_ID'] for p in t10 if p.get('Vendor_ID') == vid and p.get('Current_Assignment') == 'Primary'}
-    rows = sorted([r for r in t36 if r.get('VENDOR_ID') == vid], key=lambda r: -r['id'])
+    all_rows = sorted([r for r in t36 if r.get('VENDOR_ID') == vid], key=lambda r: -r['id'])
+    mine37 = [r for r in t37 if r.get('Vendor_ID') == vid]
+    hidden = set(hidden_pdf_ids(vid, [r.get('PDF_ID') for r in all_rows + mine37], t10, merged_in))
+    rows = [r for r in all_rows if r.get('PDF_ID') not in hidden]          # a hidden PDF's prices are off the listing
+    n37 = len(mine37) - sum(r.get('PDF_ID') in hidden for r in mine37)
     n = lambda v: v or 0
     price = [r for r in rows if r['PDF_ID'] in prim] or rows
     fee = lambda r: r['Package_Price'] if n(r.get('Package_Price')) > 0 else n(r['Venue_Fee_on_a_Peak_Season_Saturday'])
@@ -333,19 +361,21 @@ def pin(src, fid):
     return hashlib.sha256(x.encode()).hexdigest()[:16]
 
 
-def generation(fid):
-    g = PINS[fid].get(pin(source(fid), fid))
-    if not g:
-        raise CantRun(f'the live function {fid} changed since this checker was written')
-    return g
+def expect_code(fid):
+    if pin(source(fid), fid) != PINS[fid]:
+        raise CodeDrift([fid])
 
 
 def known_code():
-    return {f: generation(f) for f in PINS}
+    """every pinned function, so the answer names all that differ and not only the first"""
+    bad = [f for f in PINS if pin(source(f), f) != PINS[f]]
+    if bad:
+        raise CodeDrift(bad)
+    return dict(PINS)
 
 
 def lambdas(fid):
-    generation(fid)
+    expect_code(fid)
     return [m.group(1) for m in _LAM.finditer(source(fid))]
 
 
@@ -362,18 +392,22 @@ def node(code, var):
     return json.loads(ctx.get('run')(code, json.dumps(var)))
 
 
-def fn54(vid, t36, t37, t10, t11row):
+def fn54(vid, t36, t37, t10, t11row, merged_in=()):
     own = lambda rows, c: [r for r in rows if r.get(c) == vid]
     # fn54's variant merge and label ties depend on the ORDER of the rows it is handed. Live, Xano hands it table 36 newest-id-first
     # (measured 2026-11-29: .claude/joined_rooms_2026-11-29/dryrun.md, 59 of 60 venues; and Aldworth V5343, where oldest-first dropped
     # the room manorandgrounds that the live rebuild keeps). The old checker handed it oldest-first and falsely paused that merge.
     t36_live = sorted(own(t36, 'VENDOR_ID'), key=lambda r: -r['id'])
-    return node(lambdas(54)[0], dict(vid=vid, t36=t36_live, t37=own(t37, 'Vendor_ID'), pdfs=own(t10, 'Vendor_ID'), existing=[],
-                                     vendor_rows=[t11row]))['rows']
+    mine37 = own(t37, 'Vendor_ID')
+    hidden = hidden_pdf_ids(vid, [r.get('PDF_ID') for r in t36_live + mine37], t10, merged_in)
+    return node(lambdas(54)[0], dict(vid=vid, t36=t36_live, t37=mine37, pdfs=own(t10, 'Vendor_ID'), existing=[],
+                                     vendor_rows=[t11row], hidden_ids=hidden))['rows']
 
 
-def fn61_parse(vid, t36):
+def fn61_parse(vid, t36, t10=(), merged_in=()):
     rows = sorted([r for r in t36 if r.get('VENDOR_ID') == vid], key=lambda r: -r['id'])[:500]
+    hidden = set(hidden_pdf_ids(vid, [r.get('PDF_ID') for r in rows], t10, merged_in))
+    rows = [r for r in rows if r.get('PDF_ID') not in hidden]
     return node(lambdas(61)[0], dict(rows_v=[{k: r.get(k) for k in ('id', 'PDF_ID', 'Preferred_Vendors')} for r in rows]))
 
 
@@ -392,7 +426,8 @@ def snapshot(S, L, base=None, full=False, log=print, par=False):
     vids = set(ids)
     tables, timing = collections.defaultdict(dict), {}
     s11 = {r['Vendor_ID']: r for r in search(11, {'Vendor_ID|in': ids})}
-    assert vids <= set(s11), f'missing in t11: {vids - set(s11)}'
+    if not vids <= set(s11):
+        raise PairCantRun(f'missing in t11: {sorted(vids - set(s11))}')
     rid = {v: s11[v]['id'] for v in ids}
     rids = set(rid.values())
     jobs = [(11, {'merged_into|in': ids})]
@@ -424,7 +459,7 @@ def snapshot(S, L, base=None, full=False, log=print, par=False):
                     tables[t][i] = r
     snap = dict(S=S, L=L, rid=rid, t11_at=t0, taken=datetime.datetime.now(datetime.timezone.utc).isoformat(), tables={},
                 counts=_counts(ALL_T + [11], par))
-    snap['fresh'] = fresh(S, L, rid, tables, live=True)
+    snap['fresh'] = fresh(S, L, rid, tables, live=True, earlier=earlier_hidden(ids, tables))
     for t, rows in tables.items():
         snap['tables'][str(t)] = {str(i): (redact(t, r) if r else None) for i, r in sorted(rows.items())}
     if full:
@@ -441,17 +476,36 @@ def _counts(tables, par=False):
         return {str(t): n for t, n in zip(tables, ex.map(count, tables))}
 
 
-def fresh(S, L, rid, tables, live, hits=None):
+def merged_into_map(tables):
+    """{kept id: [ids merged into it]} from the table-11 rows of the snapshot"""
+    out = collections.defaultdict(list)
+    for r in tables.get(11, {}).values():
+        if r and str(r.get('merged_into') or '').strip():
+            out[str(r['merged_into']).strip()].append(r.get('Vendor_ID'))
+    return out
+
+
+def earlier_hidden(ids, tables):
+    """hidden table-10 rows still sitting on a listing merged into one of these earlier: they hide prices too (fn167), and the
+    snapshot's own table-10 rows are only those of ids"""
+    old = sorted({v for k, vs in merged_into_map(tables).items() if k in ids for v in vs if v and v not in ids})
+    return [r for r in search(10, {'Vendor_ID|in': old}) if r.get('Show_PDF') is False] if old else []
+
+
+def fresh(S, L, rid, tables, live, hits=None, earlier=()):
     """fresh derived values for every id, from the rows in this snapshot"""
     T = {t: [r for r in tables.get(t, {}).values() if r] for t in (10, 36, 37)}
+    hid10 = T[10] + [r for r in earlier if r.get('id') not in {x.get('id') for x in T[10]}]
+    merged = merged_into_map(tables)
     out = {}
     lite = lambda rs: [{k: r[k] for k in T11_LITE} for r in sorted(rs, key=lambda r: r['id'])]
     for v in [S] + L:
         row = tables[11][rid[v]]
-        e = {'t11': fn21(v, T[10], T[36], sum(r['Vendor_ID'] == v for r in T[37]), row)}
+        mi = merged.get(v, [])
+        e = {'t11': fn21(v, hid10, T[36], T[37], row, mi)}
         e['has_source'] = any(r.get('VENDOR_ID') == v for r in T[36]) or any(r.get('Vendor_ID') == v for r in T[37])
-        e['t62'] = fn54(v, T[36], T[37], T[10], row)
-        par = fn61_parse(v, T[36])
+        e['t62'] = fn54(v, T[36], T[37], hid10, row, mi)
+        par = fn61_parse(v, T[36], hid10, mi)
         if live:
             many = lambda c, ks: [r for i in range(0, len(ks), 40) for r in search(11, {f'{c}|in': ks[i:i + 40]}, 100)]
             dom, nam = lite(many('mk_domain', par['domains']))[:400], lite(many('mk_name_key', par['keys']))[:800]
@@ -466,7 +520,7 @@ def fresh(S, L, rid, tables, live, hits=None):
 
 
 def flowers(v):
-    raise CantRun(f'{v} is a florist: its summary is rebuilt by scripts this service does not have')
+    raise PairCantRun(f'{v} is a florist: its summary is rebuilt by scripts this service does not have')
 
 
 MANIFEST_T = [10, 36, 37, 84, 85, 86, 87, 92, 93, 65, 66, 67, 70, 73, 74, 31, 33, 90, 91, 1, 43, 71, 62]
@@ -1223,7 +1277,7 @@ def after_check(B, secs, fast, quiet, put, J, hide, exact):
 
 def main(argv):
     ap = argparse.ArgumentParser()
-    ap.add_argument('cmd', choices=['before', 'after', 'undone', 'watch'])
+    ap.add_argument('cmd', choices=['before', 'after', 'undone', 'watch', 'pins'])
     ap.add_argument('a', nargs='*')
     ap.add_argument('-o', required=True)
     ap.add_argument('--dir', required=True)
@@ -1258,6 +1312,10 @@ def main(argv):
         return watch(ld(x.of), p(name), x.secs)
     t_main = time.time()
     try:
+        if x.cmd == 'pins':                       # read-only: are the live functions still the copies expected?
+            known_code()
+            put(os.path.basename(x.o), dict(ok=True, text='the live functions are the expected copies'))
+            return 0
         if x.cmd == 'before':
             B = snapshot(x.a[0], x.a[1:], par=x.fast)
             put('before.json', B)
@@ -1285,7 +1343,12 @@ def main(argv):
                 out = _report(R, 'after the undo')
                 out['watched'] = True
     except Exception as e:  # noqa: BLE001 - "couldn't check" is its own answer, never a pass
-        put(os.path.basename(x.o), dict(ok=False, cant=True, text=f"couldn't check ({type(e).__name__}: {str(e)[:200]})"))
+        out = dict(ok=False, cant=True, text=f"couldn't check ({type(e).__name__}: {str(e)[:300]})")
+        if isinstance(e, CodeDrift):
+            out['drift'] = e.functions            # every merge is affected
+        elif isinstance(e, PairCantRun):
+            out['pair'] = True                    # only this pair
+        put(os.path.basename(x.o), out)
         return 3
     out['timing'] = dict(out.get('timing') or {}, total_s=round(time.time() - t_main, 1), fast=bool(x.fast),
                          **({'snapshot_s': B.get('secs')} if x.cmd == 'before' else {}))

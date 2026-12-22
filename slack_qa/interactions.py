@@ -40,6 +40,7 @@ def _age(iso) -> float:
 
 
 QUEUE_RETRY_S = 60
+PIN_RECHECK_S = 600          # while merging is off for drift: how often the live functions are looked at again
 FIXED_WARN = "no --full manifest on both sides: changes to rows that reference neither listing were NOT checked"   # owner 2026-11-28: the one warning that never pauses
 
 
@@ -542,10 +543,28 @@ class Interactions:
                 q = self.store.set_queue_note(p["id"], why)
                 self._refresh(q)
                 return "skipped:before-failed"
+            if not b.get("ok") and b.get("cant") and b.get("pair") and not b.get("drift"):
+                # the checker can't check THESE listings (a florist, a listing that is gone): this merge is not sent and needs a
+                # person; the others are not affected, so the queue carries on
+                import merge_lists as ml
+                import plain_msgs as pm
+                why = ml.cant_pair_card_note(pm.venue_name(p), b)
+                self._release(p)
+                q = self.store.set_queue_note(p["id"], why)
+                self._refresh(q)
+                self._ephemeral(chan, user, why, thread)
+                return "skipped:cant-pair"
             if not b.get("ok"):
                 import plain_msgs as pm
-                self._pause(pm.paused_cant_check(pm.venue_name(p), b.get("text", ""), pm.card_link(self.store.with_thread(p), pm.venue_name(p))), p, chan, thread,
-                            detail=f"Details: {str(b.get('text', ''))[:300]}")
+                link = pm.card_link(self.store.with_thread(p), pm.venue_name(p))
+                if b.get("drift"):
+                    # a live function differs from the expected copy: no merge can be checked. Nothing is sent, the queue and
+                    # the approval are kept, and there is no Resume until the bot is updated.
+                    self._pause(pm.paused_drift(pm.venue_name(p), b["drift"]), p, chan, thread, kind="drift",
+                                detail=f"Details: {str(b.get('text', ''))[:400]}", cancel=True)
+                else:
+                    self._pause(pm.paused_cant_check(pm.venue_name(p), b.get("text", ""), link), p, chan, thread,
+                                detail=f"Details: {str(b.get('text', ''))[:300]}", cancel=not (p.get("ts")))
                 q, _why, _pos = self.store.enqueue(p["id"], frm, user, dict(queued, block_id=block_id, expect=expect, was=was,
                                                                             channel=chan, thread=thread), front=True)
                 self._refresh_queue()
@@ -661,6 +680,8 @@ class Interactions:
         return (not bad), (f"still not back: {', '.join(bad)}" if bad else "")
 
     def _undo(self, p, user, chan, thread) -> str:
+        if p.get("kind") in ("vendor_edit", "visibility") and (p.get("payload") or {}).get("direct_by"):
+            return self._undo_listing(p, user, chan, thread)
         if p.get("kind") not in ("merge", "pdf_hide"):
             return "ignored:undo-not-merge"
         was = p.get("status")
@@ -696,6 +717,33 @@ class Interactions:
         self.pump()                        # the queue waits while an undo runs
         return "undo:" + ("unknown" if res.get("unknown") else "ok" if res.get("ok") else "failed")
 
+    def _undo_listing(self, p, user, chan, thread) -> str:
+        """Undo a change a founder's request made without a click: put the old value (or the old visibility) back through the
+        same endpoint, with the same drift guard: a value someone has changed since is left alone."""
+        p, why = self.store.transition(p["id"], {"applied"}, "undoing", user)
+        if why:
+            self._ephemeral(chan, user, why, thread)
+            return "noop:" + (p or {}).get("status", "missing")
+        self._ephemeral(chan, user, "Undoing… (up to a minute; the card updates)", thread)
+        self._refresh(p)
+        pl = p.get("payload") or {}
+        if p["kind"] == "visibility":
+            back = dict(pl, action="unhide" if pl.get("action") == "hide" else "hide", reason="undo")
+        else:
+            prev = (p.get("result") or {}).get("previous_value", pl.get("old_value"))
+            back = dict(pl, old_value=pl.get("new_value"), new_value="" if prev is None else prev, note="undo")
+        res = self._run(self.apply_fns[p["kind"]], dict(p, payload=back, dry_run=False), user)
+        if res.get("unknown"):
+            p, _ = self.store.transition(p["id"], {"undoing"}, "unknown", user, result_text=res.get("text", ""),
+                                         unknown_from="undoing")
+        elif res.get("ok") and not res.get("dry_run"):
+            p, _ = self.store.transition(p["id"], {"undoing"}, "undone", user, result_text="Undone. " + res.get("text", ""))
+        else:
+            p, _ = self.store.transition(p["id"], {"undoing"}, "applied", user,
+                                         result_text=(p.get("result_text") or "") + f" (Undo: {res.get('text', '')})")
+        self._refresh(p)
+        return "undo:" + ("unknown" if res.get("unknown") else "ok" if res.get("ok") and not res.get("dry_run") else "failed")
+
     def _rebuild(self, p, user, chan, thread) -> str:
         """"Rebuild again" on a hide card whose price rebuild did not finish: one ep578 hide_rebuild call, then say what happened.
         Press Re-check afterwards to read the result."""
@@ -718,6 +766,8 @@ class Interactions:
             st = {"state": "unknown", "text": f"The check failed ({type(e).__name__})."}
         was_undo = p.get("unknown_from") == "undoing"
         state = st.get("state")
+        if was_undo and p.get("kind") in ("vendor_edit", "visibility") and state == "none":
+            state = "undone"              # the old value is live again: the undo landed
         if state == "none" and p.get("kind") == "merge" and not was_undo and _age(p.get("decided_at")) < \
                 config.merge_recheck_grace():
             # the endpoint plans for up to a minute before it records anything, so "none" this soon proves nothing
@@ -745,7 +795,10 @@ class Interactions:
         """'' = a merge may start now. Else why not: others queued first (include_queue), a merge or undo of this bot is
         running, a quiet window, or a hold (MERGE_HOLD / store meta merge_hold, e.g. a PDF batch job)."""
         self._recover_restart()
-        if self.store.meta("merge_queue_paused"):
+        paused = self.store.meta("merge_queue_paused")
+        if paused:
+            if isinstance(paused, dict) and paused.get("kind") == "drift":
+                return "merging is off until the bot is updated (a Xano function it checks against has changed)"
             return "the queue is paused until an approver presses Resume (a merge failed its check)"
         v = self.store.meta("merge_queue_verifying")
         if v and (v.get("card") in self._verifying_local or v.get("card") in self._inflight):
@@ -892,16 +945,19 @@ class Interactions:
         self._pause(pm.paused_after(pm.venue_name(p), r, warns, pm.card_link(self.store.with_thread(p), pm.venue_name(p))), p, chan, thread, detail="Details: " + " | ".join(bits))
         return False
 
-    def _pause(self, reason: str, p, chan, thread, detail: str = "") -> None:
+    def _pause(self, reason: str, p, chan, thread, detail: str = "", kind: str = "", cancel: bool = False) -> None:
         """No further queued merge runs until an approver presses Resume. A note goes in the card's thread."""
         chan = chan or p.get("channel")
         import plain_msgs as pm
         reason = pm.cut(reason, 600)                  # the wording gives way, a trailing card link stays whole
-        self.store.set_meta("merge_queue_paused", {"reason": reason, "detail": detail[:600], "card": p.get("id"), "at": self.clock().isoformat(
-            timespec="seconds")})
+        self.store.set_meta("merge_queue_paused", dict({"reason": reason, "detail": detail[:600], "card": p.get("id"), "at": self.clock().isoformat(
+            timespec="seconds")}, **({"kind": kind, "channel": chan, "thread": thread} if kind else {})))
         text = f":rotating_light: *Merge queue paused.* {reason}"
-        blocks = [cards._section(text)] + ([cards._context(detail[:600])] if detail else []) + [{"type": "actions", "elements": [cards._btn(cards.ACTION_QUEUE_RESUME, "queue",
-                                                                                      "Resume the queue")]}]
+        buttons = [] if kind == "drift" else [cards._btn(cards.ACTION_QUEUE_RESUME, "queue", "Resume the queue")]
+        if cancel and p.get("id") and not p.get("ts"):      # a queued merge with no card of its own has no other way out
+            buttons.append(cards._btn(cards.ACTION_QUEUE_CANCEL, p["id"], "Take this merge out of the queue"))
+        blocks = [cards._section(text)] + ([cards._context(detail[:600])] if detail else []) + (
+            [{"type": "actions", "elements": buttons}] if buttons else [])
         try:
             if chan:
                 self.slack.post_blocks(chan, text, blocks, thread_ts=thread or p.get("ts"))
@@ -919,6 +975,13 @@ class Interactions:
             self._ephemeral(chan, user, "The queue is not paused.", thread)
             return "noop:not-paused"
         was = self.store.meta("merge_queue_paused") or {}
+        if was.get("kind") == "drift":
+            now = self._pins()
+            if now is not None and not now.get("ok"):       # still different, or it could not be read: never a pass
+                self._ephemeral(chan, user, "Merging is still off, so nothing happened: " + (
+                    "the live Xano functions still differ from the copies the bot checks against. It has to be updated first."
+                    if now.get("drift") else "I could not read the live functions just now."), thread)
+                return "noop:drift"
         self.store.set_meta("merge_queue_paused", "")
         at = self.clock().isoformat(timespec="seconds")
         self.store.set_meta("merge_queue_resumed", {"by": user, "at": at, "card": was.get("card"), "reason": str(was.get("reason"))[:300]})
@@ -947,6 +1010,9 @@ class Interactions:
             self._ephemeral(chan, user, "Too late: its turn already came. Look at the card.", thread)
             return "noop:cancel"
         self._refresh(q)
+        if not q.get("ts"):                # no card to redraw: say it
+            import plain_msgs as pm
+            self._ephemeral(chan, user, f"Taken out of the queue: {pm.venue_name(q)}. Nothing was merged.", thread)
         self._refresh_queue()              # positions move up
         self.pump()                        # posts the "queue finished" line if this was the last one
         return "queue:cancelled"
@@ -958,6 +1024,7 @@ class Interactions:
             return []
         out: list[str] = []
         try:
+            self._after_restart_notes()
             while True:
                 ids = self.store.queue_ids()
                 if not ids:
@@ -998,6 +1065,64 @@ class Interactions:
         if out:
             log.info("merge queue: %s", out)
         return out
+
+    # --- code drift and queued merges with no card ------------------------------------------------------------------
+    def _pins(self) -> dict | None:
+        """the checker's answer to "are the live functions the expected copies?"; None = this checker can't be asked"""
+        fn = getattr(self._checker_obj(), "pins", None)
+        if fn is None:
+            return None
+        try:
+            return fn()
+        except Exception as e:  # noqa: BLE001
+            return {"ok": False, "cant": True, "text": f"couldn't check ({type(e).__name__})"}
+
+    def _after_restart_notes(self) -> None:
+        """Once per process, when the queue is paused (a deploy restarts the bot): (1) a drift pause whose functions match again
+        turns into an ordinary pause with a Resume button (nothing runs without that press); (2) queued merges that have no card
+        are listed once, each with a button that takes it out of the queue. Nothing here sends a merge."""
+        try:
+            paused = self.store.meta("merge_queue_paused")
+            if not paused or not isinstance(paused, dict):
+                return
+            drift = paused.get("kind") == "drift"
+            if drift:              # looked at again every PIN_RECHECK_S: the function can be put back without a restart
+                if time.monotonic() < getattr(self, "_drift_next", 0.0):
+                    return
+            elif getattr(self, "_restart_noted", False):
+                return
+            self._restart_noted = True
+            seen = (self._pins() or {}) if drift else {}
+            if drift and not seen.get("cant"):         # could not be read: look again at the next pump (read-only)
+                self._drift_next = time.monotonic() + PIN_RECHECK_S
+            if seen.get("ok"):
+                import plain_msgs as pm
+                p = self.store.get(paused.get("card")) or {"id": paused.get("card")}
+                self._pause(pm.drift_cleared(len(self.store.queue_ids())), p, paused.get("channel"), paused.get("thread"), cancel=True)
+                paused = self.store.meta("merge_queue_paused")
+            self._list_cardless(paused)
+        except Exception:  # noqa: BLE001 - notes only; the queue stays exactly as it was
+            log.exception("could not post the after-restart notes")
+
+    def _list_cardless(self, paused: dict) -> None:
+        offered = set(self.store.meta("merge_queue_cardless_offered") or [])
+        rows = []
+        for pid in self.store.queue_ids():
+            p = self.store.get(pid)
+            if p and not p.get("ts") and pid not in offered:
+                rows.append(p)
+        if not rows:
+            return
+        chan = next((c for c in [(r.get("queued") or {}).get("channel") for r in rows] + [paused.get("channel")] if c), None)
+        if not chan:
+            return
+        import plain_msgs as pm
+        blocks = [cards._section(pm.cardless_head(len(rows)))]
+        for p in rows[:20]:
+            blocks.append(cards._section(pm.cardless_line(p, self.store.queue_position(p["id"]))))
+            blocks.append({"type": "actions", "elements": [cards._btn(cards.ACTION_QUEUE_CANCEL, p["id"], "Take out of the queue")]})
+        self.slack.post_blocks(chan, pm.cardless_head(len(rows)), blocks)
+        self.store.set_meta("merge_queue_cardless_offered", sorted(offered | {p["id"] for p in rows[:20]}))
 
     def _finished(self) -> None:
         """One short line when the queue empties after running at least one card."""

@@ -51,6 +51,12 @@ def before_fail_card_note(name: str, b: dict, link: str = "") -> str:
     return pm.skipped_before(name, pm.before_fail_reason(b.get("text", ""), b.get("fails")), link) + f" _{DETAILS_TAG}{tech}_"
 
 
+def cant_pair_card_note(name: str, b: dict) -> str:
+    """The card's note when the checker can't check this pair at all. Carries BEFORE_FAIL so a list skips it and carries on."""
+    import plain_msgs as pm
+    return pm.skipped_cant_pair(name) + f" _{DETAILS_TAG}{before_fail_note(b.get('text', ''))}_"
+
+
 def before_fail_reason_of(note: str) -> str:
     """The short technical reason (BEFORE_FAIL ...) back out of a card note, for the list's result line."""
     i = note.find(BEFORE_FAIL)

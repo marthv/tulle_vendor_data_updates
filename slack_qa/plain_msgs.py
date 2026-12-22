@@ -128,6 +128,39 @@ def paused_cant_check(name: str, text: str, link: str = "") -> str:
             f"Press Resume to try again." + (f" {link}" if link else ""))
 
 
+def paused_drift(name: str, functions) -> str:
+    import pins
+    return (f"Merging is off until the bot is updated: {pins.describe(functions)} in Xano {'are' if len(functions) > 1 else 'is'} "
+            f"not the cop{'ies' if len(functions) > 1 else 'y'} the price check was written against. Nothing was sent for {name}; "
+            f"your approval and the queue are kept. Pressing Resume would not help, so there is no Resume button.")
+
+
+def drift_cleared(n: int) -> str:
+    return (f"The bot is up to date with the Xano functions again. {n} approved merge{'s are' if n != 1 else ' is'} still "
+            f"waiting. Nothing runs until you press Resume.")
+
+
+def skipped_cant_pair(name: str) -> str:
+    return (f"Skipped {name}: nothing was changed. The check can't run for this pair, so it needs a person. Its card stays "
+            f"open and the queue carries on.")
+
+
+def cardless_head(n: int) -> str:
+    return (f"{n} approved merge{'s are' if n != 1 else ' is'} waiting in the queue with no card of {'their' if n != 1 else 'its'} "
+            f"own. Nothing has been merged. Take out any you don't want before pressing Resume.")
+
+
+def cardless_line(p: dict, pos) -> str:
+    pl = p.get("payload") or {}
+    snaps = pl.get("snapshots") or {}
+    out = [f"*{pos}. {venue_name(p)}*"]
+    for v in [pl.get("survivor")] + list(pl.get("losers") or []):
+        r = snaps.get(v) or {}
+        bits = [str(r.get(k) or "").strip() for k in ("Name", "Address", "State")]
+        out.append(f"• `{v}` " + (", ".join(b for b in bits if b) or "details not stored") + (" (kept)" if v == pl.get("survivor") else ""))
+    return "\n".join(out)
+
+
 def paused_after(name: str, r: dict, warns: list, link: str = "") -> str:
     bits = [code_words(x) for x in (r.get("fails") or [])[:2]]
     if warns:

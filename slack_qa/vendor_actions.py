@@ -125,7 +125,7 @@ def parse(question: str) -> dict | None:
             return None
         if verb != "hide" and rest:          # "show V123 pricing", "restore V12 pricing PDF": not "unhide"
             return None
-        return {"kind": "visibility", "action": "hide" if verb == "hide" else "unhide", "vendor_id": vid,
+        return {"kind": "visibility", "action": "hide" if verb == "hide" else "unhide", "vendor_id": vid, "verb": verb,
                 "reason": rest.lstrip(",.:;- ").strip()[:300]}
     m = EDIT.match(q)
     if m:

@@ -75,6 +75,10 @@ class Checker:
             return cant("its answer makes no sense")
         return ans
 
+    def pins(self) -> dict:
+        """Read-only: are the live Xano functions still the copies the checker expects? {"ok": True} or "drift": [ids]."""
+        return self._call(["pins"], self.dir("pins", 0), "result_pins.json", BEFORE_SECS)
+
     def before(self, bid: str, n: int, payload: dict) -> dict:
         """The state before the merge, plus the pilot's pre-check against Xano's own full plan read just now."""
         d = self.dir(bid, n)

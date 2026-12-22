@@ -33,6 +33,30 @@ def mark(store, job: str, now: datetime) -> None:
     store.set_meta(f"sched_{job}", now.strftime("%Y-%m-%d"))
 
 
+def run_pin_check(bot, checker=None) -> str:
+    """Daily, read-only: do the live Xano functions still match the pins? One message to the owner per distinct difference."""
+    if checker is None:
+        from batch_checker import Checker
+        checker = Checker()
+    r = checker.pins()
+    if r.get("ok"):
+        bot.store.set_meta("pin_alert_told", "")
+        return "pins:ok"
+    if not r.get("drift"):
+        return "pins:cant"                       # could not read: try again tomorrow, say nothing
+    import pins
+    key = pins.describe(r["drift"])
+    if bot.store.meta("pin_alert_told") == key:
+        return "pins:drift:already-told"
+    res = bot.slack.post_message(config.owner_user_id(), (
+        f"Merging is off: {key} in Xano changed and the bot's price check has not been updated to match. Approved merges will "
+        f"wait. Whoever changed the function needs to update the bot (slack_qa/pins.py says how)."), sanitize=True)
+    if not res.get("ok"):
+        return "pins:drift:not-sent"
+    bot.store.set_meta("pin_alert_told", key)
+    return "pins:drift:told"
+
+
 def run_dedupe(bot, now: datetime | None = None, mode: str | None = None, max_cards: int | None = None, auto: bool = False) -> str:
     """auto=True ONLY from the Scheduler (the nightly scan): a person's "scan duplicates" posts cards and never auto-merges (owner 2026-11-29)."""
     import dedupe
@@ -93,6 +117,13 @@ class Scheduler:
             except Exception:  # noqa: BLE001
                 log.exception("dedupe job failed")
                 out.append("dedupe:error")
+        if config.pin_alert() and due(store, "pins", config.pin_alert_hour_utc(), now):
+            mark(store, "pins", now)
+            try:
+                out.append(run_pin_check(self.bot))
+            except Exception:  # noqa: BLE001
+                log.exception("pin check failed")
+                out.append("pins:error")
         if config.rollup_enabled() and config.feedback_channel() and due(store, "rollup", config.rollup_hour_utc(), now):
             mark(store, "rollup", now)
             try:

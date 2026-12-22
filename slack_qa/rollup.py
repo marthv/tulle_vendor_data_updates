@@ -27,12 +27,28 @@ def actionable_only() -> bool:
     return os.environ.get("ROLLUP_ACTIONABLE_ONLY", "1").strip().lower() not in ("0", "false", "no", "off")
 
 
+def once(items: list[dict]) -> list[dict]:
+    """One line per request: the same venue, kind and summary (ignoring case, spacing and punctuation) collapse into the
+    first, which carries how many times it came up."""
+    seen: dict = {}
+    for it in items:
+        key = tuple(" ".join(re.sub(r"[\W_]+", " ", str(it.get(k) or "").lower()).split())
+                    for k in ("venue", "kind", "summary"))
+        if key in seen:
+            seen[key]["times"] += 1
+        else:
+            seen[key] = dict(it, times=1)
+    return list(seen.values())
+
+
 def build(slack, claude, state, hours: int = 24) -> tuple[str, int]:
     """(message text, number of posts). Posts are the channel's top-level messages from the last `hours`,
     excluding our own approval cards."""
     msgs = slack.history(config.feedback_channel(), limit=200, days=max(1, hours // 24 + 1))
     cutoff = time.time() - hours * 3600
     posts = []
+    bot_id = getattr(slack, "bot_user_id", None)
+    bot_id = config.bot_user_id() or (bot_id() if callable(bot_id) else None)
     for m in msgs:
         try:
             if float(m.get("ts", 0)) < cutoff:
@@ -41,6 +57,8 @@ def build(slack, claude, state, hours: int = 24) -> tuple[str, int]:
             continue
         if any(b.get("type") == "actions" for b in m.get("blocks") or []):
             continue
+        if bot_id and re.match(rf"\s*<@{re.escape(bot_id)}[|>]", str(m.get("text") or "")):
+            continue                      # a command typed to the bot is not a feedback report
         t = EMAIL.sub("[email]", post_text(m)).strip()
         if t:
             posts.append(t)
@@ -49,7 +67,7 @@ def build(slack, claude, state, hours: int = 24) -> tuple[str, int]:
         return ("" if quiet else "No #feedback posts in the last 24 hours."), 0
     res, usd = claude.rollup_items(posts)
     state.add_spend(usd)
-    items = res.get("items") or []
+    items = once(res.get("items") or [])
     skipped = 0
     if quiet:
         keep = [it for it in items if it.get("kind") in ACTIONABLE]
@@ -71,7 +89,8 @@ def build(slack, claude, state, hours: int = 24) -> tuple[str, int]:
         kinds = collections.Counter(KIND_LABEL.get(i.get("kind"), "other") for i in items)
         lines.append(f"\n*{venue}* ({', '.join(f'{n} {k}' for k, n in kinds.most_common())})")
         for i in items[:4]:
-            lines.append(f"• {esc(EMAIL.sub('[email]', i.get('summary') or '')[:200])}")
+            times = f" (×{i['times']})" if i.get("times", 1) > 1 else ""
+            lines.append(f"• {esc(EMAIL.sub('[email]', i.get('summary') or '')[:200])}{times}")
         if len(items) > 4:
             lines.append(f"• …and {len(items) - 4} more")
     if len(order) > 25:

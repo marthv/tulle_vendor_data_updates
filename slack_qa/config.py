@@ -366,6 +366,22 @@ def merge_lists() -> bool:             # MERGE_LISTS=1 (default OFF, owner-appro
     return _flag("MERGE_LISTS", False)  # command is unknown. Needs MERGE_QUEUE=1 and MERGE_QUEUE_VERIFY on: a list never skips the safety path.
 
 
+def founder_direct_actions() -> bool:  # FOUNDER_DIRECT_ACTIONS=1 (default off): a founder's request is applied without a second
+    return _flag("FOUNDER_DIRECT_ACTIONS", False)   # click (founder_actions.py); off = every request is a card, as before
+
+
+def founder_ids() -> list[str]:      # FOUNDER_SLACK_IDS="U..,U..,U..": owner, Des, Kate. Default: the owner only.
+    return [u.strip() for u in _s("FOUNDER_SLACK_IDS", owner_user_id()).split(",") if u.strip()]
+
+
+def pin_alert() -> bool:               # PIN_ALERT=1 (default off): the scheduler checks daily that the live Xano functions are still the
+    return _flag("PIN_ALERT", False)   # copies the merge checks expect, and messages the owner once when they are not
+
+
+def pin_alert_hour_utc() -> int:       # PIN_ALERT_HOUR_UTC
+    return int(_f("PIN_ALERT_HOUR_UTC", 13))
+
+
 def merge_queue_verify() -> bool:      # MERGE_QUEUE_VERIFY=0: queued merges are not checked after they apply (tests / emergencies only)
     return _flag("MERGE_QUEUE_VERIFY", True)
 

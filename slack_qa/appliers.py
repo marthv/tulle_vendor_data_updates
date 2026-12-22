@@ -308,8 +308,10 @@ def vendor_edit(payload: dict, user: str, proposal_id: str, dry_run: bool = True
     if not st.get("ok"):
         return _out(False, f"Staging refused: {esc(st.get('error'))}. Nothing was changed.")
     edit_id = st.get("edit_id") or st.get("id") or (st.get("edit") or {}).get("id")
-    has_prev = "previous_value" in st or "previous_value" in (st.get("edit") or {})
-    staged_prev = st.get("previous_value", (st.get("edit") or {}).get("previous_value"))
+    # live ep280 answers "previous" (read 2026-12-22); "previous_value" is the staged row's own column name
+    replies = (st, st.get("edit") or {})
+    found = [r[k] for r in replies for k in ("previous", "previous_value") if k in r]
+    has_prev, staged_prev = bool(found), (found[0] if found else None)
 
     def discard():
         if edit_id:
@@ -333,7 +335,7 @@ def vendor_edit(payload: dict, user: str, proposal_id: str, dry_run: bool = True
         discard()
         return _out(False, f"Apply refused: {esc(ap.get('error'))}. Nothing was changed.")
     return _out(True, f"Set {field} on {vid} to “{esc(new)}” (edit {esc(edit_id)}; the old value is kept for "
-                      "rollback).", result={"edit_id": edit_id})
+                      "rollback).", result={"edit_id": edit_id, "previous_value": "" if staged_prev is None else staged_prev})
 
 
 def vendor_edit_status(payload: dict, xano=None) -> dict:

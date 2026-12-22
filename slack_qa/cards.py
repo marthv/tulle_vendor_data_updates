@@ -106,6 +106,13 @@ UNDO_HIDE_CONFIRM = {"title": {"type": "plain_text", "text": "Show the PDF again
                      "style": "danger"}
 
 
+UNDO_LISTING_CONFIRM = {"title": {"type": "plain_text", "text": "Undo this change?"},
+                        "text": {"type": "plain_text", "text": "Puts the listing back the way it was before this request. A value "
+                                                           "someone has changed since is left alone."},
+                        "confirm": {"type": "plain_text", "text": "Undo"}, "deny": {"type": "plain_text", "text": "Cancel"},
+                        "style": "danger"}
+
+
 def confirm_dialog(text: str, base: dict | None = None) -> dict:
     """A Slack confirm dialog that asks `text` first (Block Kit limit: 300 characters), then `base`'s own text."""
     import html
@@ -235,7 +242,9 @@ def render(p: dict, extra_blocks: list[dict] | None = None, confirm_text: str | 
             if kind == "pdf_hide":
                 buttons.append(_btn(ACTION_REBUILD, p["id"], "Rebuild again"))
         if status == "queued":
-            if p.get("queue_stalled"):         # paused queue: the way out is on every waiting card, not only on the pause note (owner 2026-12-07)
+            # paused queue: the way out is on every waiting card, not only on the pause note (owner 2026-12-07). Not when merging
+            # is off because the bot is out of date: Resume could not help then.
+            if p.get("queue_stalled") and (p["queue_stalled"] if isinstance(p["queue_stalled"], dict) else {}).get("kind") != "drift":
                 buttons.append(_btn(ACTION_QUEUE_RESUME, "queue", "Resume the queue", "primary"))
             buttons.append(_btn(ACTION_QUEUE_CANCEL, p["id"], "Cancel"))
         if status == "dry_run" and kind == "merge":
@@ -251,6 +260,9 @@ def render(p: dict, extra_blocks: list[dict] | None = None, confirm_text: str | 
             buttons.append(_btn(ACTION_UNDO, p["id"], "Undo again", confirm=UNDO_CONFIRM))     # ep578 v3 allows a re-run
         if status in ("applied", "partial") and kind == "merge" and p.get("undoable", True):
             buttons.append(_btn(ACTION_UNDO, p["id"], "Undo merge", confirm=UNDO_CONFIRM))
+        # a change made for a founder without a click: Undo puts the old value back (only when something did change)
+        if status == "applied" and kind in ("vendor_edit", "visibility") and payload.get("direct_by") and p.get("result"):
+            buttons.append(_btn(ACTION_UNDO, p["id"], "Undo", confirm=UNDO_LISTING_CONFIRM))
         if status == "applied" and kind == "pdf_hide":
             buttons.append(_btn(ACTION_UNDO, p["id"], "Undo hide", confirm=UNDO_HIDE_CONFIRM))
     pdf = (payload.get("pdf_check") or {}) if kind == "merge" else {}
@@ -332,9 +344,11 @@ def outcome_line(p: dict) -> str:
         if isinstance(st_, dict) and (st_.get("reason") or st_.get("detail")):      # where it stalled + what to do, with the card links
             import plain_msgs as pm
             since = f" (since {str(st_.get('at'))[:16].replace('T', ' ')} UTC)" if st_.get("at") else ""
+            then = ("Nothing to press: the bot has to be updated first.\n" if st_.get("kind") == "drift" else
+                    "Sort that card out first (Re-check or Undo), then press *Resume the queue* here.\n")
             wait += (f"\n:rotating_light: *Where it stalled{since}:* {pm.cut(str(st_.get('reason') or ''), 500)}"
                      + (f"\n{pm.cut(str(st_.get('detail') or ''), 500)}" if st_.get("detail") else "")
-                     + "\nSort that card out first (Re-check or Undo), then press *Resume the queue* here.\n")
+                     + "\n" + then)
         return (f":hourglass: Queued{pos} - will run automatically, one merge at a time. {by}.{wait} It is "
                 "checked against the live listings again just before it runs. *Cancel* takes it out of the queue.")
     if st == "applying":
@@ -342,6 +356,9 @@ def outcome_line(p: dict) -> str:
     if st == "undoing":
         undo = f"<@{p['undo_by']}>" if p.get("undo_by") else who
         return f":hourglass_flowing_sand: Undoing… (up to a minute) asked for by {undo}."
+    if st == "undone" and p.get("kind") in ("vendor_edit", "visibility"):
+        undo = f"<@{p['undo_by']}>" if p.get("undo_by") else who
+        return f":leftwards_arrow_with_hook: Undone by {undo}. {res}"
     if st == "undone" and p.get("kind") == "pdf_hide":
         undo = f"<@{p['undo_by']}>" if p.get("undo_by") else who
         first = by if p.get("decided_by") == AUTO_USER else _by(p.get('decided_by'), True)

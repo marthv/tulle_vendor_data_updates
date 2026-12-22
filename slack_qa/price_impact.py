@@ -12,7 +12,8 @@ HOW THIS STAYS TRUE TO THE LIVE CODE
   fn54's and fn56's logic is JavaScript inside api.lambda blocks. This module downloads the LIVE source and runs those
   blocks as they are, in an embedded JS engine (quickjs: no network, no files, time and memory limits), so a change to
   the package list or the maths is picked up at once. What is ported here by hand is only the database steps around
-  them (which rows go in) and fn21. Those ported parts are pinned by hash: if the live version differs from the one this
+  them (which rows go in), fn21 and fn167 (utils/hidden_pdf_ids: a hidden PDF's prices are off the listing). Those ported
+  parts are pinned by hash (pins.py, which says how a pin is refreshed): if the live version differs from the one this
   file was written against, the answer is "can't compute", which forces the alert. Nothing is ever guessed.
 
   Other guards: "today" is priced from the stored t62 rows (what couples really see) and must equal the live page
@@ -32,6 +33,8 @@ import threading
 import time
 from concurrent.futures import ThreadPoolExecutor
 
+import pins
+
 log = logging.getLogger("slack_qa.price_impact")
 
 ALERT_PCT = 10.0
@@ -45,9 +48,10 @@ MAX_LISTINGS = 4           # ep578: one survivor + up to three losers
 MAX_SPACES = 60
 CODE_TTL = 600
 API_BASE = "https://xqtb-2ma7-ijfy.n7e.xano.io/api:GynP5T1B"
-FN_SPACES, FN_PANEL, FN_FILTERS = 54, 56, 21
-# sha256[:16] of the parts of the live source that are re-implemented here (see _shell). Different = can't compute.
-PINNED = {FN_SPACES: "2098c857be35fa5b", FN_PANEL: "cc7e5f6fa20217b8", FN_FILTERS: "1e6e0500584e2925"}
+FN_SPACES, FN_PANEL, FN_FILTERS, FN_HIDDEN = 54, 56, 21, 167
+# sha256[:16] of the parts of the live source that are re-implemented here (see _shell, pins.py). Different = can't compute.
+PINNED = dict(pins.PRICE_IMPACT)
+HIDDEN_CALL = 'function.run "utils/hidden_pdf_ids"'
 
 TABLES = {10: "Vendor_ID", 11: "Vendor_ID", 36: "VENDOR_ID", 37: "Vendor_ID", 62: "VENDOR_ID", 63: "State",
           84: "Vendor_ID", 85: "Vendor_ID", 92: "Vendor_ID", 93: "Vendor_ID"}
@@ -118,7 +122,7 @@ class Reader:
         return {"Authorization": f"Bearer {self.token}", "Accept": "application/json"}
 
     def source(self, fid: int) -> dict:
-        if fid not in FUNCTIONS:
+        if fid not in FUNCTIONS + (FN_HIDDEN,):
             raise PermissionError(f"function {fid!r} is not readable here")
         r = self._send("get", f"{self.root}/function/{int(fid)}", label=f"function {int(fid)} source",
                        params={"include_xanoscript": "true"}, headers=self._headers())
@@ -131,8 +135,14 @@ class Reader:
             raise CantCompute(f"Xano returned no source for function {fid}")
         return {"code": x, "updated_at": d.get("updated_at")}
 
-    def rows(self, table: int, values) -> list[dict]:
-        col = TABLES.get(table)
+    def merged_into(self, values) -> list[dict]:
+        """table-11 rows merged into one of these listings (the same search fn167 makes)"""
+        return self.rows(11, values, col="merged_into")
+
+    def rows(self, table: int, values, col: str | None = None) -> list[dict]:
+        if col is not None and (table, col) != (11, "merged_into"):
+            raise PermissionError(f"table {table!r} is not searchable by {col!r} here")
+        col = col or TABLES.get(table)
         if col is None:
             raise PermissionError(f"table {table!r} is not readable here")
         vals = sorted({str(v) for v in values if v})
@@ -200,6 +210,8 @@ def live_code(reader: Reader) -> dict:
         if _CODE and _CODE["at"] > time.monotonic() - CODE_TTL:
             return _CODE["val"]
     got = {fid: reader.source(fid) for fid in FUNCTIONS}      # one at a time, then cached 10 minutes
+    if any(HIDDEN_CALL in g["code"] for g in got.values()):   # the hidden-PDF rule they call is re-implemented here too
+        got[FN_HIDDEN] = reader.source(FN_HIDDEN)
     for fid, g in got.items():
         g["pin_ok"] = fingerprint(g["code"], fid) == PINNED[fid]
     with _CODE_LOCK:
@@ -247,9 +259,17 @@ def engine(code54: str, code56: str):
 
 # -------------------------------------------------------------------------------------------- the two live functions
 
-def sim_spaces(run, vid: str, t36, t37, pdfs, vendor_row) -> list[dict]:
+def hidden_pdf_ids(listings, pdf_ids, t10) -> set:
+    """fn167 utils/hidden_pdf_ids: the ids among pdf_ids with a table-10 row Show_PDF == false on one of these listings
+    (the listing itself and those merged into it)."""
+    want = {str(p).strip() for p in pdf_ids if p is not None and str(p).strip()}
+    return {p["PDF_ID"] for p in t10
+            if p.get("Vendor_ID") in listings and p.get("PDF_ID") in want and p.get("Show_PDF") is False}
+
+
+def sim_spaces(run, vid: str, t36, t37, pdfs, vendor_row, hidden_ids=()) -> list[dict]:
     """fn54: the t62 rows it would write for this vendor."""
-    v = {"vid": vid, "t36": t36, "t37": t37, "pdfs": pdfs, "existing": [],
+    v = {"vid": vid, "t36": t36, "t37": t37, "pdfs": pdfs, "existing": [], "hidden_ids": sorted(hidden_ids),
          "vendor_rows": [{"Vendor_ID": vid, "flt_states": vendor_row.get("flt_states")}]}
     return run("spaces", v, {"vendor_id": vid, "dry_run": True})["rows"]
 
@@ -537,7 +557,26 @@ def _compute(reader, out, survivor, losers, preview, hidden, live_check):
         if relabel:
             out["assumptions"].append("Assumes one Primary PDF after the merge (the kept listing's, unless a duplicate's has a "
                                       "newer year); other Primary PDFs become Past Season")
-    plan = {"assign": assign, "rebuilt": rebuilt}
+    # hidden PDFs (fn167): per listing today, and on the kept listing after the merge (the card's choices included)
+    helper = FN_HIDDEN in code
+    if helper and not code[FN_HIDDEN]["pin_ok"]:
+        raise CantCompute("the live hidden-PDF rule (utils/hidden_pdf_ids, fn167) changed since this check was written")
+    merged, old10 = {v: [] for v in ids}, []
+    if helper:
+        for r in reader.merged_into(ids):
+            merged[str(r.get("merged_into")).strip()].append(r["Vendor_ID"])
+        old = sorted({x for xs in merged.values() for x in xs} - set(ids))
+        old10 = reader.rows(10, old)
+    pdfs_after = [dict(p, Vendor_ID=survivor, Current_Assignment=assign[p["id"]],
+                       Show_PDF=False if p.get("PDF_ID") in hidden else p.get("Show_PDF")) for p in T[10]]
+    row_ids = lambda vs: [r.get("PDF_ID") for t in (36, 37) for r in T[t] if r.get(TABLES[t]) in vs]
+    listings = lambda v: {v, *merged[v]}
+    hid = {v: hidden_pdf_ids(listings(v), row_ids([v]), T[10] + old10) if helper else set() for v in ids}
+    hid_after = (hidden_pdf_ids(listings(survivor) | set(losers), row_ids(ids), pdfs_after + old10)
+                 if helper else set())
+    if helper and hidden:
+        rebuilt = True
+    plan = {"assign": assign, "rebuilt": rebuilt, "hidden": hid_after}
     _filters(out, code, T, vend, survivor, plan)
     if any("venue" not in c.lower() for c in cats.values()):
         with ThreadPoolExecutor(WORKERS) as ex:
@@ -548,7 +587,7 @@ def _compute(reader, out, survivor, losers, preview, hidden, live_check):
     for fid, name in ((FN_SPACES, "venue_spaces rebuild (fn54)"), (FN_PANEL, "price card (fn56)")):
         if not code[fid]["pin_ok"]:
             raise CantCompute(f"the live {name} changed its database steps since this check was written")
-    if hidden and any("Show_PDF" in code[f]["code"] for f in FUNCTIONS):
+    if hidden and not helper and any("Show_PDF" in code[f]["code"] for f in FUNCTIONS):
         raise CantCompute("the live code now looks at hidden PDFs")
 
     run = engine(code[FN_SPACES]["code"], code[FN_PANEL]["code"])
@@ -582,13 +621,13 @@ def _compute(reader, out, survivor, losers, preview, hidden, live_check):
               if preview is not None else (not state_of(survivor) and any(state_of(v) for v in losers)))
     if filled:
         out["cant"].append("the merge fills in the kept listing's state, which changes the market comparison")
-    pdfs = [dict(p, Vendor_ID=survivor, Current_Assignment=assign[p["id"]]) for p in T[10]]
+    pdfs = pdfs_after
     s36, l36 = by(36, survivor), [r for v in losers for r in by(36, v)]
     s37, l37 = by(37, survivor), [r for v in losers for r in by(37, v)]
     runs = []
     for a, b in zip(_orders(s36, l36), _orders(s37, l37)):
         # ep578 rebuilds t62 only when price rows move, a PDF is relabelled or capacity/state changes
-        rows = (sim_spaces(run, survivor, a, b, pdfs, S) if rebuilt
+        rows = (sim_spaces(run, survivor, a, b, pdfs, S, hid_after) if rebuilt
                 else sorted(by(62, survivor), key=lambda r: r.get("sort_rank") or 0))
         runs.append((rows, describe(sim_panel(run, survivor, rows, cats[survivor], bm))))
     rows, after = runs[0]
@@ -607,7 +646,7 @@ def _compute(reader, out, survivor, losers, preview, hidden, live_check):
     out["after"] = after
 
     # ---- the rebuild on its own: is part of the change already waiting (stored rows out of date)?
-    alone = describe(sim_panel(run, survivor, sim_spaces(run, survivor, s36, s37, by(10, survivor), S),
+    alone = describe(sim_panel(run, survivor, sim_spaces(run, survivor, s36, s37, by(10, survivor), S, hid[survivor]),
                                cats[survivor], bm))
     out["rebuild_alone"] = alone["total"]
     if alone["total"] != out["now"][survivor]["total"]:
@@ -658,7 +697,8 @@ def _filters(out, code, T, vend, survivor, plan):
         return
     primary = {p["PDF_ID"] for p in T[10] if plan["assign"][p["id"]] == "Primary"}
     now = {k: float(vend[survivor].get(k) or 0) for k in FLT}
-    after = sim_filters(T[36], primary) if plan["rebuilt"] else now
+    visible36 = [r for r in T[36] if r.get("PDF_ID") not in plan["hidden"]]
+    after = sim_filters(visible36, primary) if plan["rebuilt"] else now
     changed = [k for k in FLT if abs(now[k] - float(after[k])) > 0.005]
     out["filters"] = {"now": now, "after": after, "changed": changed}
     if not out["visible"][survivor]:        # nobody could filter to it today; the none -> some line covers it
