@@ -73,6 +73,8 @@ class Checker:
             return cant(f"it stopped without an answer (exit {r.returncode})")
         if not isinstance(ans, dict) or not isinstance(ans.get("ok"), bool) or (r.returncode == 0) != ans["ok"]:
             return cant("its answer makes no sense")
+        if ans.get("trace"):
+            log.error("checker %s could not run:\n%s", args[0], ans["trace"])
         return ans
 
     def pins(self) -> dict:

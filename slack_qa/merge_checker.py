@@ -20,6 +20,7 @@ check below is that file's text. It does not import or read the merge endpoint o
 """
 import sys, os, json, re, time, hashlib, datetime, argparse, collections
 import urllib.request, urllib.error, concurrent.futures as cf
+import traceback
 import t1_4_rule
 import ident
 import pins
@@ -683,6 +684,16 @@ def clicks_ok(R, C, label, v_list, expected, got, t0, t1):
     return False
 
 
+HISTORY_PAGES = 10      # Xano refuses anything past 1000 request-history rows (400 "narrow the search"); 100 a page
+
+
+def history_ts(v):
+    """created_at of a request-history row in seconds. Xano sends epoch milliseconds (seen 2026-12-22); the older text form is still read."""
+    if isinstance(v, (int, float)):
+        return v / 1000
+    return datetime.datetime.strptime(v[:19], '%Y-%m-%d %H:%M:%S').replace(tzinfo=datetime.timezone.utc).timestamp()
+
+
 def get_clicks(B, X, hours=48):
     ids, evs, p = set([B['S']] + B['L']), [], 1
     t_b, t_x = B['t11_at'], X['t11_at']
@@ -690,10 +701,10 @@ def get_clicks(B, X, hours=48):
     while True:
         d = api('GET', f'/request_history?page={p}&per_page=100&query_id=150')
         for x in d['items']:
-            ts = datetime.datetime.strptime(x['created_at'][:19], '%Y-%m-%d %H:%M:%S').replace(tzinfo=datetime.timezone.utc).timestamp()
+            ts = history_ts(x['created_at'])
             i = x.get('input') or {}
             if x['status'] == 200: all_ev.append((ts, str(i.get('vendor_id') or '').strip(), H(i.get('id'))))
-        if not d.get('nextPage') or not d['items'] or ts < t_b - hours * 3600: break
+        if not d.get('nextPage') or not d['items'] or ts < t_b - hours * 3600 or p >= HISTORY_PAGES: break   # capped: `covers` below says if it reaches back far enough
         p += 1
     for ts, v, u in sorted(all_ev):                     # same user viewing the same vendor again right after is not counted by ep150
         if v in ids: evs.append(dict(ts=ts, v=v, counted=last.get(u) not in (None, v)))
@@ -1343,7 +1354,8 @@ def main(argv):
                 out = _report(R, 'after the undo')
                 out['watched'] = True
     except Exception as e:  # noqa: BLE001 - "couldn't check" is its own answer, never a pass
-        out = dict(ok=False, cant=True, text=f"couldn't check ({type(e).__name__}: {str(e)[:300]})")
+        out = dict(ok=False, cant=True, text=f"couldn't check ({type(e).__name__}: {str(e)[:300]})",
+                   trace=traceback.format_exc()[-3000:])       # this process's stderr is thrown away; batch_checker logs this
         if isinstance(e, CodeDrift):
             out['drift'] = e.functions            # every merge is affected
         elif isinstance(e, PairCantRun):
