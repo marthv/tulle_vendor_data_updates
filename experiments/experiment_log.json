@@ -7220,6 +7220,90 @@
           "what": "rec-engine 2f1080e pushed about 18:05 UTC (owner approved). A dollar figure named for one vendor category (for example '$30k on florals') is no longer used as the wedding budget: venue search then uses half the profile budget and says so; a figure carried from earlier in the chat reads 'you mentioned earlier'; a wrong '$X profile budget' line is rewritten. This changes answers inside this test from this time on, so the read on 2026-12-28 should split before and after. Tests: 3,428 passed; no real-model run before deploy; deploy not yet confirmed live at time of logging."
         }
       ]
+    },
+    {
+      "id": "EXP-2026-12-too-expensive-1week-29",
+      "category": "Paywall & PDF limit",
+      "name": "'Too expensive' answer: flat $29 for 1 week (replaces the 60% Forever and 20% 4-week offers)",
+      "status": "live",
+      "framework_version": 2,
+      "owner": "Vivek",
+      "launched_by": "Claude Code",
+      "tier": "money",
+      "bucket": "payment_funnel",
+      "in_rotation": false,
+      "themes": [
+        "paywall",
+        "pricing"
+      ],
+      "tldr": "A shipped offer, not an A/B test: no control group. Couples who answer 'too expensive' are shown 1 week for $29. No pass bar or call date was set at launch.",
+      "what_changed": "A couple who dismisses the PDF-limit popup with 'maybe later' is asked what stopped them; answering 'too expensive' on a venue page now shows 1 week for $29 (normal 1 week $35) through its own Stripe payment link (metadata arm paywall_1w_29), no discount code. Replaces the 60% off Forever and 20% off 4 weeks save offers. Same price for every location. Not wired on /pricing, by design. A 1 week plan grants 8 days.",
+      "surfaces": [
+        "weweb:what-stopped-you",
+        "stripe"
+      ],
+      "audience": {
+        "segment": "unpaid couples who hit the PDF limit, dismiss it and answer 'too expensive'",
+        "est_daily_exposed": 0.4,
+        "est_note": "3 real couples shown it from 2026-12-14 to 2026-12-22 (Mixpanel paywall_1w29_shown)"
+      },
+      "hypothesis": "None was written down at launch. Recorded intent only (owner, 2026-12-14): answer 'too expensive' with a flat $29 for 1 week instead of the 60% Forever offer; the running list had asked for an on-the-spot response to each paywall answer.",
+      "hypothesis_reconstructed": true,
+      "tests": "Nothing against a control. It can only show how many couples shown the $29 week buy it, set loosely beside the old offers.",
+      "goal": "No success bar, target or call date was set or approved. PROPOSED, not owner-approved: read on 2027-01-14 one number, the share of couples shown the $29 offer who buy the $29 week within 7 days. At current volume that will be roughly a dozen couples, too few for a verdict.",
+      "primary_metric": "PROPOSED: buyers of the $29 week among couples shown the offer (7 days), manual read",
+      "guardrail": "PROPOSED: purchases per day not down more than 25%",
+      "metric": {
+        "key": "manual",
+        "params": {},
+        "direction": "increase",
+        "baseline": 0.069,
+        "baseline_note": "Not like-for-like: the old discount offers, 4 of 58 'too expensive' couples paid (60%: 3 of 32; 20%: 1 of 28), tulletogether decisions_2026-12-13/paywall_answers. Different offers and windows.",
+        "mde_rel": 1.0,
+        "label": "buyers of the $29 week among couples shown it"
+      },
+      "guardrails": [
+        {
+          "key": "purchases_per_day",
+          "label": "purchases per day (PROPOSED threshold)",
+          "params": {},
+          "max_drop_rel": 0.25
+        }
+      ],
+      "assignment": {
+        "type": "rollout",
+        "note": "Everyone who answers 'too expensive' gets it. No control group or holdout. Before/after against the old offers only, which is evidence, not proof."
+      },
+      "design": "pre/post",
+      "start_date": "2026-12-14",
+      "planned_days": 31,
+      "max_days": 90,
+      "review_date": "2027-01-14",
+      "end_date": null,
+      "dates_note": "Stripe link added 2026-12-14; first production showing seen 2026-12-14 21:24 UTC (exact publish time not checked). review_date, planned_days, max_days and the guardrail threshold are PROPOSED, not owner-approved. The older offer's entry EXP-2026-11-save-offer-60-forever was left unchanged.",
+      "reporting": "manual",
+      "rollback": "In the WeWeb editor point the 'too expensive' step back to the previous offer and publish. Check ep313 first: it still looks up parked price rows (changes[] 2026-12-22). No named popup backup was found.",
+      "links": [
+        "tulletogether .claude/decisions_2026-12-13/RUNNING_LIST.md (decisions 2026-12-14)",
+        "Stripe arm paywall_1w_29"
+      ],
+      "results": [
+        {
+          "date": "2026-12-22",
+          "note": "2026-12-14 to 2026-12-22, production, listed internal ids excluded: 10 couples answered what_stopped_you, 3 of them 'too expensive'; all 3 were shown the $29 week (all on desktop), 0 tapped it, 0 opened checkout, 0 paid. Payment log: no 1 week purchase at $29. The only tap and couple checkout session on the link were from a staging test; 2 more sessions were an internal account."
+        }
+      ],
+      "stat_sig": "not computed",
+      "decision": "",
+      "outcome": null,
+      "decided_on": null,
+      "confounds_noted": [
+        "The offer it replaced was different (deeper discount, emailed code), so before/after is not like-for-like.",
+        "Location pricing ended 2026-12-22 (changes[])."
+      ],
+      "risks": [
+        "Couples may answer 'too expensive' to get the cheaper week."
+      ]
     }
   ],
   "changes": [
@@ -8206,6 +8290,16 @@
       ],
       "source": "coordinator brief 2026-12-14",
       "ref": "the fix itself is a measurement change, not an experiment"
+    },
+    {
+      "date": "2026-12-14",
+      "what": "'Too expensive' paywall answer now shows 1 week for $29; the 60% Forever and 20% 4-week save offers are no longer shown (WeWeb publish 2026-12-14; new Stripe link). Logged 2026-12-22.",
+      "affects": [
+        "EXP-2026-11-pdf-limit-soft-redirect",
+        "EXP-2026-12-planner-members-only"
+      ],
+      "source": "weweb",
+      "ref": "Stripe arm paywall_1w_29"
     },
     {
       "date": "2026-12-16",
