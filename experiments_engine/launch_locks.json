@@ -12,6 +12,12 @@
    "read_date": "2026-12-01",
    "name": "a0699a4af255",
    "locked_on": "2026-11-25"
+  },
+  "EXP-2026-12-price-anchors": {
+   "hash": "f6ba6f4ff74270f0",
+   "read_date": "2027-01-23",
+   "name": "6d98cecb58cd",
+   "locked_on": "2026-12-24"
   }
  }
 }

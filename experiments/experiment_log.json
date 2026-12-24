@@ -7309,11 +7309,11 @@
       "id": "EXP-2026-12-price-anchors",
       "category": "Pricing & payments",
       "name": "Price test 50/50: $35 / $60 / $135 (A) against $39 / $89 / $150 (B) for new accounts",
-      "status": "planned",
+      "status": "live",
       "themes": [
         "pricing"
       ],
-      "goal": "Owner 2026-12-21, side B set to $39 / $89 / $150 on 2026-12-23 (call with Des and Kate): find out whether higher prices bring in more money per couple who sees the plans page. PLANNED, NOT LAUNCHED: built and waiting for its checks and the launch time.",
+      "goal": "Owner 2026-12-21, side B set to $39 / $89 / $150 on 2026-12-23 (call with Des and Kate): find out whether higher prices bring in more money per couple who sees the plans page.",
       "primary_metric": "Revenue per eligible account that opened the plans page (gross incl. tax, first plan + upgrade + gift bought by B, minus refunds), first exposure to read date",
       "guardrail": "Refunds > 3% of B dollars; B new-member PDF opened within 1 day more than 10 points below A; B buyer rating 0.5+ lower or 2+ one-star mentioning price; 3+ price complaints; whole-site revenue under $1,900 a week two weeks running",
       "start_date": "2026-12-26",
@@ -7321,17 +7321,17 @@
       "planned_days": 56,
       "max_days": 56,
       "review_date": "2027-01-23",
-      "dates_note": "2026-12-26 is the planned start; first look 2026-12-31 (a look, not a call). The real start is when price_arm's launch time is set. Call date = start + 28 days. 2026-12-24: page code is on production (version 1497), dormant; price_arm now leaves vendor-ticked accounts and event couples on side A.",
+      "dates_note": "Starts 2026-12-26 05:00 UTC (12:00 AM Eastern): price_arm's launch time was set on 2026-12-24 05:30 UTC, so the test starts by itself; accounts created before that moment stay on side A and are not in the test. First look 2026-12-31 (a look, not a call). Call date 2027-01-23 (start + 28 days). Vendor-ticked accounts and event couples are left out of both sides. All five bar lines of the spec passed on 2026-12-24 (event-claim branch not exercised: no claim rows exist yet).",
       "design": "50/50 split of accounts created after launch. B if int(sha256('price26:<id>')[:8],16) % 100 < 50, decided server-side by Xano function price_arm and returned by auth/me.",
       "results": [],
       "decision": "",
       "owner": "Vivek",
-      "launched_by": "",
+      "launched_by": "Vivek (Des agreed 2026-12-23)",
       "tier": "money",
       "bucket": "payment_funnel",
       "in_rotation": false,
       "framework_version": 2,
-      "what_changed": "Not live. When launched: new accounts on side B see and pay $39 one week, $89 four weeks, $150 Forever (upgrade credit taken off $150). Side A and every older account unchanged.",
+      "what_changed": "From 2026-12-26 05:00 UTC, new accounts on side B see and pay $39 one week, $89 four weeks, $150 Forever (upgrade credit taken off $150). Side A and every account created before the start are unchanged. The $29 'too expensive' one-week offer is the same on both sides.",
       "links": [
         "tulletogether specs/2026-12-21-price-test-50-50.md",
         "tulletogether .claude/decisions_2026-12-19/pricing_test_dec26/DESIGN.md",
@@ -7387,7 +7387,7 @@
         "pct": 50,
         "treatment": "B ($39/$89/$150)",
         "control": "A ($35/$60/$135)",
-        "note": "Only accounts with created_at >= launch are in either arm; the generic engine split does not apply that filter, so read by hand. Forced-side and event sign-up accounts left out of the read."
+        "note": "Only accounts with created_at >= launch are in either arm; the generic engine split does not apply that filter, so read by hand. Forced-side and event sign-up accounts left out of the read. Vendor-ticked accounts and accounts with an event claim are side A and left out of the read (price_arm returns excluded)."
       },
       "rollback": "One Xano change: set $all_a = true in function price_arm (everyone sees A on next page load). Table 17 rows 201-203 and the B Stripe links can stay.",
       "risks": [
@@ -7403,7 +7403,37 @@
         "EXP-2026-11-welcome-subject",
         "EXP-2026-12-photo-first",
         "EXP-2026-12-assistant-budget-share"
-      ]
+      ],
+      "read_date": "2027-01-23",
+      "launch_lock": {
+        "hash": "f6ba6f4ff74270f0",
+        "settings": {
+          "id": "EXP-2026-12-price-anchors",
+          "type": "split",
+          "rule": "hash_pct",
+          "salt": "price26",
+          "percent": 50.0,
+          "treatment": null,
+          "hash digits": null,
+          "forced ids": [],
+          "excluded ids": [],
+          "start": "2026-12-26T00:00Z",
+          "metric": "manual",
+          "metric params": {},
+          "direction": "increase",
+          "metric wording": "revenue per plans-page viewer",
+          "read_date": "2027-01-23",
+          "read date as written": "2027-01-23",
+          "exposure": {
+            "source": "xano:table1",
+            "surfaces": [
+              "pricing"
+            ],
+            "kinds": null
+          }
+        },
+        "locked_on": "2026-12-24"
+      }
     }
   ],
   "changes": [
@@ -8458,6 +8488,20 @@
       "what": "Production publish (page version 1482 to 1497, about 04:00 UTC): vendor portal rounds 3 and 4, price-includes and guest cap, no-jump fixes, rating rules, and the price test code shipped DORMANT (every account still side A at $35 / $60 / $135). Event offer, consent form, microphone and the new locked Assistant page stay off on production.",
       "source": "weweb",
       "ref": "1497 publish; specs/2026-12-21-price-test-50-50.md"
+    },
+    {
+      "date": "2026-12-26",
+      "what": "Price test starts 05:00 UTC: accounts created from then on are split 50/50 between $35/$60/$135 and $39/$89/$150 (launch time set in Xano price_arm on 2026-12-24).",
+      "affects": [
+        "EXP-2026-11-pdf-limit-soft-redirect",
+        "EXP-2026-12-planner-members-only",
+        "EXP-2026-12-assistant-forever-only",
+        "EXP-2026-11-welcome-subject",
+        "EXP-2026-12-photo-first",
+        "EXP-2026-12-assistant-budget-share"
+      ],
+      "source": "xano",
+      "ref": "fn172 price_arm"
     }
   ]
 }
