@@ -8502,6 +8502,15 @@
       ],
       "source": "xano",
       "ref": "fn172 price_arm"
+    },
+    {
+      "date": "2026-12-24",
+      "what": "WeWeb production publish, page version 1498 (about 06:05 UTC): Mixpanel now receives each signed-in account's price-test side, creation time and vendor flag (super and profile properties; also on pricing_page_viewed). No change to what couples see. Known limit: Log Out does not clear Mixpanel, so read the price test from pricing_page_viewed and the account's own side, not from log-in or sign-up events.",
+      "affects": [
+        "EXP-2026-12-price-anchors"
+      ],
+      "source": "weweb",
+      "ref": "cacheVersion 1498"
     }
   ]
 }
