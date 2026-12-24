@@ -7304,6 +7304,106 @@
       "risks": [
         "Couples may answer 'too expensive' to get the cheaper week."
       ]
+    },
+    {
+      "id": "EXP-2026-12-price-anchors",
+      "category": "Pricing & payments",
+      "name": "Price test 50/50: $35 / $60 / $135 (A) against $39 / $89 / $150 (B) for new accounts",
+      "status": "planned",
+      "themes": [
+        "pricing"
+      ],
+      "goal": "Owner 2026-12-21, side B set to $39 / $89 / $150 on 2026-12-23 (call with Des and Kate): find out whether higher prices bring in more money per couple who sees the plans page. PLANNED, NOT LAUNCHED: built and waiting for its checks and the launch time.",
+      "primary_metric": "Revenue per eligible account that opened the plans page (gross incl. tax, first plan + upgrade + gift bought by B, minus refunds), first exposure to read date",
+      "guardrail": "Refunds > 3% of B dollars; B new-member PDF opened within 1 day more than 10 points below A; B buyer rating 0.5+ lower or 2+ one-star mentioning price; 3+ price complaints; whole-site revenue under $1,900 a week two weeks running",
+      "start_date": "2026-12-26",
+      "end_date": null,
+      "planned_days": 56,
+      "max_days": 56,
+      "review_date": "2027-01-23",
+      "dates_note": "2026-12-26 is the planned start; first look 2026-12-31 (a look, not a call). The real start is when price_arm's launch time is set. Call date = start + 28 days.",
+      "design": "50/50 split of accounts created after launch. B if int(sha256('price26:<id>')[:8],16) % 100 < 50, decided server-side by Xano function price_arm and returned by auth/me.",
+      "results": [],
+      "decision": "",
+      "owner": "Vivek",
+      "launched_by": "",
+      "tier": "money",
+      "bucket": "payment_funnel",
+      "in_rotation": false,
+      "framework_version": 2,
+      "what_changed": "Not live. When launched: new accounts on side B see and pay $39 one week, $89 four weeks, $150 Forever (upgrade credit taken off $150). Side A and every older account unchanged.",
+      "links": [
+        "tulletogether specs/2026-12-21-price-test-50-50.md",
+        "tulletogether .claude/decisions_2026-12-19/pricing_test_dec26/DESIGN.md",
+        "tulletogether .claude/decisions_2026-12-21/run/price-test-50-50/REPORT.md"
+      ],
+      "surfaces": [
+        "weweb:pricing",
+        "weweb:popups",
+        "weweb:discovery",
+        "xano:fn63",
+        "xano:auth/me",
+        "stripe:payment-links"
+      ],
+      "audience": {
+        "segment": "accounts created on or after launch that open the plans page; internal accounts and event sign-ups (utm_medium=event) left out of the read",
+        "est_daily_exposed": 48,
+        "est_note": "about 160-175 new eligible plans-page viewers per side per week (12-19 pull: 1,508 viewers in 30 days, all accounts). Real payments: 29 a week on average over the last 8 weeks, range 17-41 (table 16 pulled 2026-12-22, internal and 'database' rows removed). Upper estimate of exposure, because only new accounts enter."
+      },
+      "hypothesis": "If new couples are offered $39 / $89 / $150 instead of $35 / $60 / $135, then revenue per plans-page viewer rises, because the share paying falls by less than the price rises.",
+      "tests": "Does side B bring in more money per plans-page viewer than side A?",
+      "metric": {
+        "key": "manual",
+        "label": "revenue per plans-page viewer",
+        "direction": "increase",
+        "baseline": 5.15,
+        "baseline_note": "$5.15, standard deviation about $23, 6.2% pay (12-19 pull)",
+        "mde_rel": 0.3
+      },
+      "guardrails": [
+        {
+          "key": "purchases_per_day",
+          "label": "purchases a day, whole site",
+          "max_drop_rel": 0.35
+        }
+      ],
+      "decision_rule": {
+        "ship_p": 0.95,
+        "stop_p": 0.1,
+        "owner_rule": "Fixed now. Stop rules only until day 28. Safety stop: after 7 full days switch everyone to A if B revenue from eligible viewers is under half of A's; stop at once on any price leak, checkout failure, or 3+ price complaints. Day 28: switch all to B if >= 95% chance B is ahead; back to A if >= 90% chance B is behind. Otherwise read again at day 56; if still neither, 'not callable', owner decides, default today's prices."
+      },
+      "exposure": {
+        "source": "xano:table1",
+        "surfaces": [
+          "pricing"
+        ]
+      },
+      "sample_note": "Per side, to detect a lift in revenue per viewer with 80% power, two-sided 5%: +10% 31,700 viewers, +15% 14,100, +20% 7,900, +30% 3,500. At about 170 new viewers per side per week that is about 186, 83, 46 and 21 weeks. VOLUME CANNOT SUPPORT a proof at 56 days (about 1,360 per side). What 8 weeks can do (resampling, chance B looks ahead): no true difference 50%, +15% 79%, -15% 17%, +30% 94%. So only a large difference will be called; the likeliest result for a small one is 'not callable'.",
+      "reporting": "manual",
+      "assignment": {
+        "type": "split",
+        "rule": "hash_pct",
+        "salt": "price26",
+        "pct": 50,
+        "treatment": "B ($39/$89/$150)",
+        "control": "A ($35/$60/$135)",
+        "note": "Only accounts with created_at >= launch are in either arm; the generic engine split does not apply that filter, so read by hand. Forced-side and event sign-up accounts left out of the read."
+      },
+      "rollback": "One Xano change: set $all_a = true in function price_arm (everyone sees A on next page load). Table 17 rows 201-203 and the B Stripe links can stay.",
+      "risks": [
+        "One account per person is not guaranteed: a second account can land on the other side",
+        "Couples comparing prices with each other",
+        "Holiday and engagement-season swings",
+        "The flat $29 one-week 'too expensive' offer is the same on both sides unless the owner changes it"
+      ],
+      "confounds_noted": [
+        "EXP-2026-11-pdf-limit-soft-redirect (sends couples to the plans page)",
+        "EXP-2026-12-planner-members-only (read 2027-01-04, payments per day: B changes it)",
+        "EXP-2026-12-assistant-forever-only (read 12-28, Forever buys)",
+        "EXP-2026-11-welcome-subject",
+        "EXP-2026-12-photo-first",
+        "EXP-2026-12-assistant-budget-share"
+      ]
     }
   ],
   "changes": [
