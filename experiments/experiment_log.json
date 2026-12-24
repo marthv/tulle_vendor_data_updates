@@ -7434,6 +7434,89 @@
         },
         "locked_on": "2026-12-24"
       }
+    },
+    {
+      "id": "EXP-2027-01-event-qr-offer",
+      "category": "Pricing & payments",
+      "name": "Event QR offer: Forever $99 / 4 weeks $50 for couples who scan at the DC and Chicago expos",
+      "status": "live",
+      "framework_version": 2,
+      "owner": "Vivek",
+      "launched_by": "Claude Code",
+      "tier": "money",
+      "bucket": "payment_funnel",
+      "in_rotation": false,
+      "themes": [
+        "pricing",
+        "events",
+        "onboarding"
+      ],
+      "tldr": "A shipped event offer, not an A/B test: no control group. Couples who scan an event QR code and sign up see Forever at $99 and 4 weeks at $50 until the event ends, plus a shorter onboarding. Nothing shows before each event's window opens.",
+      "what_changed": "Production publish 2026-12-24 switched the event offer on in the app; both event rows are enabled in Xano but dormant until their windows: DC Wedding Expo 2027-01-03 05:00 UTC to 2027-01-06 04:59 UTC, Chicago Open House 2027-01-16 05:00 UTC to 2027-01-19 04:59 UTC. A scan is kept on the browser (three copies) and claimed at sign-in; any account signing in on a browser holding a scan claims. Claimed accounts see every pay button at the event price (Stripe Checkout Session, not the payment links), struck-through list price with 'save $36' / 'save $10', a short onboarding, and an event line on sign-up. Caps: 500 claims and 150 purchases per event. Claimed accounts stay on side A of the price test.",
+      "surfaces": [
+        "weweb:signup",
+        "weweb:discovery",
+        "weweb:pricing",
+        "xano:event",
+        "stripe"
+      ],
+      "audience": {
+        "segment": "couples who scan an event QR code at the DC Wedding Expo or Chicago Open House and sign up or sign in",
+        "est_daily_exposed": 0,
+        "est_note": "Unknown before the first event; zero outside the two event windows. Capped at 500 claims per event."
+      },
+      "hypothesis": "If couples who meet Tulle at an expo get a lower event price and a shorter path to their first venue prices, then a larger share of them pay than normal new sign-ups, because the offer is time-limited and they arrive with intent.",
+      "tests": "Not against a control. It can show how many event sign-ups claim and how many of them buy, set loosely beside normal new-account pay rates.",
+      "goal": "Read at 3 and 14 days after each event (spec). No numeric pass bar was set.",
+      "primary_metric": "Buyers among accounts with an event claim (manual read from the claim table and the payment log)",
+      "guardrail": "No list-price charge to a claimed account; no event price to an account without a claim",
+      "metric": {
+        "key": "manual",
+        "params": {},
+        "direction": "increase",
+        "baseline": 0.069,
+        "baseline_note": "Not like-for-like: plans-page viewers who paid within 7 days, 84 of 1,215, 2026-11-22 to 2026-12-14 (Mixpanel). Event sign-ups are a different audience.",
+        "mde_rel": 1.0,
+        "label": "buyers among accounts with an event claim"
+      },
+      "guardrails": [
+        {
+          "key": "purchases_per_day",
+          "label": "purchases per day",
+          "params": {},
+          "max_drop_rel": 0.25
+        }
+      ],
+      "assignment": {
+        "type": "rollout",
+        "note": "Everyone who scans a valid event code inside the window and signs in gets it. No control group. Claimed accounts are forced to side A of the price test (Xano price_arm)."
+      },
+      "design": "pre/post",
+      "start_date": "2027-01-03",
+      "planned_days": 30,
+      "max_days": 45,
+      "review_date": "2027-01-08",
+      "end_date": null,
+      "dates_note": "App switch published 2026-12-24 (about 17:30 UTC); nothing shows until 2027-01-03. Reads: DC 2027-01-08 and 2027-01-19; Chicago 2027-01-21 and 2027-02-01.",
+      "reporting": "manual",
+      "rollback": "Before any claims: set enabled to false on both event rows in Xano. After claims exist do NOT switch a row off (claimed couples would see plans with no price, known trap 2026-12-23); let the window end. App switch: LIVE_ON_PRODUCTION back to false in the TT Event Sync workflow and publish.",
+      "links": [
+        "tulletogether specs/2026-12-22-event-qr-signup.md",
+        "tulletogether .claude/decisions_2026-12-21/run/event-qr-build/checks/INDEPENDENT_CHECK_2026-12-24.md"
+      ],
+      "results": [],
+      "stat_sig": "not computed",
+      "decision": "",
+      "outcome": null,
+      "decided_on": null,
+      "confounds_noted": [
+        "Runs during the 50/50 price test (starts 2026-12-26); claimed accounts are held on side A.",
+        "Event sign-ups are not comparable to organic sign-ups."
+      ],
+      "risks": [
+        "A forwarded event link works for anyone inside the window (capped at 500 claims per event).",
+        "Android and existing-account path not yet checked on a real phone as of 2026-12-24."
+      ]
     }
   ],
   "changes": [
@@ -8511,6 +8594,19 @@
       ],
       "source": "weweb",
       "ref": "cacheVersion 1498"
+    },
+    {
+      "date": "2026-12-24",
+      "what": "WeWeb production publish (about 17:30 UTC). For all couples: sign-up form field labels darker, legal line now 'By continuing, you agree to our Terms, Privacy Policy and Cookie Policy.', Contact Us moved to the bottom, and a fix so a second sign-up in the same tab no longer shows an empty form. Event QR offer switched on in the app (dormant until 2027-01-03). Texting consent fields stay off on production.",
+      "affects": [
+        "EXP-2026-11-welcome-subject",
+        "EXP-2026-12-photo-first",
+        "EXP-2026-12-planner-members-only",
+        "EXP-2026-12-price-anchors",
+        "EXP-2027-01-event-qr-offer"
+      ],
+      "source": "weweb",
+      "ref": "production publish 2026-12-24 ~17:30 UTC"
     }
   ]
 }
