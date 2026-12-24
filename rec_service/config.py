@@ -287,6 +287,9 @@ ASSISTANT_UNPAID_ACCESS = os.environ.get("REC_ASSISTANT_UNPAID_ACCESS", "refuse"
 # Second, independent switch (owner 2026-12-13): a couple with no active access gets NOTHING from the Assistant (a locked
 # card, reason assistant_members_only). Needs no cutoff. Default 0 = today's free limited Assistant (its code stays).
 ASSISTANT_MEMBERS_ONLY = os.environ.get("REC_ASSISTANT_MEMBERS_ONLY", "0") == "1"
+# REC_VENDOR_YEAR_ASSISTANT=1 (owner 2026-12-14): a vendor-year holder (Wedding_Vendor true, access in the future, latest payment-log
+# row Type "52 weeks") counts as entitled to Tulle Assistant under the Forever-only switch. Default off = no change.
+VENDOR_YEAR_ASSISTANT = os.environ.get("REC_VENDOR_YEAR_ASSISTANT", "0") == "1"
 # Accounts that always keep the Assistant (internal / test accounts), comma-separated Xano user ids.
 ASSISTANT_ALWAYS_USER_IDS = _int_set(os.environ.get("REC_ASSISTANT_ALWAYS_USER_IDS", ""))
 # Who can upload a quote / contract / screenshot and ask about it. Owner 2026-11-14: open to EVERYONE for now to
