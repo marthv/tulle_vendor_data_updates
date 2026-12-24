@@ -7517,6 +7517,125 @@
         "A forwarded event link works for anyone inside the window (capped at 500 claims per event).",
         "Android and existing-account path not yet checked on a real phone as of 2026-12-24."
       ]
+    },
+    {
+      "id": "EXP-2026-12-signup-consent",
+      "category": "Onboarding",
+      "name": "Sign-up form: optional mobile number with a texting checkbox vs the form without it",
+      "status": "live",
+      "framework_version": 2,
+      "owner": "Vivek",
+      "launched_by": "Claude Code",
+      "tier": "ux",
+      "bucket": "onboarding",
+      "in_rotation": true,
+      "themes": [
+        "onboarding",
+        "sign-up",
+        "sms consent"
+      ],
+      "tldr": "50/50 by browser on the sign-up page. Test half sees an optional mobile number and an unticked 'Text me pricing tips and offers' box; control half sees the form without them. Question: does asking cost sign-ups? No texts are sent to anyone. First look 2026-12-26, revert rule read 2027-01-07.",
+      "what_changed": "Production publish 2026-12-24 (about 21:00 UTC) set the one switch (WeWeb variable signupConsentLive) to true. Test half of new browsers on Sign Up: field 'Mobile number' (placeholder 'Enter your mobile (optional)'), an unticked box 'Text me pricing tips and offers' and a carrier line under it; a ticked box needs a valid number. Google sign-ups in the test half are asked on the first onboarding screen instead (ww-planner-chat db56233). Control half: the form without those fields. Consent is stored in Xano table signup_consent (number, tick, time, exact wording, wording version sms-2026-12-24) by POST user/signup_consent. There is no email tick box. Nothing is sent to Brevo and no text is sent.",
+      "surfaces": [
+        "weweb:signup",
+        "ww-planner-chat:onboarding",
+        "xano:user/signup_consent"
+      ],
+      "audience": {
+        "segment": "new browsers that open the Sign Up page on production (tulletogether.app)",
+        "est_daily_exposed": 136,
+        "est_note": "Estimate: 1,236 sign-ups in 2026-12-10..12-23 (442 email, 794 Google) at about 65% of page visitors signing up = about 136 visitors a day, about 68 per half. Christmas week may run lower."
+      },
+      "hypothesis": "If the sign-up form asks for an optional mobile number with a texting checkbox, then the share of sign-up page visitors who create an account stays within 7 points of the form without it, because the field is optional and unticked, and we gain a recorded, dated, worded consent to text.",
+      "tests": "Does asking for an optional mobile number on sign-up lose sign-ups?",
+      "goal": "Keep the field if the test half's sign-up rate is less than 7 points below control at two weeks; otherwise remove it. Owner 2026-12-24.",
+      "primary_metric": "Share of people who saw the sign-up page that created an account within 1 day, by half. Mixpanel: signup_consent_exposed (host contains tulletogether.app) then signed_up, split by arm.",
+      "guardrail": "Wording version 'unrecognised' rows in signup_consent; a 50/50 split that drifts.",
+      "metric": {
+        "key": "manual",
+        "params": {},
+        "direction": "increase",
+        "baseline": 0.65,
+        "baseline_note": "63% to 67% of sign-up page visitors created an account, 2026-11-24..12-23 (Mixpanel, measured 2026-12-24; the page event used then is not the same event as signup_consent_exposed, so compare the two halves with each other, not with this figure).",
+        "mde_rel": 0.108,
+        "label": "sign-up page visitors who create an account"
+      },
+      "guardrails": [],
+      "exposure": {
+        "source": "mixpanel:signup_consent_exposed",
+        "surfaces": [
+          "signup"
+        ],
+        "note": "Fired once per page load when the form first paints, property arm = test|control, at = first_paint, host. Super property signup_consent_arm rides on signed_up."
+      },
+      "assignment": {
+        "type": "split",
+        "rule": "hash_pct",
+        "salt": "tt_consent_arm",
+        "pct": 50,
+        "treatment": "test (mobile number + texting checkbox)",
+        "control": "control (form without them)",
+        "note": "NOT a hash of the account id. The real rule is random per browser: Math.random() < 0.5 on the first visit to Sign Up, kept in localStorage tt_consent_arm. 'hash_pct' is written here only because the registry accepts two rule names; the engine's split must not be used. Read by hand from Mixpanel, split by the event property arm. A person on two browsers can land in both halves."
+      },
+      "design": "50/50 split by browser on the Sign Up page (localStorage tt_consent_arm). Production only; staging always runs it and is left out of the read.",
+      "start_date": "2026-12-24",
+      "planned_days": 14,
+      "max_days": 28,
+      "review_date": "2026-12-26",
+      "end_date": null,
+      "dates_note": "Owner 2026-12-24: first look and a call after about 2 days (2026-12-26). Two days is about 135 visitors per half (estimate), enough to see only a gap of roughly 12 points or more. The agreed revert rule is read at two weeks, 2027-01-07.",
+      "reporting": "manual",
+      "rollback": "Set WeWeb variable signupConsentLive (008dffc3) default to false and publish production. The fields disappear for everyone; rows already saved stay in Xano.",
+      "links": [
+        "tulletogether specs/2026-12-21-signup-contact-consent.md",
+        "tulletogether .claude/decisions_2026-12-21/run/signup-consent/BASELINE_AND_STORAGE_2026-12-24.md",
+        "tulletogether .claude/decisions_2026-12-21/run/signup-consent/STAGING_CHECK_SWITCH_ON_2026-12-24.md",
+        "https://mixpanel.com/project/3963130/app/boards#id=11722684"
+      ],
+      "results": [],
+      "stat_sig": "not computed",
+      "decision": "",
+      "outcome": null,
+      "decided_on": null,
+      "confounds_noted": [
+        "Christmas week traffic.",
+        "50/50 price test starts 2026-12-26 for new accounts; it sits after sign-up and is split independently, so it should fall evenly on both halves.",
+        "Event QR sign-ups (2027-01-03..05 and 01-16..18) land on the same page."
+      ],
+      "risks": [
+        "Not checked before launch: a real phone or Safari, a completed real Google sign-in with the onboarding consent screen, arrival of production events in Mixpanel (first production events not yet seen when this was logged).",
+        "Test half only: a tap on the email Sign up button within about 5 seconds of page load waits 4 to 5 seconds.",
+        "Terms and Privacy pages have no SMS section yet; needed before any text is sent."
+      ],
+      "launch_lock": {
+        "hash": "a23420d432a2fb8b",
+        "settings": {
+          "id": "EXP-2026-12-signup-consent",
+          "type": "split",
+          "rule": "hash_pct",
+          "salt": "tt_consent_arm",
+          "percent": 50.0,
+          "treatment": null,
+          "hash digits": null,
+          "forced ids": [],
+          "excluded ids": [],
+          "start": "2026-12-24T00:00Z",
+          "metric": "manual",
+          "metric params": {},
+          "direction": "increase",
+          "metric wording": "sign-up page visitors who create an account",
+          "read_date": "2027-01-07",
+          "read date as written": "2026-12-26",
+          "exposure": {
+            "source": "mixpanel:signup_consent_exposed",
+            "surfaces": [
+              "signup"
+            ],
+            "kinds": null
+          }
+        },
+        "locked_on": "2026-12-24"
+      }
     }
   ],
   "changes": [
@@ -8607,6 +8726,19 @@
       ],
       "source": "weweb",
       "ref": "production publish 2026-12-24 ~17:30 UTC"
+    },
+    {
+      "date": "2026-12-24",
+      "what": "WeWeb production publish (about 21:00 UTC): sign-up consent test switched on. Half of new browsers on the Sign Up page see an optional mobile number and a texting checkbox; Google sign-ups in that half are asked on the first onboarding screen. No texts sent.",
+      "affects": [
+        "EXP-2026-12-signup-consent",
+        "EXP-2026-11-welcome-subject",
+        "EXP-2026-12-photo-first",
+        "EXP-2026-12-price-anchors",
+        "EXP-2027-01-event-qr-offer"
+      ],
+      "source": "weweb",
+      "ref": "production publish 2026-12-24 ~21:00 UTC"
     }
   ]
 }
