@@ -7321,7 +7321,7 @@
       "planned_days": 56,
       "max_days": 56,
       "review_date": "2027-01-23",
-      "dates_note": "2026-12-26 is the planned start; first look 2026-12-31 (a look, not a call). The real start is when price_arm's launch time is set. Call date = start + 28 days.",
+      "dates_note": "2026-12-26 is the planned start; first look 2026-12-31 (a look, not a call). The real start is when price_arm's launch time is set. Call date = start + 28 days. 2026-12-24: page code is on production (version 1497), dormant; price_arm now leaves vendor-ticked accounts and event couples on side A.",
       "design": "50/50 split of accounts created after launch. B if int(sha256('price26:<id>')[:8],16) % 100 < 50, decided server-side by Xano function price_arm and returned by auth/me.",
       "results": [],
       "decision": "",
@@ -8451,6 +8451,13 @@
       "affects": [
         "EXP-2026-12-assistant-budget-share"
       ]
+    },
+    {
+      "date": "2026-12-24",
+      "end_date": null,
+      "what": "Production publish (page version 1482 to 1497, about 04:00 UTC): vendor portal rounds 3 and 4, price-includes and guest cap, no-jump fixes, rating rules, and the price test code shipped DORMANT (every account still side A at $35 / $60 / $135). Event offer, consent form, microphone and the new locked Assistant page stay off on production.",
+      "source": "weweb",
+      "ref": "1497 publish; specs/2026-12-21-price-test-50-50.md"
     }
   ]
 }
