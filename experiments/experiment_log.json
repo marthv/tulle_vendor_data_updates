@@ -7499,7 +7499,7 @@
       "end_date": null,
       "dates_note": "App switch published 2026-12-24 (about 17:30 UTC); nothing shows until 2027-01-03. Reads: DC 2027-01-08 and 2027-01-19; Chicago 2027-01-21 and 2027-02-01.",
       "reporting": "manual",
-      "rollback": "Before any claims: set enabled to false on both event rows in Xano. After claims exist do NOT switch a row off (claimed couples would see plans with no price, known trap 2026-12-23); let the window end. App switch: LIVE_ON_PRODUCTION back to false in the TT Event Sync workflow and publish.",
+      "rollback": "Set enabled to false on the event row in Xano (table 98). Safe after claims too since the 2026-12-24 fix: claimed couples go back to list prices with working buttons in under 2 s (independent check on staging with the test row; real rows not exercised). App switch: LIVE_ON_PRODUCTION back to false in the TT Event Sync workflow and publish.",
       "links": [
         "tulletogether specs/2026-12-22-event-qr-signup.md",
         "tulletogether .claude/decisions_2026-12-21/run/event-qr-build/checks/INDEPENDENT_CHECK_2026-12-24.md"
@@ -8739,6 +8739,15 @@
       ],
       "source": "weweb",
       "ref": "production publish 2026-12-24 ~21:00 UTC"
+    },
+    {
+      "date": "2026-12-24",
+      "what": "WeWeb production publish (late evening UTC): event QR fixes. The short expo onboarding now shows only after the server says the event is open (a scan before the window opens gets the normal onboarding); a claimed couple whose event is switched off or ended gets list prices and the normal onboarding; the discount popup button is hidden for event couples. No change for couples without an event scan.",
+      "affects": [
+        "EXP-2027-01-event-qr-offer"
+      ],
+      "source": "weweb",
+      "ref": "production publish 2026-12-24, after staging 1508 check"
     }
   ]
 }
