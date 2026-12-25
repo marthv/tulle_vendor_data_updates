@@ -6818,7 +6818,7 @@
       "id": "EXP-2026-12-planner-members-only",
       "category": "Pricing & payments",
       "name": "AI Assistant for members only: free couples see a landing card with a demo and View Plans",
-      "status": "live",
+      "status": "shelved",
       "themes": [
         "planner",
         "paywall"
@@ -6837,7 +6837,9 @@
           "note": "Marked live. Verified 2026-12-07 05:15 UTC from www.tulletogether.app and tulletogether.app page data: the /planner page carries the landing card with both demo GIF files; Discovery carries the phone title fix. Seen rendered on STAGING only (same build): free card on desktop. UNVERIFIED in production: rendered pages, and that every other Assistant entry point is hidden for a free couple (last checked on staging 2026-12-01). Known fault at launch: on phones the card loads the larger desktop GIF, not the phone one; fixed in the editor, needs one more publish."
         }
       ],
-      "decision": "",
+      "decision": "Owner call 2026-12-25 (chat, on the list of tests running from 12-26): \"we can shelve this\". Shelved with no read-out; nothing live changes. Note from the session that logged it: who can use the Assistant has been set by the Forever-only switch since 2026-12-14, so this before/after read no longer measures what is live.",
+      "outcome": "shelved",
+      "decided_on": "2026-12-25",
       "owner": "Vivek",
       "launched_by": "Claude Code",
       "tier": "money",
@@ -7050,7 +7052,7 @@
       "id": "EXP-2026-12-assistant-forever-only",
       "category": "Pricing & payments",
       "name": "Tulle Assistant for Forever couples only (REC_ASSISTANT_FOREVER_ONLY)",
-      "status": "live",
+      "status": "shipped",
       "framework_version": 2,
       "owner": "Vivek",
       "launched_by": "Claude Code",
@@ -7117,7 +7119,9 @@
           "note": "Marked live. Start-up log confirmed members_only=True forever_only_active=True unpaid_access=refuse (per coordinator). No outcome numbers yet. Plan-doc figures are from one unverified read."
         }
       ],
-      "decision": "",
+      "decision": "Owner call 2026-12-25 (chat, on the list of tests running from 12-26): \"the answer is yes\". The Assistant stays for Forever couples only. Closed as kept without a statistical verdict: the read was before/after with no holdout and confounded (pay-later, Assistant V2, the members-only change). The planned reads on 12-28, 01-11 and 02-08 are not owed.",
+      "outcome": "shipped",
+      "decided_on": "2026-12-25",
       "exposure": {
         "source": "xano:table1",
         "surfaces": [
