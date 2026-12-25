@@ -8748,6 +8748,39 @@
       ],
       "source": "weweb",
       "ref": "production publish 2026-12-24, after staging 1508 check"
+    },
+    {
+      "date": "2026-12-25",
+      "what": "Vendor one-year plan live on production (WeWeb page version 1513, first seen live 04:56 UTC; rec-engine switch REC_VENDOR_YEAR_ASSISTANT set 04:31 UTC). A wedding-vendor account created from 2026-12-25 04:35 UTC with no Forever sees one plan, one year for $135, in place of Forever; a vendor in a paid year does not see the Add Time buttons. Couples and existing accounts see no change. Vendors are left out of both sides of the price test and reported separately. No by-hand test purchase was made before launch (owner's call); the first real payment is to be read back from the payment log and Stripe.",
+      "affects": [
+        "EXP-2026-12-price-anchors",
+        "EXP-2026-12-planner-members-only",
+        "EXP-2026-12-assistant-forever-only"
+      ],
+      "source": "weweb",
+      "ref": "tulletogether specs/2026-12-23-vendor-forever-one-year.md; formula ttVendorCapped; payment link arm vendor_1y_135"
+    },
+    {
+      "date": "2026-12-14",
+      "what": "Logged late (owner's board answer 2026-12-25): pay-later (Afterpay, Affirm, Klarna) appeared on the Forever payment link the same day the Assistant became Forever-only. It sits under every money read since 12-14. Source is the 12-21 and 12-24 readout reports, not a fresh read of Stripe's history.",
+      "affects": [
+        "EXP-2026-12-price-anchors",
+        "EXP-2026-12-planner-members-only",
+        "EXP-2026-12-assistant-forever-only"
+      ],
+      "source": "stripe",
+      "ref": "tulletogether .claude/decisions_2026-12-21/run/experiment-readouts/REPORT.md item 14; board card s5-d8"
+    },
+    {
+      "date": "2026-12-14",
+      "what": "Logged late (owner's board answer 2026-12-25): Forever was moved to the top of the plans page on phones. No split, so before/after only: Forever share of phone payments 7 of 16 (12-14 to 12-21) against 16 of 50 in the 28 days before, too few to judge, and the share rose on desktop too. Kept; no verdict claimed.",
+      "affects": [
+        "EXP-2026-12-price-anchors",
+        "EXP-2026-12-planner-members-only",
+        "EXP-2026-12-assistant-forever-only"
+      ],
+      "source": "weweb",
+      "ref": "tulletogether .claude/decisions_2026-12-21/run/experiment-readouts/REPORT.md, section 'Forever first on phones'; board card s5-d8"
     }
   ]
 }
