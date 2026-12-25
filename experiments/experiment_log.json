@@ -7653,7 +7653,7 @@
       "planned_days": 28,
       "max_days": 56,
       "review_date": "2027-01-30",
-      "dates_note": "PLANNED, not built. Logged 2026-12-25 at the owner's request. Start date is a placeholder: the first day the staging bar passes and the owner publishes. Runs beside the price test (owner 2026-12-25). Layout A (three rows) picked by the owner 2026-12-25. The calling rule below is drafted and waits for the owner's confirmation. Whole weeks only.",
+      "dates_note": "PLANNED, not built. Logged 2026-12-25 at the owner's request. Start date is a placeholder: the first day the staging bar passes and the owner publishes. Runs beside the price test (owner 2026-12-25). Layout A (three rows) picked by the owner 2026-12-25. The calling rule below was confirmed by the owner 2026-12-25. Layout A is built as in the mock-up (price and pay button in the rows and on the cards below). Whole weeks only.",
       "design": "50/50 split of signed-in accounts that would see the three standard plan cards on a phone (vendor, event-claim and upgrade-offer accounts see today's page and are left out). New layout if int(sha256('planslayout27:<id>')[:8],16) % 100 < 50. Independent of the price test's salt (price26). Where the rule is computed is decided in the spec's slice 2.",
       "results": [],
       "decision": "",
