@@ -6584,7 +6584,7 @@
       "id": "EXP-2026-12-photo-first",
       "category": "Assistant",
       "name": "Planner: photo-first answers (bigger photo, one short line, one labelled price line for members)",
-      "status": "live",
+      "status": "shipped",
       "framework_version": 2,
       "owner": "Vivek",
       "launched_by": null,
@@ -6689,9 +6689,9 @@
           "note": "Status corrected planned -> live and start_date set to an approximate 2026-11-28 from event evidence (read 2026-12-13/14, not independently verified; Mixpanel figures include internal accounts). Before/after is dirty: free couples left the Assistant 12-07 and Assistant V2 went live 12-13."
         }
       ],
-      "decision": "",
-      "decided_on": null,
-      "outcome": null,
+      "decision": "Owner call 2026-12-24 (research board, s5-d4): closed as kept. Before/after only, no lift claimed. Paying couples opening a pricing PDF within 24 hours of using the Assistant: 16 of 51 before, 17 of 47 after (stop line was a fall of 16 points; not crossed). Photo-first answers stay on. Learning: a before/after on about 50 accounts a side can clear a stop line but cannot show a lift.",
+      "decided_on": "2026-12-24",
+      "outcome": "shipped",
       "spec_gaps": [],
       "links": [
         "tulletogether .claude/ops_2026-11-25/DECISIONS.md T4-7, T0-51..56",
@@ -6711,7 +6711,7 @@
       "id": "EXP-2026-11-mobile-filter-chips",
       "category": "Search & Discovery",
       "name": "Mobile Discovery: filter chips under the search pill",
-      "status": "live",
+      "status": "shelved",
       "framework_version": 2,
       "owner": "Vivek",
       "launched_by": null,
@@ -6806,9 +6806,9 @@
           "note": "Marked live. Verified live 2026-11-29 15:48 UTC from tulletogether.app: main-B-ms2tJR.js and the page HTML Last-Modified Sat 2026-11-28 22:24:46 UTC (that is the publish time used here), page data cacheVersion 1408. Evidence: Discovery page data (0d69d71b) has 'Mobile Filter Chip Row' (ae78e022, rendered on mobile only) with chips Location, Guests, Venue type, Saved, All filters, and the discovery_filter_chip_tapped tracking code. UNVERIFIED: phone rendering, tap behaviour, and that events reach Mixpanel."
         }
       ],
-      "decision": "",
-      "decided_on": null,
-      "outcome": null,
+      "decision": "Owner call 2026-12-24 (research board, s5-d3): closed as ended by an owner design decision, no verdict. The chip row left phones with the 2026-12-07 publish (Discovery layout option B, chosen 2026-12-01); no chip event on any day since. While live on phones, 166 people applied a filter from a chip in 9 days (11-28 to 12-06), nearly all Location. The phone Filters button that replaced it is in daily use. Learning: a layout decision ended the test before its read; log the end date when a surface is removed.",
+      "decided_on": "2026-12-24",
+      "outcome": "shelved",
       "spec_gaps": [],
       "links": [
         "tulletogether mobile Discovery filter chips (WeWeb, 2026-11-28 publish)"
@@ -7225,7 +7225,7 @@
       "id": "EXP-2026-12-too-expensive-1week-29",
       "category": "Paywall & PDF limit",
       "name": "'Too expensive' answer: flat $29 for 1 week (replaces the 60% Forever and 20% 4-week offers)",
-      "status": "live",
+      "status": "shipped",
       "framework_version": 2,
       "owner": "Vivek",
       "launched_by": "Claude Code",
@@ -7294,9 +7294,9 @@
         }
       ],
       "stat_sig": "not computed",
-      "decision": "",
-      "outcome": null,
-      "decided_on": null,
+      "decision": "Owner call 2026-12-24 (research board, s5-d5): closed as kept with no verdict; the offer stays exactly as it is through the price test. Shown to 3 couples on the live site 12-14 to 12-24, bought by none; at that pace about 30 couples see it in roughly 3 months (estimate), so no verdict is reachable. The 2027-01-14 date stays as a count of who was shown and who bought, not a keep-or-drop call. Learning: an offer reached by 3 couples in 10 days cannot be tested; count it, do not call it.",
+      "outcome": "shipped",
+      "decided_on": "2026-12-24",
       "confounds_noted": [
         "The offer it replaced was different (deeper discount, emailed code), so before/after is not like-for-like.",
         "Location pricing ended 2026-12-22 (changes[])."
