@@ -6967,7 +6967,7 @@
       "id": "EXP-2026-12-assistant-venue-lookup-fix",
       "category": "Assistant",
       "name": "Assistant venue-name lookup fix: find the venue a couple names (REC_LOOKUP_NAME_FIXES)",
-      "status": "live",
+      "status": "shipped",
       "framework_version": 2,
       "owner": "Vivek",
       "launched_by": "Claude Code",
@@ -7036,7 +7036,9 @@
           "note": "Pre-launch and first live check numbers are in goal. One read, not yet a before/after. Source: coordinator brief 2026-12-14; not independently verified."
         }
       ],
-      "decision": "",
+      "decision": "Owner call 2026-12-25 (chat): \"Close the two Assistant fixes as kept now.\" Closed as kept with no read-out; the switch stays on and nothing live changes. It was a fix measured before/after with no holdout, on volume too small to prove much; the 12-28 read is not owed.",
+      "outcome": "shipped",
+      "decided_on": "2026-12-25",
       "exposure": {
         "source": "xano:table79",
         "surfaces": [
@@ -7148,7 +7150,7 @@
       "id": "EXP-2026-12-assistant-budget-share",
       "category": "Assistant",
       "name": "Tulle Assistant: split a total budget into a venue share, use the stated guest count, ask one context question",
-      "status": "live",
+      "status": "shipped",
       "framework_version": 2,
       "owner": "Vivek",
       "launched_by": "Claude Code",
@@ -7217,7 +7219,9 @@
           "note": "Five live questions on the test account after switch-on: four as expected (all-in halved and said so; bare amount halved and said so; stated guests and venue-plus-food budget used as given; New York City only). The vague first message is inconclusive: no 'which part of California' question, and the account's saved budget and guest count were used. The start-up log line was not checked."
         }
       ],
-      "decision": "",
+      "decision": "Owner call 2026-12-25 (chat): \"Close the two Assistant fixes as kept now.\" Closed as kept with no read-out; the switch stays on and nothing live changes. It was a fix measured before/after with no holdout, on volume too small to prove much; the 12-28 read is not owed.",
+      "outcome": "shipped",
+      "decided_on": "2026-12-25",
       "changes": [
         {
           "date": "2026-12-22",
