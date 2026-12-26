@@ -7663,7 +7663,12 @@
       "review_date": "2027-01-23",
       "dates_note": "LIVE. Switched on 2026-12-26 02:52:51 UTC by the Mixpanel flag plans_layout_rows, on the owner's word in the session (\"Yes, switch the phone plans page test on now\"). Production build 1525. Reads at day 28 (2027-01-23) and day 56 (2027-02-20). Started the same night as the price test (2026-12-26 05:00 UTC), before that test's first check, on the owner's word.",
       "design": "50/50 split of signed-in accounts that would see the three standard plan cards on a phone (vendor, event-claim and upgrade-offer accounts see today's page and are left out). New layout if int(sha256('planslayout27:<id>')[:8],16) % 100 < 50. Independent of the price test's salt (price26). Where the rule is computed is decided in the spec's slice 2.",
-      "results": [],
+      "results": [
+        {
+          "date": "2026-12-26",
+          "note": "Mixpanel's own Experiments report added (production build 1530, experiment name phone_plans_layout). It counts from 04:22 UTC; the board counts from 02:52 UTC. Known item: a late rows-side couple can be counted when a late today-side couple is not; watch that the split stays near 50/50."
+        }
+      ],
       "decision": "",
       "owner": "Vivek",
       "launched_by": "",
@@ -7674,7 +7679,8 @@
       "what_changed": "Planned: on phones, half of accounts see the three plans as three compact rows (name, price, pay button) on the first screen, Forever first, with each plan's details below. Prices, links, wording, desktop and what each plan unlocks are unchanged.",
       "links": [
         "tulletogether specs/2026-12-25-phone-plans-page-test.md",
-        "tulletogether .claude/decisions_2026-12-21/run/phone-plans-page-test/SPEC_DRAFT.md"
+        "tulletogether .claude/decisions_2026-12-21/run/phone-plans-page-test/SPEC_DRAFT.md",
+        "https://mixpanel.com/project/3963130/view/4458885/app/experiments/4030820c-2c43-42e6-851a-2c61596a03a1"
       ],
       "surfaces": [
         "weweb:pricing"
@@ -7781,7 +7787,7 @@
         "venue page"
       ],
       "tldr": "A launch to everyone, not a split test. The Price Report on every venue page now opens with the percentile line and scale, then the estimated venue total beside the guest count, then one bar per fee with where the number comes from. Free accounts see the same layout with every amount and bar a fixed blurred placeholder and one unlock button. The price-by-date side is built but switched off.",
-      "what_changed": "Production publish 2026-12-26 about 02:29 UTC (2026-12-25 21:29 Eastern), WeWeb build 1525: Price Report component version af52192 with the new look on for every host (element binding dateTab true) and the date side off (dateGrid passed only when the variable dateGridOn is true; it is false). The fee-by-fee 'typical in state' table moved behind 'How we got this' for members; the free view's old fee table was replaced by blurred fee bars.",
+      "what_changed": "Production publish 2026-12-26 about 02:29 UTC (2026-12-25 21:29 Eastern), WeWeb build 1525: Price Report component version af52192 with the new look on for every host (element binding dateTab true) and the date side off (dateGrid passed only when the variable dateGridOn is true; it is false). The fee-by-fee 'typical in state' table moved behind 'How we got this' for members; the free view's old fee table was replaced by blurred fee bars. From 2026-12-26 04:26:58 UTC (WeWeb v1531) the price-by-date side is ON (see changes[]); 'date side off' in this entry's name and text describes the launch at 02:29 UTC only. The risk line saying it stays off until the month grid is fixed is out of date: it went on with that fault still open.",
       "surfaces": [
         "weweb:venue",
         "component:ww-price-report"
@@ -7829,7 +7835,8 @@
       "links": [
         "tulletogether specs/2026-12-25-price-report-key-values-first.md",
         "tulletogether .claude/decisions_2026-12-21/run/date-look-build/QA10_2026-12-25.md",
-        "tulletogether .claude/decisions_2026-12-21/run/date-look-build/QA6_2026-12-25.md"
+        "tulletogether .claude/decisions_2026-12-21/run/date-look-build/QA6_2026-12-25.md",
+        "tulletogether .claude/decisions_2026-12-21/run/date-look-build/QA12_2026-12-25.md"
       ],
       "results": [],
       "stat_sig": "not computed",
@@ -7839,7 +7846,8 @@
       "confounds_noted": [
         "The 50/50 price test on new accounts starts within hours of this launch; a suggestion from the coordination session (not the owner's decision) is to read this bar on the side that keeps today's prices.",
         "Same publish carried the phone plans layout pieces (flag off).",
-        "Holiday week traffic."
+        "Holiday week traffic.",
+        "Price by date switched on about 2 hours after this launch (2026-12-26 04:26:58 UTC), so the before/after read covers both changes together."
       ],
       "risks": [
         "Pre/post only: evidence, not proof.",
@@ -9030,6 +9038,84 @@
       ],
       "source": "mixpanel",
       "ref": "EXP-2027-01-phone-plans-layout"
+    },
+    {
+      "date": "2026-12-26",
+      "what": "Price by date switched on in production inside the Price Report (WeWeb v1531, 04:26:58 UTC; component 9356c22; variable dateGridOn true). Members at venues with a saved day or month price get a 'Cost breakdown / Price by date' toggle; free accounts see the toggle and blurred placeholder tiles, no amounts. The same night the free view's placeholder bars became one length, and the service-charge tag and percentile words changed. Known at launch: about 3 in 10 month-grid venues show fewer months than their PDF prices. Undo: set the variable dateGridOn default to false and publish production; this switches off the date side only and does not reverse the free-view changes.",
+      "affects": [
+        "EXP-2026-12-price-report-total-first",
+        "EXP-2026-12-price-anchors"
+      ],
+      "source": "weweb",
+      "ref": "tulletogether specs/2026-12-25-price-report-key-values-first.md Log, 2026-12-25; saved copy .claude/weweb_backups/variable_dateGridOn_pre_switch_on_2026-12-25.json"
+    },
+    {
+      "date": "2026-12-26",
+      "what": "Price Report layout fix (WeWeb v1532, 04:30:20 UTC; component 1902b60): a blank band under the total on windows about 1,540px and wider was removed. The band was live from 02:28 to 04:30 UTC. Undo: reactivate the previous component version (9356c22) and publish.",
+      "affects": [
+        "EXP-2026-12-price-report-total-first",
+        "EXP-2026-12-price-anchors"
+      ],
+      "source": "weweb",
+      "ref": "tulletogether specs/2026-12-25-price-report-key-values-first.md Log, 2026-12-25; .claude/decisions_2026-12-21/run/date-look-build/QA12_2026-12-25.md"
+    },
+    {
+      "date": "2026-12-26",
+      "what": "Email deep link fix (WeWeb v1530, 04:17:47 UTC): a signed-out person who opens the plans page or any vendor page (from an email or anywhere else) is taken to that page once after sign-in, with the link's tags; remembered for 30 minutes. Before, they landed on Discovery. Signed-out half checked on production; a real sign-in landing is not checked. Both Sign Up pages' load step was edited (it only clears the saved page); same for both halves of the sign-up consent test, so that test is not listed in affects. Undo: put back the saved workflows, delete app workflow 3e5dfbd9, publish.",
+      "affects": [
+        "EXP-2026-12-price-anchors",
+        "EXP-2027-01-phone-plans-layout",
+        "EXP-2026-12-price-report-total-first"
+      ],
+      "source": "weweb",
+      "ref": "tulletogether .claude/decisions_2026-12-21/run/email-campaign/backend_build/REGISTRY_DRAFT_2026-12-25.json; saved copy .claude/weweb_backups/deep_link_workflows_pre_return_to_2026-12-25.json"
+    },
+    {
+      "date": "2026-12-26",
+      "what": "Plans-page email switched on (Xano fn159, task 10, hourly at :15, at most 50 a run; 02:07:45 UTC, the evening of 12-25 Eastern). First run 02:15 UTC: 6 sent, 6 delivered, 2 skipped. Button goes to the plans page for everyone. 1 in 10 held back (account number ending in 0). Undo: in task 10 set $abandon_live to false.",
+      "affects": [
+        "EXP-2026-12-price-anchors",
+        "EXP-2027-01-phone-plans-layout"
+      ],
+      "source": "xano",
+      "ref": "tulletogether specs/2026-12-23-email-sequences.md Log, 2026-12-25; fn159, task 10"
+    },
+    {
+      "date": "2026-12-26",
+      "what": "Checkout reminder email switched on (Xano fn182, task 28, hourly at :40, at most 50 a run; 01:13:32 UTC, the evening of 12-25 Eastern). First run 01:40 UTC: nobody due, 0 sent. 1 in 10 held back (account number ending in 0). Undo: task 28 active = false.",
+      "affects": [
+        "EXP-2026-12-price-anchors",
+        "EXP-2027-01-phone-plans-layout"
+      ],
+      "source": "xano",
+      "ref": "tulletogether specs/2026-12-23-email-sequences.md Log, 2026-12-25; fn182, task 28"
+    },
+    {
+      "date": "2026-12-26",
+      "what": "The 10% email code was re-made on a new Stripe coupon (lH6lN4D0, 10% once, couple plans only, no minimum), 03:35 UTC (10:35 pm Eastern on 12-25). The owner tried it by hand on the Forever and 4 Weeks checkouts and it worked; 1 Week checkouts have no code box. The old code was likely rejected on the plans sold today (not seen in a real browser). Touches both price test sides. Undo: the owner archives the new promotion code and reactivates the old one.",
+      "affects": [
+        "EXP-2026-12-price-anchors",
+        "EXP-2027-01-phone-plans-layout"
+      ],
+      "source": "stripe",
+      "ref": "tulletogether .claude/OPEN_ITEMS.md 2026-12-25 22:32 to 22:45 ET; coupon lH6lN4D0"
+    },
+    {
+      "date": "2026-12-26",
+      "what": "Seven live discount emails corrected (Brevo automations 14, 22 and 23; about 04:14 to 04:46 UTC): '10% off 4 Weeks or Forever' wording and buttons to the plans page with a source tag. Four of them are one step swap in the used-all-three sequence (automation 14, about 04:14 UTC), where 31 couples waiting on the old steps left the sequence. Separately, about 03:42 UTC, the day-39 quiet email's area line was fixed. Some subjects and one body line still say '10% off your purchase'. Reads by old template number break here. Undo: send back the saved automation definitions (couples who left do not return).",
+      "affects": [
+        "EXP-2026-12-price-anchors",
+        "EXP-2027-01-phone-plans-layout"
+      ],
+      "source": "brevo",
+      "ref": "tulletogether specs/2026-12-23-email-sequences.md Log, 2026-12-25 22:42 to 23:48; saved copies .claude/decisions_2026-12-21/run/email-campaign/brevo_build/pre_offer_fix_2026-12-26/"
+    },
+    {
+      "date": "2026-12-26",
+      "what": "Marketing site tulletogether.com: links to the app now also carry tt_page=<page name> (WordPress snippet 9), live by 03:17 UTC (late evening 12-25 Eastern). A measuring change; couples see nothing different. A real click carrying it into the app is not yet checked (due 2026-12-28). Undo: delete that line in snippet 9 and clear the cache.",
+      "affects": [],
+      "source": "wordpress",
+      "ref": "tulletogether specs/2026-12-25-marketing-site-fixes.md Log, 2026-12-25 late evening"
     }
   ]
 }
