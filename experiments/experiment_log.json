@@ -7649,19 +7649,19 @@
       "id": "EXP-2027-01-phone-plans-layout",
       "category": "Pricing & payments",
       "name": "Phone plans page: all three prices on the first screen (50/50 by account)",
-      "status": "planned",
+      "status": "live",
       "themes": [
         "pricing"
       ],
       "goal": "Owner 2026-12-25: find out whether showing all three prices on the first phone screen gets more phone couples to click a pay button.",
       "primary_metric": "Share of phone plans-page viewers who click a pay button (per account, phone views only)",
       "guardrail": "Phone purchases per plans-page viewer on the new layout under half of today's page at a read (manual). Too few buyers to catch a smaller fall.",
-      "start_date": "2027-01-02",
+      "start_date": "2026-12-26",
       "end_date": null,
       "planned_days": 28,
       "max_days": 56,
-      "review_date": "2027-01-30",
-      "dates_note": "PLANNED, not built. Logged 2026-12-25 at the owner's request. Start date is a placeholder: the first day the staging bar passes and the owner publishes. Runs beside the price test (owner 2026-12-25). Layout A (three rows) picked by the owner 2026-12-25. The calling rule below was confirmed by the owner 2026-12-25. Layout A is built as in the mock-up (price and pay button in the rows and on the cards below). Whole weeks only.",
+      "review_date": "2027-01-23",
+      "dates_note": "LIVE. Switched on 2026-12-26 02:52:51 UTC by the Mixpanel flag plans_layout_rows, on the owner's word in the session (\"Yes, switch the phone plans page test on now\"). Production build 1525. Reads at day 28 (2027-01-23) and day 56 (2027-02-20). Started the same night as the price test (2026-12-26 05:00 UTC), before that test's first check, on the owner's word.",
       "design": "50/50 split of signed-in accounts that would see the three standard plan cards on a phone (vendor, event-claim and upgrade-offer accounts see today's page and are left out). New layout if int(sha256('planslayout27:<id>')[:8],16) % 100 < 50. Independent of the price test's salt (price26). Where the rule is computed is decided in the spec's slice 2.",
       "results": [],
       "decision": "",
@@ -7710,7 +7710,7 @@
         "treatment": "layout A: three compact rows (all three prices first)",
         "control": "today's phone page"
       },
-      "rollback": "Planned, not confirmed until the spec's slice 2: one on/off flag that flips without a publish; with it off every phone sees today's page on next load.",
+      "rollback": "Turn the Mixpanel flag plans_layout_rows off: no publish needed. Reaches browsers in about 2 minutes; a page already open keeps its rows until it is reloaded. Full removal: delete the rows element, the plansRows variable and the page-load step (list in the run folder CHANGES_2026-12-25.md).",
       "risks": [
         "Layout may not be the cause (about 50%)",
         "Runs beside the price test: adds noise to its read, not bias",
@@ -7724,14 +7724,44 @@
         "EXP-2026-12-assistant-forever-only"
       ],
       "exposure": {
-        "source": "mixpanel:pricing_page_viewed",
+        "source": "mixpanel:plans_layout_exposed",
         "surfaces": [
           "pricing"
-        ]
+        ],
+        "note": "Event plans_layout_exposed with plans_layout_arm rows|today, sent once the plan prices show on a phone. Count people, not events (coming back to the plans page inside the app sends it again). A couple whose switch answer arrives more than about a second after the prices gets today's page and is not counted. Left out: anyone who has paid, vendors, event claims or scans, desktop and tablet, signed out."
       },
       "decision_rule": {
         "ship_p": 0.95,
         "owner_rule": "Fixed before the start. Whole weeks. One read at day 28: keep the new layout if >= 95% chance it is ahead on clicks and its phone purchases per viewer are not under half of today's page. If not, one more read at day 56, same rule. If still not: back to today's page, recorded as 'layout alone is not a large effect'. Stop at once on a wrong amount, wrong link or broken button. Day 7: stop if clicks on the new layout are under half of today's page."
+      },
+      "launch_lock": {
+        "hash": "85c0a5570985fc94",
+        "settings": {
+          "id": "EXP-2027-01-phone-plans-layout",
+          "type": "split",
+          "rule": "hash_pct",
+          "salt": "planslayout27",
+          "percent": 50.0,
+          "treatment": null,
+          "hash digits": null,
+          "forced ids": [],
+          "excluded ids": [],
+          "start": "2026-12-26T00:00Z",
+          "metric": "manual",
+          "metric params": {},
+          "direction": "increase",
+          "metric wording": "phone plans-page viewers who click a pay button",
+          "read_date": "2027-01-23",
+          "read date as written": "2027-01-23",
+          "exposure": {
+            "source": "mixpanel:plans_layout_exposed",
+            "surfaces": [
+              "pricing"
+            ],
+            "kinds": null
+          }
+        },
+        "locked_on": "2026-12-26"
       }
     },
     {
@@ -8990,6 +9020,16 @@
       ],
       "source": "weweb",
       "ref": "tulletogether specs/2026-12-25-price-report-key-values-first.md Log, 2026-12-25"
+    },
+    {
+      "date": "2026-12-26",
+      "what": "Phone plans page layout test switched on (Mixpanel flag plans_layout_rows, 02:52 UTC): unpaid phone couples split 50/50 by account id between today's plans page and three compact rows above the cards. Prices, links and what each plan unlocks unchanged.",
+      "affects": [
+        "EXP-2027-01-phone-plans-layout",
+        "EXP-2026-12-price-anchors"
+      ],
+      "source": "mixpanel",
+      "ref": "EXP-2027-01-phone-plans-layout"
     }
   ]
 }
