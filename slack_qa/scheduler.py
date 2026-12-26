@@ -132,7 +132,7 @@ class Scheduler:
             except Exception:  # noqa: BLE001
                 log.exception("rollup job failed")
                 out.append("rollup:error")
-        if (config.trend_digest_channel() and config.feedback_channel() and now.weekday() == config.trend_digest_dow()
+        if (config.trend_digest_configured() and now.weekday() == config.trend_digest_dow()
                 and due(store, "trends", config.trend_digest_hour_utc(), now)):
             mark(store, "trends", now)
             try:

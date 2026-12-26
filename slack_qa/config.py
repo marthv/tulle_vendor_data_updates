@@ -335,6 +335,10 @@ def feedback_venue_requests() -> bool:  # FEEDBACK_VENUE_REQUESTS=0 turns off th
     return _flag("FEEDBACK_VENUE_REQUESTS", True)
 
 
+def asked_for_list() -> bool:        # ASKED_FOR_LIST=1: the Monday digest's asked-for list reads the lookup log too, and venue
+    return _flag("ASKED_FOR_LIST", False)   # requests make no add-vendor card (only while TREND_DIGEST_CHANNEL is set)
+
+
 def trend_digest_channel() -> str:     # TREND_DIGEST_CHANNEL: where the weekly #feedback trend digest goes. Empty = off
     base = _s("TREND_DIGEST_CHANNEL")
     return _s("FEEDBACK_TRENDS_CHANNEL") if base and _s("FEEDBACK_TRENDS_CHANNEL") else base   # FEEDBACK_TRENDS_CHANNEL (2026-12-13) moves it, never turns it on
@@ -346,6 +350,15 @@ def trend_digest_dow() -> int:         # 0=Mon .. 6=Sun (UTC)
 
 def trend_digest_hour_utc() -> int:    # 14 UTC = 9-10am US Eastern
     return int(_f("TREND_DIGEST_HOUR_UTC", 14))
+
+
+def trend_digest_configured() -> bool:   # what the scheduler needs before it can ever post the weekly digest
+    return bool(trend_digest_channel() and feedback_channel() and 0 <= trend_digest_dow() <= 6
+                and trend_digest_hour_utc() <= 23)
+
+
+def asked_for_list_will_post() -> bool:  # will the Monday list really go out? Only then is a venue request's card dropped
+    return asked_for_list() and enabled() and scheduler_enabled() and trend_digest_configured()
 
 
 def trend_digest_max_pages() -> int:   # conversations.history pages (200 messages each) read per digest
@@ -380,6 +393,10 @@ def pin_alert() -> bool:               # PIN_ALERT=1 (default off): the schedule
 
 def pin_alert_hour_utc() -> int:       # PIN_ALERT_HOUR_UTC
     return int(_f("PIN_ALERT_HOUR_UTC", 13))
+
+
+def merge_queue_keep_going() -> bool:  # MERGE_QUEUE_KEEP_GOING=1 (default OFF, owner 2026-12-26: "it's very halting"): a doubt about ONE pair where nothing
+    return _flag("MERGE_QUEUE_KEEP_GOING", False)   # was sent (before-check failed / could not run, restart mid-check, price answer moved) no longer stops the queue
 
 
 def merge_queue_verify() -> bool:      # MERGE_QUEUE_VERIFY=0: queued merges are not checked after they apply (tests / emergencies only)

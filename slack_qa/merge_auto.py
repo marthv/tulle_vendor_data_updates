@@ -247,11 +247,17 @@ class AutoMerger:
                     p = self.it.store.get(i["id"]) or {}
                     name = pm.venue_name(p, i.get("survivor") or "a pair")
                     link = pm.card_link(self.it.store.with_thread(p), name) if p else "(card not found)"
-                    state = {"applied": "merged", "queued": "waiting in the queue", "applying": "merging now"}.get(p.get("status"), f"status: {p.get('status')}")
+                    state = {"applied": "merged", "queued": "waiting in the queue", "applying": "merging now"}.get(
+                        p.get("status"), "NOT merged, it is a card for a person" if p.get("status") in ("pending", "dry_run")
+                        else "NOT merged (rejected by a person)" if p.get("status") == "rejected" else "NOT merged (it failed)" if p.get("status") == "failed"
+                        else f"status: {p.get('status')}")
                     lines.append(f"{n}. {name} ({i.get('survivor')} with {', '.join(i.get('losers') or [])}): {state}. {link}")
-                head = (f"*Automatic merges, {st['day']} (UTC): {len(items)}* (limit {self.cap()} a day). Each passed every rule, "
+                not_merged = sum(1 for i in items if (self.it.store.get(i["id"]) or {}).get("status") in ("pending", "dry_run", "failed", "rejected"))
+                extra = f" ({not_merged} of them NOT merged, see below)" if not_merged else ""
+                head = (f"*Automatic merges, {st['day']} (UTC): {len(items)}*{extra} (limit {self.cap()} a day). Each passed every rule, "
                         "a clean price check (or a headline price change under "
-                        f"{config.merge_auto_max_price_pct():g}%) and a clean PDF check, and was checked before and after like any merge. Undo is on each.\n"
+                        f"{config.merge_auto_max_price_pct():g}%) and a clean PDF check, and was checked before and after like any merge. Undo is on each"
+                        f"{' merged pair' if not_merged else ''}.\n"
                         if idx == 0 else f"*Automatic merges, {st['day']} (UTC), continued*\n")
                 text = head + "\n".join(lines)
                 if idx == len(chunks) - 1 and st["held"]:

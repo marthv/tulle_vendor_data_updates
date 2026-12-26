@@ -601,10 +601,86 @@ def same_street(a: dict, b: dict) -> bool:
     return ca == cb
 
 
+_ZIP = re.compile(r"\b(\d{5})(?:-\d{4})?\b")
+_POBOX = re.compile(r"\bp\.?\s*o\.?\s*box\s*#?\s*(\d+)", re.I)
+_COUNTRY = {"usa", "us", "united", "states", "america"}
+_ADDR_ALIAS = {"ft": "fort", "mt": "mount", "saint": "st"}
+
+
+def _addr_key(addr: str) -> dict:
+    """An address reduced to what it says: its words (spelling evened out), ZIP, state, units and PO box number.
+    Nothing is guessed: a word it does not know stays a word, so two addresses only match when they say the same thing."""
+    low = ident.clean(addr).lower()
+    box = _POBOX.search(low)
+    low = _POBOX.sub(" ", low)
+    units = {u for u in unit(low).split(",") if u and not re.fullmatch(r"\d{5}", u)}
+    low = UNIT.sub(" ", low)
+    segs = [x.strip() for x in low.split(",")]
+    bare = [x for x in segs[1:] if re.fullmatch(r"#?\s*\d{1,4}[a-z]?", x)]          # "120 Main St, 200": a unit written bare
+    units |= {x.lstrip("# ") for x in bare}
+    low = ", ".join(x for k, x in enumerate(segs) if k == 0 or x not in bare)
+    lead = re.match(r"\s*(\d+)(?=\s+[a-z0-9])", low)          # a number that opens the address is a house number, never a ZIP
+    head, low = (lead.group(1), low[lead.end():]) if lead else ("", low)
+    zips = _ZIP.findall(low)
+    low = head + " " + _ZIP.sub(" ", low)
+    # a state is read only at the END of the address ("..., Austin, Texas"); "Utah 210" or "Ohio St" earlier on is a road name
+    states = set()
+    stripped = re.sub(r"[\s,.]*(?:usa|united states(?: of america)?|us)[\s,.]*$", "", low).rstrip(" ,.")
+    for name in sorted((str(k) for k in US_STATES), key=len, reverse=True):
+        m = re.search(r"(?<![a-z])" + re.escape(name) + r"$", stripped)
+        if m and m.start() > 0:
+            states.add(US_STATES[name])
+            low = stripped[:m.start()]
+            break
+    words = []
+    for w in re.sub(r"[^a-z0-9 ]+", " ", low).split():
+        w = _ADDR_ALIAS.get(w, STREET_ABBR.get(w, w))
+        if w in _COUNTRY:
+            continue
+        words.append(w)
+    abbr = set(US_STATES.values())
+    tail_state = {w for w in words[-2:] if w in abbr and len(words) > 1}      # "austin tx": a state code only at the end
+    states |= tail_state
+    toks = {w for w in words if w not in tail_state}
+    return {"toks": toks, "zip": zips[-1] if zips else "", "states": states, "units": units, "box": box.group(1) if box else "",
+            "digits": any(any(c.isdigit() for c in w) for w in toks)}
+
+
+def street_conflict(a: dict, b: dict) -> bool:
+    """False only when the two addresses say the same thing; anything else is True, and the pair is then a card for a person,
+    never an automatic merge (owner 2026-12-26: the bot "never merges two listings at different street addresses by itself",
+    and "anything it can't read becomes a card"). Built the safe way round after three failed checks of a rule that listed
+    the differences it knew: this one lists what counts as the same.
+    The same: an address missing on one side; the same words once spelling ("Avenue" / "Ave"), punctuation, the country, and
+    a ZIP or state given on one side only are evened out; a unit given on one side only; one side that names only the town
+    (or a PO box in that town) of the other.
+    Everything else differs: any other word or number on one side only, two ZIPs, two states, two units, two PO boxes."""
+    aa, ab = str(a.get("Address") or ""), str(b.get("Address") or "")
+    if not aa.strip() or not ab.strip():
+        return False
+    ka, kb = _addr_key(aa), _addr_key(ab)
+    if ka["zip"] and kb["zip"] and ka["zip"] != kb["zip"]:
+        return True
+    if ka["states"] and kb["states"] and ka["states"] != kb["states"]:
+        return True
+    if ka["units"] and kb["units"] and ka["units"] != kb["units"]:
+        return True
+    if ka["box"] and kb["box"] and ka["box"] != kb["box"]:
+        return True
+    ta, tb = ka["toks"], kb["toks"]
+    if ta == tb:
+        return bool(ka["box"]) != bool(kb["box"]) and bool(ta) and ka["digits"]      # same street words, one is a PO box: cannot be
+    small, big = (ka, kb) if len(ta) <= len(tb) else (kb, ka)
+    # one side names no street at all (a town, or a PO box in a town): it must be the other side's town, word for word
+    if not small["digits"] and small["toks"] and small["toks"] <= big["toks"]:
+        return False
+    return True
+
+
 def strict_identity(members: list[dict]) -> str:
     """'' = every pair of these RAW listing rows passes the identity bar for an AUTOMATIC merge (owner QA 2026-12-13, M1/N1): the same normalised
     name, or one name wholly inside the other with only GENERIC_OK words extra, AND the same street address (house number, street, suite/unit and
-    city) or the same Place_ID. A close-spelling-only match ("St. Mary's" / "St. Mark's"), a different unit ("Hall A" / "Hall B"), a number or a
+    city) or the same Place_ID; and never two different street addresses, even with one Place_ID (2026-12-26). A close-spelling-only match ("St. Mary's" / "St. Mark's"), a different unit ("Hall A" / "Hall B"), a number or a
     joined-string overlap is never enough: it stays a card for a person. Used ONLY by merge_auto (and the sweep's DEFINITE bucket); what a person
     may approve by click is unchanged."""
     rows = [m for m in members if isinstance(m, dict)]
@@ -617,6 +693,14 @@ def strict_identity(members: list[dict]) -> str:
             pa, pb = place_id(a), place_id(b)
             if not ((pa and pb and pa == pb) or same_street(a, b)):
                 return "the two listings share neither a Place_ID nor a street address"
+            if street_conflict(a, b):
+                # 2026-12-26 (survey dry run on live data): strict-passing groups shared a Place_ID but sat at two different
+                # addresses, up to 5.7 km apart. A Place_ID copied onto the wrong listing must not be enough.
+                return "the two listings do not plainly share one street address (a shared Place_ID is not enough for an automatic merge)"
+            da, db = domain(a.get("Website")), domain(b.get("Website"))
+            if da and db and da != db and "." in da and "." in db and da not in GENERIC and db not in GENERIC:
+                # 2026-12-26: two different websites of their own usually means two businesses (10 strict-passing groups on live rows)
+                return "the two listings give different websites; a person decides"
     return ""
 
 

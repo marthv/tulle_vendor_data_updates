@@ -40,6 +40,15 @@ def _age(iso) -> float:
 
 
 QUEUE_RETRY_S = 60
+
+CANT_RETRY_S = (120, 300, 900)       # MERGE_QUEUE_KEEP_GOING: waits before a pre-merge check that could not run is tried again; then a person is asked
+
+
+def fingerprint_price(payload: dict) -> list:
+    """The price part of proposals.fingerprint for this payload (what an approval is compared with)."""
+    from proposals import fingerprint
+    return fingerprint(payload)["price"]
+
 PIN_RECHECK_S = 600          # while merging is off for drift: how often the live functions are looked at again
 NOT_APPROVER = "Only approvers can apply or reject Tulle Bot changes, so nothing happened."
 FIXED_WARN = "no --full manifest on both sides: changes to rows that reference neither listing were NOT checked"   # owner 2026-11-28: the one warning that never pauses
@@ -310,25 +319,62 @@ class Interactions:
             return "price:touching"
         old = pl["price"]
         shown = block_id.split(":")[3] if block_id.count(":") >= 3 else ""
+        carried = False
         if block_id.startswith("tb:") and shown != str(old.get("stamp")):
-            self._refresh(p)
-            self._ephemeral(chan, user, "The price on this card was updated, so nothing happened. Check it and press "
-                                        "Approve again.", thread)
-            return "price:stale"
+            # K4 on a retry (QA 2026-12-26): the answer on the card is newer than the one the approver clicked, for example because it
+            # was accepted at this card's earlier turn and the check then could not run. Same bar as K4, then the live re-read below.
+            carried = bool(getattr(self._capture, "turn", False) and config.merge_queue_keep_going() and not self._moved_price_hold(p))
+            if not carried:
+                self._refresh(p)
+                self._ephemeral(chan, user, "The price on this card was updated, so nothing happened. Check it and press "
+                                            "Approve again.", thread)
+                return "price:stale"
+            self._capture.price_now = fingerprint_price(pl)
         from proposals import short_fingerprint
-        if block_id.count(":") >= 4 and block_id.split(":")[4] != short_fingerprint(pl):
+        if not carried and block_id.count(":") >= 4 and block_id.split(":")[4] != short_fingerprint(pl):
             self._refresh(p)
             self._ephemeral(chan, user, "This card was changed, so nothing happened. Check it and press Approve again.", thread)
             return "stale:changed"
+        if (not block_id.startswith("tb:") and getattr(self._capture, "turn", False) and config.merge_queue_keep_going()
+                and not self._moved_price_hold(p)):
+            # an automatic approval has no button: the answer now on the card, if it passes the K4 bar, is the one compared when
+            # it is sent (QA round 2: after a restart in the pre-check its retry ended "stale:changed")
+            self._capture.price_now = fingerprint_price(pl)
         new = merge_checks.price(self.xano, pl, pv=old.get("preview"))
         new["touching"] = hit
         if not merge_checks.moved(old, new):
             return None
         p2, why = self.store.set_price(p["id"], new, only_if=lambda now: merge_checks.current(dict(now, price=new)))
         self._refresh(p2)
+        if not why and p2 and getattr(self._capture, "turn", False) and config.merge_queue_keep_going() and not self._moved_price_hold(p2):
+            # K4 (owner 2026-12-26): at its queued turn the answer changed, but couples see no price change (or the pair passes the
+            # automatic-merge bar: strict same-venue rule and a headline move under the limit). The new answer is on the card; go on.
+            self._capture.price_now = fingerprint_price(p2.get("payload") or {})
+            log.info("price answer moved at the queued turn of %s and is still fine: carrying on", p["id"])
+            return None
         self._ephemeral(chan, user, "Nothing was merged: the price couples would see changed since this card was shown. "
                                     "Check it and press Approve again.", thread)
         return "price:moved"
+
+    @staticmethod
+    def _moved_price_hold(p) -> str:
+        """'' = a price answer that changed since the approval is still fine to merge on; else why a person must look.
+        Fine = a finished answer with no refusals that either shows no change for couples, or is only a headline move under
+        MERGE_AUTO_MAX_PRICE_PCT on a pair that passes the strict same-venue rule (the bar for automatic merges)."""
+        import dedupe
+        import merge_auto
+        pl = p.get("payload") or {}
+        pr = pl.get("price")
+        if not isinstance(pr, dict) or pr.get("status") != "ok" or pr.get("cant") or pr.get("transient"):
+            return "the price could not be worked out"
+        if pr.get("refusals"):
+            return "Xano would refuse the merge as it stands"
+        if not pr.get("alert"):
+            return ""
+        why = dedupe.strict_identity(list((pl.get("snapshots") or {}).values()))
+        if why:
+            return "the price couples see changes, and " + why
+        return merge_auto.price_ok("price:alert", p)
 
     # --- swap which listing is kept --------------------------------------------------------------------------------
     def _swap(self, p, n, user, chan, thread) -> str:
@@ -440,7 +486,10 @@ class Interactions:
         block_id and fingerprint are the ones the approver clicked, and the same checks as a click run again, on live data."""
         if queued is not None:
             self._capture.said = []
+            # K4 applies only to an approval that carries what the approver clicked (direction, PDFs, OKs): those are compared again when it is sent
+            self._capture.turn, self._capture.price_now = isinstance(queued.get("expect"), dict), None
             verifying = self._verify_on()
+            self.store.set_meta("merge_queue_sent", "")     # set again only if this turn sends the merge
             if verifying:                      # stored BEFORE anything is sent: a restart mid-check pauses the queue (QA 11-28 #5)
                 self._verifying_local.add(p["id"])
                 self.store.set_meta("merge_queue_verifying", {"card": p["id"], "at": self.clock().isoformat(timespec="seconds")})
@@ -454,6 +503,7 @@ class Interactions:
                 raise
             finally:
                 said, self._capture.said = self._capture.said, None
+                self._capture.turn = False
                 self.store.clear_checking(p["id"])
                 if verifying and p["id"] in self._verifying_local:
                     self._verifying_local.discard(p["id"])
@@ -487,7 +537,9 @@ class Interactions:
             if off:
                 if queued is not None:
                     self._release(p)
-                q = self.store.set_queue_note(p["id"], f"Not merged: {off} It is back as an ordinary card for a person to approve.")
+                q = self.store.set_queue_note(p["id"], f"Not finished: {off} The merge is still half done: Resume merge finishes it, Undo "
+                                              "merge puts back what moved." if was == "partial" else
+                                              f"Not merged: {off} It is back as an ordinary card for a person to approve.")
                 self._refresh(q)
                 return "skipped:auto-off" if queued is not None else "held:identity"
         live = p.get("kind") == "merge" and was in ("pending", "dry_run", "partial") and not default_dry_run("merge") \
@@ -508,6 +560,9 @@ class Interactions:
             return "gate:error"
         if stop:
             return stop
+        if queued is not None and isinstance(expect, dict) and getattr(self._capture, "price_now", None):
+            expect = dict(expect, price=self._capture.price_now)      # K4: every other choice is still what the approver clicked
+            self._capture.price_now = None
         if was == "dry_run" and p.get("kind") == "merge":
             # owner 2026-11-22: a card approved while dry run was on can be applied for real once dry run is off
             # ("Apply for real" button). While dry run is still on there is nothing more to do.
@@ -531,11 +586,24 @@ class Interactions:
         checked = live and queued is not None and self._verify_on()
         if checked:                            # the state before the merge, read before anything is sent (owner plan 2026-11-28)
             b = self._check("before", p)
-            if not b.get("ok") and not b.get("cant") and self._in_active_list(p["id"]):
+            keep = config.merge_queue_keep_going()
+            if keep and not b.get("cant"):
+                self.store.set_meta("merge_queue_cant", "")          # the check ran: the "could not run" count starts again
+                if self.store.meta("merge_queue_restarts"):
+                    self.store.set_meta("merge_queue_restarts", "")  # and so does the count of restarts in the pre-check
+            if was == "partial" and not b.get("ok") and not b.get("drift") and (keep or (queued or {}).get("cut")):
+                # a half-done merge is never skipped as "nothing was changed": it stays half done (Undo on its card) and the queue pauses
+                import plain_msgs as pm
+                self._release(p)
+                self._pause(pm.paused_ended(pm.venue_name(p), "partial", pm.card_link(self.store.with_thread(p), pm.venue_name(p))), p, chan, thread,
+                            detail=f"Details: the check before finishing it did not pass: {str(b.get('text', ''))[:300]}")
+                return "approved:partial"
+            if not b.get("ok") and not b.get("cant") and (keep or self._in_active_list(p["id"])):
                 # owner 2026-11-29: one bad pair never freezes a list. A BEFORE-check failure (nothing was sent) skips this item as
                 # "needs a person"; its card stays open and says why, and the list carries on. (An AFTER-check failure, below,
                 # still pauses the queue: that merge was applied. A check that COULD NOT RUN (cant: Xano down, timeout, no preview)
-                # is not a failure of the pair: it still pauses, below.)
+                # is not a failure of the pair: it still pauses, below.) K1, owner 2026-12-26: with MERGE_QUEUE_KEEP_GOING the same
+                # holds for every queued card, not only a list's.
                 import merge_lists as ml
                 import plain_msgs as pm
                 why = ml.before_fail_card_note(pm.venue_name(p), b)
@@ -554,6 +622,22 @@ class Interactions:
                 self._refresh(q)
                 self._ephemeral(chan, user, why, thread)
                 return "skipped:cant-pair"
+            if not b.get("ok") and keep and not b.get("drift"):
+                # K2 (owner 2026-12-26): the check could not run (Xano slow, a timeout). Nothing was sent. Try again by itself a
+                # few times, further apart, before asking a person; the card keeps its place and its approval.
+                c = self.store.meta("merge_queue_cant")
+                n = (int(c.get("n") or 0) if isinstance(c, dict) and c.get("card") == p["id"] else 0) + 1
+                if n <= len(CANT_RETRY_S):
+                    from datetime import timedelta
+                    self.store.set_meta("merge_queue_cant", {"card": p["id"], "n": n, "text": str(b.get("text", ""))[:200]})
+                    self.store.set_meta("merge_queue_retry_at", (self.clock() + timedelta(seconds=CANT_RETRY_S[n - 1]))
+                                        .isoformat(timespec="seconds"))
+                    self.store.enqueue(p["id"], frm, user, dict(queued, block_id=block_id, expect=expect, was=was,
+                                                                channel=chan, thread=thread), front=True)
+                    self._refresh_queue()
+                    log.info("before-check could not run for %s (try %s of %s): trying again in %s s", p["id"], n, len(CANT_RETRY_S), CANT_RETRY_S[n - 1])
+                    return "queued:retry"
+                self.store.set_meta("merge_queue_cant", "")          # tried enough: a person is asked, as before
             if not b.get("ok"):
                 import plain_msgs as pm
                 link = pm.card_link(self.store.with_thread(p), pm.venue_name(p))
@@ -586,6 +670,8 @@ class Interactions:
         self._refresh(p)
         fn = self.apply_fns.get(p["kind"])
         t0 = time.monotonic()
+        if queued is not None:
+            self.store.set_meta("merge_queue_sent", p["id"])         # stored before sending: restart recovery reads this
         res = self._run(fn, p, user) if fn else {"ok": False, "text": f"no applier for {p['kind']}"}
         if res.get("busy") and p["kind"] == "merge" and config.merge_queue():
             # ep578: "Another merge or undo is running right now (...). Nothing was written." -> wait in the queue
@@ -811,7 +897,13 @@ class Interactions:
         if any(q.get("kind") == "merge" and q.get("status") in ("applying", "undoing") for q in self.store.all()):
             return "another merge or undo is running"
         retry = str(self.store.meta("merge_queue_retry_at") or "")
+        if retry and isinstance(self.store.meta("merge_queue_cant"), dict) and not config.merge_queue_keep_going():
+            self.store.set_meta("merge_queue_cant", "")              # the switch was turned off mid-retry: its timer goes with it
+            self.store.set_meta("merge_queue_retry_at", "")
+            retry = ""
         if retry and self.clock().isoformat(timespec="seconds") < retry:
+            if isinstance(self.store.meta("merge_queue_cant"), dict):
+                return "the check before a merge could not run just now; it is tried again by itself in a few minutes"
             return "Xano is still finishing another merge"
         hold = config.merge_hold() or str(self.store.meta("merge_hold") or "")
         if hold:
@@ -836,25 +928,55 @@ class Interactions:
             stale = bool(v) and v_card not in live
             if not lost and not stale:
                 return
-            if stale:
+            keep = config.merge_queue_keep_going()
+            # QA 2026-12-26: with keep-going the note is kept until the after-check has run again and passed, or the pause is
+            # stored. Cleared first (as below, switch off), a SECOND restart during the re-check lost the note: no check, no pause.
+            recheck = bool(stale and keep and v_card not in {p["id"] for p in lost}
+                           and (self.store.get(v_card) or {}).get("status") == "applied")
+            if stale and not recheck and not keep:
                 self.store.set_meta("merge_queue_verifying", "")
             seen = set()
             for p in lost:
                 seen.add(p["id"])
                 entry = dict((p.get("checking") or {}).get("entry") or {})
+                # M1 (outside check 2026-12-26): a card that is half done now but was NOT half done when its turn began had its merge
+                # sent before the bot died. That is not "nothing was sent": it takes the pause below, exactly as with the switch off.
+                half_sent = p.get("status") == "partial" and self.store.meta("merge_queue_sent") == p["id"]
+                if half_sent:                   # it goes back to the queue as half done: Resume or Cancel never make it an open card
+                    entry.update(was="partial", cut=True)
                 q, why, _pos = self.store.enqueue(p["id"], {"pending", "dry_run", "partial"}, entry.get("user") or "", entry, front=True)
                 self._refresh(q)
+                if keep and not half_sent:      # K3 (owner 2026-12-26): nothing was sent; it is first in the queue again and is checked from scratch
+                    r = self.store.meta("merge_queue_restarts")
+                    k = (int(r.get("n") or 0) if isinstance(r, dict) and r.get("card") == p["id"] else 0) + 1
+                    self.store.set_meta("merge_queue_restarts", {"card": p["id"], "n": k})
+                    if k <= len(CANT_RETRY_S):
+                        log.info("restart during the pre-merge check of %s (%s of %s): back at the front of the queue, no pause", p["id"], k, len(CANT_RETRY_S))
+                        continue
+                    self.store.set_meta("merge_queue_restarts", "")      # QA round 2: a pair that keeps restarting the bot must reach a person
                 import plain_msgs as pm
-                self._pause(pm.paused_restart_before(pm.venue_name(q or p), pm.card_link(self.store.with_thread(q or p), pm.venue_name(q or p))), q or p, (q or p).get("channel"), None,
-                            detail="Details: the bot restarted during the pre-merge check (merge_queue_checking).")
+                name, link = pm.venue_name(q or p), pm.card_link(self.store.with_thread(q or p), pm.venue_name(q or p))
+                reason, detail = pm.paused_restart_before(name, link), "Details: the bot restarted during the pre-merge check (merge_queue_checking)."
+                if half_sent:                   # its card waits in the queue, so Undo merge is only there after Cancel
+                    reason = (f"Paused: the merge of {name} stopped half-done. Some of it may have been changed. Look at the card: if it "
+                              f"looks wrong, press Cancel, then Undo merge; otherwise Resume. {link}")
+                    detail = "Details: the bot restarted after the merge was sent (merge_queue_sent)."
+                self._pause(reason, q or p, (q or p).get("channel"), None, detail=detail)
             if stale and v_card not in seen:
                 c = self.store.get(v_card) or {"id": v_card}
+                if recheck and self._after_passes(c):
+                    # K3: the merge was sent and the restart cut its check off. The check (read-only) has now run and passed.
+                    self.store.set_meta("merge_queue_verifying", "")
+                    log.info("restart during the after-merge check of %s: checked again, passed, no pause", v_card)
+                    return
                 note = ("Not checked: the bot restarted before the check after this merge finished, so nobody knows whether "
                         "it came out right. Look at it (Details; undo if wrong) before pressing Resume.")
                 self._refresh(self.store.set_check_note(v_card, note) or c)
                 import plain_msgs as pm
                 self._pause(pm.paused_restart_after(pm.venue_name(c), pm.card_link(self.store.with_thread(c), pm.venue_name(c))), c, c.get("channel"), None,
                             detail="Details: the bot restarted during the after-merge check (merge_queue_verifying).")
+            if stale and keep:
+                self.store.set_meta("merge_queue_verifying", "")           # only now: any pause is stored
 
     def _enqueue(self, p, user, chan, thread, block_id, expect, frm, wait) -> str:
         entry = {"block_id": block_id, "expect": expect, "channel": chan, "thread": thread}
@@ -926,6 +1048,22 @@ class Interactions:
             self._checker_obj().release("queue", p["id"])
         except Exception as e:  # noqa: BLE001
             log.warning("queue checker release: %s", type(e).__name__)
+
+    def _after_passes(self, p) -> bool:
+        """The after-merge check, run again for a merge whose check a restart cut off. True only on a clean pass by the same
+        measure as _verify_after; anything else (fail, a warning that counts, could not run, an error) is False and says nothing."""
+        try:
+            import plain_msgs as pm
+            r = self._check("after", p)
+            allw = [str(w) for w in (r.get("warns") or [])]
+            skip = [w for w in allw if w.strip().endswith(pm.TIE_WARN) or pm.TWICE_WARN.search(w) or w.strip() == FIXED_WARN]
+            ok = bool(r.get("ok")) and not r.get("cant") and len(skip) == len(allw) and (int(r.get("n_warns") or 0) - len(skip)) <= 0
+            if ok:
+                self._save_timing(p["id"])
+            return ok
+        except Exception:  # noqa: BLE001 - never a pass
+            log.exception("re-run of the after-merge check failed")
+            return False
 
     def _verify_after(self, p, chan, thread) -> bool:
         import plain_msgs as pm
@@ -1023,15 +1161,16 @@ class Interactions:
         if p.get("status") != "queued":
             self._ephemeral(chan, user, f"That one is {p.get('status')}, not queued.", thread)
             return "noop:" + str(p.get("status"))
-        q, _entry = self.store.dequeue(p["id"], note=f"Taken out of the merge queue by <@{user}>. Nothing was merged.",
-                                       user=user)
+        said = ("The merge is still half done: Undo merge puts back what moved."
+                if (p.get("queued") or {}).get("was") == "partial" else "Nothing was merged.")
+        q, _entry = self.store.dequeue(p["id"], note=f"Taken out of the merge queue by <@{user}>. {said}", user=user)
         if not q:
             self._ephemeral(chan, user, "Too late: its turn already came. Look at the card.", thread)
             return "noop:cancel"
         self._refresh(q)
         if not q.get("ts"):                # no card to redraw: say it
             import plain_msgs as pm
-            self._ephemeral(chan, user, f"Taken out of the queue: {pm.venue_name(q)}. Nothing was merged.", thread)
+            self._ephemeral(chan, user, f"Taken out of the queue: {pm.venue_name(q)}. {said}", thread)
         self._refresh_queue()              # positions move up
         self._redraw_cardless(q["id"])
         self.pump()                        # posts the "queue finished" line if this was the last one

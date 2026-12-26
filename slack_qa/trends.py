@@ -290,9 +290,10 @@ def _post_text(m: dict) -> str:
 
 
 def build_digest(messages: list[dict], now: float | None = None, rows: list[dict] | None = None,
-                 top: int = 8) -> str:
+                 top: int = 8, asked_list: bool = False) -> str:
     """The weekly digest text. messages = #feedback history (any order, 28+ days); rows = live table-11 rows for the
-    "we already list it" split (None = not checked). Internal / test accounts are left out (standing rule)."""
+    "we already list it" split (None = not checked). Internal / test accounts are left out (standing rule).
+    asked_list=True (ASKED_FOR_LIST=1): the top-requested section is left to asked_for.py, which run_digest adds."""
     now = now or time.time()
     wk, prev, month = now - 7 * 86400, now - 14 * 86400, now - 28 * 86400
     this_c, prev_c = collections.Counter(), collections.Counter()
@@ -382,7 +383,7 @@ def build_digest(messages: list[dict], now: float | None = None, rows: list[dict
         if this_c[c]:
             lines.append(f"• *{LABEL[c]}:* {this_c[c]}")
     asked = sorted(req.values(), key=lambda e: (-len(e["users"]), -e["n"], e["name"].lower()))[:top]
-    if asked:
+    if asked and not asked_list:
         lines.append("\n*Most-requested vendors we don't list (last 28 days)*")
         lines += [f"• {esc(e['name'])}: {len(e['users'])} couple{'s' if len(e['users']) != 1 else ''}"
                   + (f", asked {e['n']} times" if e["n"] > len(e["users"]) else "") for e in asked]
@@ -391,7 +392,9 @@ def build_digest(messages: list[dict], now: float | None = None, rows: list[dict
         lines.append("\n*Venues reported more than once (last 28 days)*")
         lines += [f"• {esc(p['name'])} ({v}): {p['n']} reports, "
                   + ", ".join(f"{LABEL[c].lower()} {n}" for c, n in p["cats"].most_common()) for v, p in rep]
-    lines.append("\n_What I do with these: venue requests get an add-to-list card in their thread; duplicates get a "
+    venue_note = "asked-for venues go on the list below (no card)" if asked_list else \
+        "venue requests get an add-to-list card in their thread"
+    lines.append(f"\n_What I do with these: {venue_note}; duplicates get a "
                  "merge card. PDF and pricing problems are counted here only (fixing them needs a data write I don't "
                  f"have yet). Team and test accounts left out ({excluded} posts)._")
     return "\n".join(lines)[:3900]
@@ -410,6 +413,31 @@ def run_digest(bot, now: float | None = None) -> str:
             rows = VendorDirectory(bot.xano).rows()
         except Exception:  # noqa: BLE001 - the digest still runs without the "already listed" split
             log.exception("trend digest: vendor read failed")
-    text = build_digest(msgs, now=now, rows=rows) + "\n_Tulle Bot (automated, read-only)._"
-    res = bot.slack.post_message(channel, text, sanitize=True)
-    return f"trends:{len(msgs)}:{'ok' if res.get('ok') else res.get('error')}"
+    sign = "\n_Tulle Bot (automated, read-only)._"
+    if not config.asked_for_list():
+        text = build_digest(msgs, now=now, rows=rows) + sign
+        res = bot.slack.post_message(channel, text, sanitize=True)
+        return f"trends:{len(msgs)}:{'ok' if res.get('ok') else res.get('error')}"
+    return _digest_with_list(bot, channel, msgs, now or time.time(), rows, sign)
+
+
+def _digest_with_list(bot, channel: str, msgs: list, now: float, rows: list | None, sign: str) -> str:
+    """ASKED_FOR_LIST=1: the digest plus the full asked-for list; what doesn't fit goes in its thread."""
+    import asked_for
+    log_rows, log_read = asked_for.read_log(bot.xano)
+    found = asked_for.collect(msgs, log_rows, now)
+    entries, info = asked_for.build(found, rows, bot.store.meta(asked_for.META) or {}, now)
+    head = build_digest(msgs, now=now, rows=rows, asked_list=True) + "\n"
+    chunks = [head]
+    for line in asked_for.lines(entries, info, found, log_read, rows is not None):
+        if len(chunks[-1]) + len(line) + 1 > 3900 - len(sign):
+            chunks.append(line)
+        else:
+            chunks[-1] += "\n" + line
+    res = bot.slack.post_message(channel, chunks[0] + sign, sanitize=True)
+    ok = bool(res.get("ok"))
+    for more in chunks[1:] if ok else []:
+        ok = bool(bot.slack.post_message(channel, more, thread_ts=res.get("ts"), sanitize=True).get("ok")) and ok
+    if ok:                                  # "added since last week" compares with what was actually posted
+        bot.store.set_meta(asked_for.META, info["state"])
+    return f"trends:{len(msgs)}:{'ok' if ok else res.get('error') or 'list-not-sent'}"

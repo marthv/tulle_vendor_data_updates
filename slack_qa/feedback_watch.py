@@ -127,11 +127,14 @@ class FeedbackWatcher:
     def handle(self, ev: dict) -> str:
         if not config.feedback_watch():
             return "feedback:watch-off"
-        if config.feedback_venue_requests():
+        listing = config.asked_for_list_will_post()
+        if config.feedback_venue_requests() or listing:
             import trends
             vr = trends.parse_venue_request(post_text(ev))
-            if vr is not None:
+            if vr is not None and config.feedback_venue_requests():
                 return self._venue_request(vr, ev)
+            if listing and vr is not None:                   # an unreadable notice keeps the path below
+                return "feedback:venue-request:to-list"
         if self.state.over_budget():
             return "feedback:over-budget"
         today = time.strftime("%Y-%m-%d", time.gmtime())
@@ -226,6 +229,8 @@ class FeedbackWatcher:
         stat["couples"] = list(dict.fromkeys(list(stat.get("couples") or []) + [who]))[-200:]
         self.store.set_meta(key, stat)
         n, m = stat["n"], len(stat["couples"])
+        if config.asked_for_list_will_post():                      # the Monday list, not a task card
+            return "feedback:venue-request:to-list"
         prior = self.store.by_key(key, active_only=True)
         if prior:
             p = prior[-1]
