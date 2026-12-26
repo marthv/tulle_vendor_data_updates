@@ -7733,6 +7733,89 @@
         "ship_p": 0.95,
         "owner_rule": "Fixed before the start. Whole weeks. One read at day 28: keep the new layout if >= 95% chance it is ahead on clicks and its phone purchases per viewer are not under half of today's page. If not, one more read at day 56, same rule. If still not: back to today's page, recorded as 'layout alone is not a large effect'. Stop at once on a wrong amount, wrong link or broken button. Day 7: stop if clicks on the new layout are under half of today's page."
       }
+    },
+    {
+      "id": "EXP-2026-12-price-report-total-first",
+      "category": "Price Report & PI card",
+      "name": "Price Report: total first (new first screen for members and free accounts), date side off",
+      "status": "live",
+      "framework_version": 2,
+      "owner": "Vivek",
+      "launched_by": "Claude Code",
+      "tier": "ux",
+      "bucket": "payment_funnel",
+      "in_rotation": false,
+      "themes": [
+        "price report",
+        "paywall",
+        "venue page"
+      ],
+      "tldr": "A launch to everyone, not a split test. The Price Report on every venue page now opens with the percentile line and scale, then the estimated venue total beside the guest count, then one bar per fee with where the number comes from. Free accounts see the same layout with every amount and bar a fixed blurred placeholder and one unlock button. The price-by-date side is built but switched off.",
+      "what_changed": "Production publish 2026-12-26 about 02:29 UTC (2026-12-25 21:29 Eastern), WeWeb build 1525: Price Report component version af52192 with the new look on for every host (element binding dateTab true) and the date side off (dateGrid passed only when the variable dateGridOn is true; it is false). The fee-by-fee 'typical in state' table moved behind 'How we got this' for members; the free view's old fee table was replaced by blurred fee bars.",
+      "surfaces": [
+        "weweb:venue",
+        "component:ww-price-report"
+      ],
+      "audience": {
+        "segment": "everyone who opens a venue page with a Price Report, members and free accounts",
+        "est_daily_exposed": 84,
+        "est_note": "Free accounts shown the locked report: 1,436 in 17 days (12-07 to 12-23), about 84 a day. Members not counted here."
+      },
+      "hypothesis": "If the total and the percentile sit at the top and the free view is a blurred copy of the paid view, then free couples tap unlock at least as often and members still open the pricing PDF, because the value is visible on the first screen.",
+      "tests": "Does the new first screen hold or raise free unlock taps from the report, without lowering PDF opens? Before/after only.",
+      "goal": "Owner's bar (2026-12-25): no drop in unlock taps and no drop in PDF opens after 7 days. Stop rule: switch back if free unlock taps are 4 points or more below 17.0% after 7 days live.",
+      "primary_metric": "Free accounts shown the locked report who tap its unlock button (Mixpanel price_report_locked_shown -> clicked_membership_for_pricing_venue_price_report)",
+      "guardrail": "Pricing PDF opens from the report do not drop",
+      "metric": {
+        "key": "manual",
+        "params": {},
+        "direction": "increase",
+        "baseline": 0.17,
+        "baseline_note": "244 of 1,436 free accounts shown the locked report tapped unlock, 2026-12-07 to 2026-12-23 (from the spec; not re-read at launch).",
+        "mde_rel": 0.24,
+        "label": "free unlock taps from the Price Report"
+      },
+      "guardrails": [
+        {
+          "key": "purchases_per_day",
+          "label": "purchases per day",
+          "params": {},
+          "max_drop_rel": 0.25
+        }
+      ],
+      "assignment": {
+        "type": "rollout",
+        "note": "Everyone gets it. No control group; read as before/after."
+      },
+      "design": "pre/post",
+      "start_date": "2026-12-26",
+      "planned_days": 7,
+      "max_days": 14,
+      "review_date": "2027-01-02",
+      "end_date": null,
+      "dates_note": "Live 2026-12-26 about 02:29 UTC. The 50/50 price test on new accounts starts the same night (2026-12-26 05:00 UTC).",
+      "reporting": "manual",
+      "rollback": "WeWeb editor, venue page, Price Report element 9568da51: put back the two values saved in tulletogether .claude/weweb_backups/venue_price_report_element_pre_look_only_2026-12-25.json (dateTab, dateGrid) and publish: the old layout returns. Or reactivate the previous component version (1bfbbe8) in the WeWeb dashboard and publish: keeps the new member look, returns the old free table.",
+      "links": [
+        "tulletogether specs/2026-12-25-price-report-key-values-first.md",
+        "tulletogether .claude/decisions_2026-12-21/run/date-look-build/QA10_2026-12-25.md",
+        "tulletogether .claude/decisions_2026-12-21/run/date-look-build/QA6_2026-12-25.md"
+      ],
+      "results": [],
+      "stat_sig": "not computed",
+      "decision": "",
+      "outcome": null,
+      "decided_on": null,
+      "confounds_noted": [
+        "The 50/50 price test on new accounts starts within hours of this launch; a suggestion from the coordination session (not the owner's decision) is to read this bar on the side that keeps today's prices.",
+        "Same publish carried the phone plans layout pieces (flag off).",
+        "Holiday week traffic."
+      ],
+      "risks": [
+        "Pre/post only: evidence, not proof.",
+        "The free view's placeholder bars have fixed lengths that do not follow the venue's real fees.",
+        "The price-by-date side stays off until the month grid is fixed (about 3 in 10 month-grid venues under-show months)."
+      ]
     }
   ],
   "changes": [
@@ -8897,6 +8980,16 @@
       ],
       "source": "brevo",
       "ref": "tulletogether specs/2026-12-23-email-sequences.md Log, 2026-12-25; Brevo automation 22, version v1.aff3ae3e80d00ca5b2d263d9110bfcca; old definition saved in run/email-campaign/brevo_build/wf22_pre_edit_2026-12-25_evening.json"
+    },
+    {
+      "date": "2026-12-26",
+      "what": "Price Report new first screen went live for everyone (members and free accounts), date side off: production publish about 02:29 UTC, WeWeb build 1525, component af52192. Before/after reads of Price Report unlock taps, PDF opens and venue-page behaviour break at this time.",
+      "affects": [
+        "EXP-2026-12-price-anchors",
+        "EXP-2026-12-price-report-total-first"
+      ],
+      "source": "weweb",
+      "ref": "tulletogether specs/2026-12-25-price-report-key-values-first.md Log, 2026-12-25"
     }
   ]
 }
