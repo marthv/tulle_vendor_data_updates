@@ -8878,6 +8878,25 @@
       ],
       "source": "weweb",
       "ref": "tulletogether .claude/decisions_2026-12-21/run/experiment-readouts/REPORT.md, section 'Forever first on phones'; board card s5-d8"
+    },
+    {
+      "date": "2026-12-25",
+      "what": "Day 6 email switched on (Brevo automation 26): couples created exactly 6 days ago with no pricing PDF opened, not paid, not a marked vendor, not held back. Subject: You still have free pricing PDFs available! Button: Discover Vendors. About 26 couples a day; 1 in 10 held back (account number ending in 0). Reach: New free couples on day 6; adds one email. Overlaps the no-venue-view sequence (Brevo 15) for couples who never viewed a venue.",
+      "affects": [
+        "EXP-2026-11-welcome-subject",
+        "EXP-2026-12-price-anchors"
+      ],
+      "source": "brevo",
+      "ref": "tulletogether specs/2026-12-23-email-sequences.md Log, 2026-12-25; Brevo automation 26; first run 2026-12-26 12:00 ET"
+    },
+    {
+      "date": "2026-12-25",
+      "what": "Quiet-couples sequence edited (Brevo automation 22): new first email (Still looking at {venue}?), marked vendors and held-back couples left out, area no longer required to enter, day 34 email removed, day 39 10% off kept. 9 couples mid-sequence left. About 56 couples a day. Reach: Unpaid couples quiet for 30 days. Before/after reads of this sequence's clicks and unsubscribes break at this date; baseline 11-25 to 12-24 was about 1.0% clicks and 2.8% unsubscribes on the first email.",
+      "affects": [
+        "EXP-2026-12-price-anchors"
+      ],
+      "source": "brevo",
+      "ref": "tulletogether specs/2026-12-23-email-sequences.md Log, 2026-12-25; Brevo automation 22, version v1.aff3ae3e80d00ca5b2d263d9110bfcca; old definition saved in run/email-campaign/brevo_build/wf22_pre_edit_2026-12-25_evening.json"
     }
   ]
 }
