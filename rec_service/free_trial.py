@@ -36,10 +36,27 @@ class Ticket:
     def __init__(self, uid, used, auto_used, code, plan):
         self.uid, self.used, self.auto_used, self.code, self.plan = uid, used, auto_used, code, plan
         self.auto = False            # holds one of the uncounted places
+        self.price_limit = False     # no plan, and the question carries a price limit (nobody checks it for them)
+        self.event = None            # sent only once the counted row is saved
         self.done = self.counted = False
 
     def left(self):
         return max(0, limit() - self.used - (1 if self.counted else 0))
+
+
+    @property
+    def report(self):
+        """Their plan shows the Price Report elsewhere: exact figures and the all-in total."""
+        return self.plan == assistant_access.FOUR_WEEK
+
+    @property
+    def printed(self):
+        """A current plan without the Price Report: the figures printed in a venue's PDF, no computed total."""
+        return self.plan in SHORT_PLANS and not self.report
+
+
+SHORT_PLANS = (assistant_access.FOUR_WEEK, assistant_access.ONE_WEEK, assistant_access.NO_PURCHASE,
+               assistant_access.PLAN_UNREAD)
 
 
 def limit():
@@ -87,7 +104,7 @@ def _enrolled(user):
         return None
     half = _ARMS[uid] = split(uid)
     if xano.has_paid_access(user):
-        return code, "short_plan", half
+        return code, assistant_access.current_plan(user), half
     return code, ("lapsed_plan" if user.get("date_until_access") else "free"), half
 
 
@@ -186,6 +203,7 @@ def question(user, text=""):
         raise HTTPException(402, dict(assistant_access.refusal(user, code), status=REASON, reason=REASON,
                                       free_trial={"left": 0, "limit": limit()}))
     ticket = Ticket(uid, used, auto, code, plan)
+    ticket.price_limit = plan not in SHORT_PLANS and not is_auto and has_price_limit(text)
     if is_auto:
         _take_uncounted(ticket)
     token = _TICKET.set(ticket)
@@ -218,7 +236,8 @@ def row_kind(waived=False):
 
 def record(row):
     """Every usage row passes here before it is written: a successful trial answer is counted once per request.
-    True = this row is that count, so it must be saved before the answer is returned (a restart must not lose it)."""
+    True = this row is that count, so it must be saved before the answer is returned (a restart must not lose it):
+    then saved() when the write lands, or unsave() when it does not."""
     t = _TICKET.get()
     if not t or t.done or row.get("status") != "ok" or row.get("kind") not in (KIND, AUTO_KIND):
         return
@@ -234,16 +253,99 @@ def record(row):
         # one more than the higher of memory and the stored count, so answers finishing together each add one
         _TOTAL[t.uid] = max(_TOTAL.get(t.uid, 0), t.used) + 1
         number = _TOTAL[t.uid]
-    _event(t.uid, "rec_free_trial_question", {"plan": t.plan, "question_number": number,
-                                              "prices": "plan" if t.plan == "short_plan" else "locked"})
+    t.event = {"plan": t.plan, "question_number": number,
+               "prices": "report" if t.report else "printed_pdf" if t.printed else "locked"}
     return True
+
+
+def saved():
+    t = _TICKET.get()
+    if t and t.event:
+        props, t.event = t.event, None
+        _event(t.uid, "rec_free_trial_question", props)
+
+
+def unsave(row):
+    """The counted row was not written and no answer goes out: give the question (or uncounted place) back."""
+    t = _TICKET.get()
+    if not t:
+        return
+    with _LOCK:
+        store = _AUTO if row.get("kind") == AUTO_KIND else _TOTAL
+        store[t.uid] = max(0, store.get(t.uid, 0) - 1)
+    t.counted, t.event = False, None
+
+
+# A price limit in the couple's own words. A plan-less trial answer never checks it, so code says so.
+_AMOUNT = (r"(?:\$\s?\d[\d,.]*\s?[kK]?|\b\d[\d,.]*\s?(?:k|K|grand|thousand|dollars?)\b|"
+           r"\b\d{1,3}(?:,\d{3})+\b|\b(?!20[2-3]\d\b)\d{4,6}\b)")
+_LIMIT_WORD = (r"\b(?:under|below|less than|no more than|not more than|up to|within|max(?:imum)?|cheaper than|budget\w*|"
+               r"spend(?:ing)?|afford\w*|fits?|price (?:range|limit|cap)|cap(?:ped)?)\b")
+_HAS_LIMIT = re.compile(r"%s|%s.{0,25}?%s|%s.{0,25}?(?:%s|\bor (?:less|under|below)\b|\bmax\b)|"
+                        r"\b(?:in|within|under|fits?) (?:my|our|the) (?:budget|price range)\b"
+                        % (r"\$\s?\d", _LIMIT_WORD, _AMOUNT, _AMOUNT, _LIMIT_WORD), re.I)
+LIMIT_LINE = ("I haven't checked these against your price limit. "
+              "Each venue's pricing PDF shows what it charges.")
+
+
+def has_price_limit(text):
+    return bool(_HAS_LIMIT.search(str(text or "")))
+
+
+def add_limit_line(text):
+    """Called after every price filter (they delete the model's own honest sentence)."""
+    t = _TICKET.get()
+    if not t or not t.price_limit or LIMIT_LINE in str(text or ""):
+        return text
+    return (LIMIT_LINE + "\n\n" + str(text or "")).strip()
+
+
+# An older chat's figures, stripped before a trial model without the Price Report reads it: $ % k (agent._no_figures)
+# plus bare amounts ("21,450", "32 thousand").
+_BARE = re.compile(r"\b\d{1,3}(?:,\d{3})+\b|\b\d+(?:\.\d+)?\s?(?:thousand|grand)\b", re.I)
+
+
+def strip_bare_figures(text):
+    return " ".join(p for p in re.split(r"(?<=[.!?])\s+", text or "") if p and not _BARE.search(p)).strip()
+
+
+# A current plan is never told that exact prices need Forever: it can open the PDFs now.
+_PRICE_WORD = re.compile(r"\b(?:pric\w*|exact\w*|figures?|costs?|estimates?|breakdown|totals?|numbers?)\b", re.I)
+
+
+def drop_forever_price_claims(text):
+    out = []
+    for line in str(text or "").split("\n"):
+        parts = re.split(r"(?<=[.!?])\s+", line)
+        kept = [p for p in parts if not (re.search(r"\bforever\b", p, re.I) and _PRICE_WORD.search(p))]
+        if kept or not line.strip():
+            out.append(" ".join(kept))
+    return "\n".join(out).strip()
+
+
+def answer_filters(result):
+    """The trial's last pass over a finished answer (text and card lines), after the price-free guard."""
+    t = _TICKET.get()
+    if not t:
+        return result
+    def clean(s):
+        if not t.report:                  # no Price Report: no computed verdict against their budget
+            s = drop_budget_claims(s)
+        if t.plan in SHORT_PLANS:
+            s = drop_forever_price_claims(s)
+        return s
+    out = dict(result, text=clean(result.get("text")),
+               cards=[dict(c, reason=clean(c["reason"])) if c.get("reason") else c for c in result.get("cards") or []])
+    out["text"] = add_limit_line(out["text"])
+    return out
 
 
 # A trial question never says how a venue sits against a budget: asking again with another number would narrow the price.
 _BUDGET_WORD = re.compile(r"\bbudget(?:ed)?\b|\bprice range\b|\bto spend\b|\b(?:your|that) number\b|\bspending\b", re.I)
 _AGAINST = re.compile(r"\b(?:over|under|above|below|beyond|within|inside|outside|exceed(?:s|ed|ing)?|fit(?:s|ting)?|"
                       r"stretch|afford\w*|too|out of|left out|because|more than|less than|rul(?:e|ed|es) out)\b", re.I)
-_PRICED_OUT = re.compile(r"\b(?:too high|too expensive|too pricey|priced out)\b", re.I)
+_PRICED_OUT = re.compile(r"\b(?:too high|too expensive|too pricey|priced out)\b|"
+                         r"\b(?:in|within) (?:your|the|that) (?:budget|price range)\b", re.I)
 
 
 def drop_budget_claims(text):

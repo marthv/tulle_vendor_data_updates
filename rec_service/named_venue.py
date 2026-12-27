@@ -17,6 +17,13 @@ SIMILAR_MAX = 3
 _WISH = set(lookup.DESCRIPTORS) | {"semi", "clear", "tent", "house", "dessert", "desserts", "pictures", "photos", "not",
                                    "nothing", "too", "very", "more", "less"}
 _WISH |= {"string", "lights", "fairy", "black", "tie", "market", "bar", "dance", "floor"}
+_WISH |= {"candlelit", "candlelight", "candles", "courtyard", "moody", "romantic", "cozy", "cosy", "rustic", "elegant",
+          "intimate", "whimsical", "boho", "vintage", "modern", "industrial", "waterfront", "oceanfront", "lakefront",
+          "rooftop", "mountain", "forest", "outdoor", "indoor", "greenhouse", "fireplace", "sunset", "view", "views"}
+# "Napa wineries", "country clubs": a kind of venue in the plural is a search, unless a venue carries exactly that name.
+_KINDS = re.compile(r"\b(?:venues|wineries|vineyards|barns|hotels|resorts|clubs|ranches|farms|estates|mansions|gardens|"
+                    r"breweries|distilleries|museums|restaurants|lofts|halls|castles|inns|lodges|churches|rooftops|"
+                    r"courses|spaces|places)$")
 # Asked for as a thing, never a venue: these lose even to a vendor of exactly that name.
 _NEVER_A_NAME = {"blacktie", "stringlights", "fairylights", "marketlights", "openbar", "dancefloor", "bridalsuite",
                  "photobooth"}
@@ -141,6 +148,26 @@ def _is_town(words, states, geocode):
         return False
 
 
+def _spellings(name, state):
+    """The words to look up as a town: with "the" and friends dropped, and as typed ("The Woodlands")."""
+    bare = _typed_words(name, state)
+    typed = lookup.norm(name).split()
+    drop = set(lookup.norm(state).split()) | {a for a, f in lookup.STATE_ABBR.items() if state and f == lookup.norm(state)}
+    typed = [t for t in typed if t not in drop]
+    return [bare] + ([typed] if typed != bare and typed[:1] == ["the"] and len(typed) > 1 else [])
+
+
+def _a_town(name, states, state, geocode):
+    return any(_is_town(words, states, geocode) for words in _spellings(name, state))
+
+
+def _town_in_address(words, matches, states):
+    """The typed words are the town a matched venue stands in ("<Town>, <State>" finding "Inn at <Town>")."""
+    want = "".join(words)
+    return bool(want) and any(_state(m) in states and any(lookup.norm(part).replace(" ", "") == want
+                              for part in str(m.get("address") or "").split(",")[:-1]) for m in matches)
+
+
 def not_a_venue(q, text, res, state, geocode=None, home=()):
     """True when the words are a wish, a request or a town, not a venue's name. A town in the state they gave (else in
     their wedding state) wins over a venue of that name somewhere else; a venue of that name there wins over the town."""
@@ -154,7 +181,13 @@ def not_a_venue(q, text, res, state, geocode=None, home=()):
     if namesakes:
         if not where or any(_state(m) in where for m in namesakes):
             return False
-        return _is_town(bare, where, geocode)
+        # typed with "The": only the town of that full name counts ("The Woodlands"), never the name without it
+        words = _spellings(name, state)[-1]
+        return _is_town(words, where, geocode)
+    if where and _town_in_address(bare, matches, where):
+        return True
+    if _KINDS.search(lookup.norm(name)):
+        return True
     if re.match(r"^(?:in|near|around)\s", name, re.I):
         return True
     if _WISH_CUE.search(text or ""):
@@ -165,9 +198,10 @@ def not_a_venue(q, text, res, state, geocode=None, home=()):
     if _DATE.search(text or "") and _is_town(_typed_words(_DATE.sub(" ", name), state), [state] if state else [], geocode):
         return True                                    # "Ferndale, Ohio, Nov 2027": a town and a date
     # A town: no venue-type word and the geocoder knows the place. A near spelling of a venue is a typo of the venue.
-    if res.get("status") == "dym" and matches and closeness(q, matches[0]) >= NEAR_MISS:
+    if (res.get("status") == "dym" and matches and closeness(q, matches[0]) >= NEAR_MISS
+            and (not state or _state(matches[0]) == state)):   # a near spelling in another state loses to their town
         return False
-    return _is_town(bare, [state] if state else [], geocode) or bool(where) and _is_town(bare, where, geocode)
+    return _a_town(name, [state] if state else [], state, geocode) or bool(where) and _a_town(name, where, state, geocode)
 
 
 def apply(q, text, res, geocode=None, home=()):
@@ -184,6 +218,10 @@ def apply(q, text, res, geocode=None, home=()):
         other = [m for m in matches if _state(m) == state and (holds(q, m, state) or closeness(q, m) >= NEAR_MISS)]
         return dict(res, status="elsewhere", matches=namesakes[:3], wrong_place=True, elsewhere_of=state,
                     similar_here=other[:2], said_state=state, vendor_kind="Venue")
+    here_named = [m for m in namesakes if _state(m) == state]
+    if here_named and not any(_state(m) == state for m in matches):
+        # the exact-name venue in the asked state is held but was not ranked: it is the answer, never "not found"
+        return dict(res, status="found", matches=here_named[:1], wrong_place=False, said_state=state, vendor_kind="Venue")
     if (res.get("vendor_kind") or "Venue") != "Venue" or not matches:
         return res
 

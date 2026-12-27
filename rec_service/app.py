@@ -68,6 +68,7 @@ from chips import (STARTER_CHIPS, STARTER_CHIPS_COST_TOOLS, CHIP_TOPUPS, dedupe_
                    guarantee_next_step, more_chips, place_action_chip, tool_chips)
 import assistant_access
 import free_trial
+import trial_prices
 import compare
 import config
 import cost_tools
@@ -183,11 +184,14 @@ def _save_counted(row):
     Two tries, then no answer (never one that was not counted)."""
     for last in (False, True):
         try:
-            return xano.log_usage(row)
+            xano.log_usage(row)
         except Exception as e:
             print("free_trial: usage save failed:", repr(e)[:160])
             if last:
+                free_trial.unsave(row)      # no answer, so no question used
                 raise HTTPException(502, {"status": "error"})
+        else:
+            return free_trial.saved()
 
 
 def _submit_usage(row):
@@ -304,7 +308,14 @@ def _pf(out, user, asked=None):
 
 def _card_totals(user, level):
     """Today's per-card total on (the /rec/status card_totals rule): a full member, REC_CARD_TOTALS for them, entitled."""
-    return bool(level == "full" and config.on_for(config.CARD_TOTALS, (user or {}).get("id")) and xano.pi_entitled(user))
+    return bool(level == "full" and config.on_for(config.CARD_TOTALS, (user or {}).get("id"))
+                and (xano.pi_entitled(user) or _trial_report(user)))
+
+
+def _trial_report(user=None):
+    """A free-trial question from a plan that includes the Price Report (answers exactly like a full member)."""
+    t = free_trial.current(user)
+    return bool(t and t.report)
 
 
 def _is_ww(out):
@@ -823,13 +834,21 @@ def _miss_help(cards, guests, user, figures):
 def _detail(paid, access):
     """What the model may see: "full" (full members) / "light" (a plan without full figures - and, since the open
     planner of 2026-10-31 with REC_FREE_PRICING=light, no plan at all) / "free" (no plan, price-free free_mode)."""
-    if free_trial.current():      # trial: what the account already sees elsewhere, never more
-        return "light" if access else "free"
+    t = free_trial.current()
+    if t:                         # trial: what the account already sees elsewhere, never more
+        return "full" if t.report else "light" if access else "free"
     if paid:
         return "full"
     if access or (config.FREE_DAILY_MODE and config.FREE_PRICING == "light"):
         return "light"
     return "free"
+
+
+def _trial_agent_args():
+    t = free_trial.current()
+    if not t or t.plan not in free_trial.SHORT_PLANS:
+        return {}
+    return {"trial_plan": "report" if t.report else "printed"}
 
 
 def _counters(kind, paid, rows, counted_free, feedback_given, access=True, spent=True, row_tools=""):
@@ -931,7 +950,9 @@ def _run_guarded(kind, token, user, messages, chat_id=0, prior_ids=(), active_fi
         # Price question from someone not on Forever (2026-10-26): answer on fit + one Forever line + the
         # upgrade card, at most once per chat. Detected on the couple's own words, not left to the model.
         last = messages[-1].get("content") if messages else ""
-        price_q = (kind != "opening" and not paid and isinstance(last, str) and upsell.is_price_question(last)
+        ticket = free_trial.current()
+        price_q = (kind != "opening" and not paid and not (ticket and ticket.plan in free_trial.SHORT_PLANS)
+                   and isinstance(last, str) and upsell.is_price_question(last)
                    and not upsell.shown_in(history))
         # Reuse today's opening (2026-10-27, opening_reuse.py): only after the full _gate above allowed it, and only
         # when every input below is unchanged. No model call, no rec_usage row, nothing counted.
@@ -972,6 +993,7 @@ def _run_guarded(kind, token, user, messages, chat_id=0, prior_ids=(), active_fi
                                              if kind == "opening" and config.PRESEARCH else None),
                                   route=(kind == "refine"),     # agent: only with config.REFINE_ROUTER (2026-11-07)
                                   on_note=lambda n: xano.add_memory_note(user["id"], n), search_log=slog,
+                                  **_trial_agent_args(),
                                   **({"progress": tracker} if tracker else {}))
     except Exception as e:  # never charge a free refine for our own failure
         opening_reuse.INFLIGHT.end(user["id"], inflight)
@@ -989,10 +1011,7 @@ def _run_guarded(kind, token, user, messages, chat_id=0, prior_ids=(), active_fi
         # REC_FREE_BUDGET_FIT: the three verdict phrases survive (only in a sentence with no figure at all).
         result = free_mode.sanitize_result(result, allow_verdicts=bool(usage.get("budget_fit")), v2=config.CORE_V2, planning=config.COST_TOOLS_IN_CHAT)
         redactions = result.pop("price_redactions", 0)
-    if free_trial.current():
-        result["text"] = free_trial.drop_budget_claims(result.get("text"))
-        result["cards"] = [dict(c, reason=free_trial.drop_budget_claims(c["reason"])) if c.get("reason") else c
-                           for c in result.get("cards") or []]
+    result = free_trial.answer_filters(result)
     if config.VENUE_LOG and usage.get("venue_keywords"):
         typed = next((m.get("content") for m in reversed(messages or []) if m.get("role") == "user"
                       and isinstance(m.get("content"), str)), "")
@@ -1014,6 +1033,8 @@ def _run_guarded(kind, token, user, messages, chat_id=0, prior_ids=(), active_fi
         result["upsell_prompt"] = upsell.wall_prompt()
     if config.CORE_V2 and "chip_ids" in result:
         result = core_v2g.finalize(result)     # round 4: the Forever line never ends the reply; no question without chips; no orphan "Yes" chips
+    if free_trial.current() and free_trial.current().printed:     # after every tidy-up pass, so nothing moves the lines
+        result = trial_prices.add(result)
     if saved_lines:
         result["notes_saved"] = list(saved_lines) + list(result.get("notes_saved") or [])
     if reuse_fp is not None and not (tracker and tracker.cancelled()):
@@ -1368,7 +1389,7 @@ def _lookup_fast(token, user, text, last_assistant="", chat_id=0, tracker=None, 
     if config.ANSWER_NAMED:
         q["keep_exact"] = True
     t0 = time.time()
-    full = xano.beta_member(user)    # FULL detail = full members, exactly as agent.run's detail="full"
+    full = xano.beta_member(user) or _trial_report(user)    # FULL detail, exactly as agent.run's detail="full"
     try:
         prefer = agent._states_of(xano.profile_of(user))     # their wedding state breaks a "which one?" tie
     except Exception:
@@ -1614,6 +1635,9 @@ def _lookup_fast(token, user, text, last_assistant="", chat_id=0, tracker=None, 
     if _detail(paid, access) == "free":   # price-free mode: the same price guard as a model answer (text, cards, chips)
         result = free_mode.sanitize_result(result, v2=config.CORE_V2, planning=config.COST_TOOLS_IN_CHAT)
         result.pop("price_redactions", None)
+    result = free_trial.answer_filters(result)
+    if free_trial.current() and free_trial.current().printed:
+        result = trial_prices.add(result)
     if near:
         result["compare_with"] = near
     ms = int((time.time() - t0) * 1000)
@@ -2084,8 +2108,8 @@ def _refine_in_chat(token, user, chat, text, background, tracker=None, quote=Non
         chat_states=(_active_filters(history).get("states") or ()) if config.DID_YOU_MEAN else (), history=history)
     if out is None:
         msgs, kw = _model_inputs(history, text, user)
-        if free_trial.current(user):     # an older full-price chat: the trial's model never re-reads its figures
-            msgs = [dict(m, content=agent._no_figures(m["content"])) if m.get("role") == "assistant"
+        if free_trial.current(user) and not _trial_report(user):     # an older full-price chat: never re-read its figures
+            msgs = [dict(m, content=free_trial.strip_bare_figures(agent._no_figures(m["content"]))) if m.get("role") == "assistant"
                     and isinstance(m.get("content"), str) else m for m in msgs]
         if quote and msgs and msgs[-1].get("role") == "user":   # model-only: the stored turn stays the short question
             msgs = msgs[:-1] + [dict(msgs[-1], content=msgs[-1]["content"] + quote_block(quote, str(quote.get("_file_name") or "")))]
@@ -2457,7 +2481,8 @@ def _more_reply(history, access=True):
     picks = remaining[:agent.MORE_STEP]
     filters = _active_filters(history)
     # a free-trial question with a plan (a short plan) is "light": stored full-price cards lose their figures
-    priced = access and not free_trial.current()
+    ticket = free_trial.current()
+    priced = access and not (ticket and not ticket.report)
     if access and not priced:
         picks = [agent._light_card(c) for c in picks]
     picks = [dict(c, reason=w) for c, w in zip(picks, agent.why_lines(picks, priced=priced))]
@@ -2468,7 +2493,11 @@ def _more_reply(history, access=True):
         text = free_mode.sanitize_text(text)[0]
     # more_chips carries the last answer's chips forward - an action chip there would show twice in a row.
     chips = place_action_chip(chips, history, topups=CHIP_TOPUPS if access else free_mode.TOPUPS)
-    return {"text": text, "cards": picks, "chips": [] if config.OPEN_ENDED else chips, "left": len(remaining) - len(picks)}
+    out = free_trial.answer_filters({"text": text, "cards": picks})
+    if ticket and ticket.printed:
+        out = trial_prices.add(out)
+    return {"text": out["text"], "cards": out["cards"], "chips": [] if config.OPEN_ENDED else chips,
+            "left": len(remaining) - len(picks)}
 
 
 @app.post("/rec/more")
@@ -2497,10 +2526,12 @@ def _show_more(user, body, background, tracker):
     reply = _more_reply(history, access)
     picks, chips, text = reply["cards"], reply["chips"], reply["text"]
     filters = _active_filters(history)
-    free_trial.record(dict(base, status="ok"))
-    xano.log_usage(dict(base, status="ok", counted_as_free=counted_free, model="none", input_tokens=0,
-                        cache_read_tokens=0, cache_write_tokens=0, output_tokens=0, tool_calls=0,
-                        cost_usd=0, latency_ms=0))
+    row = dict(base, status="ok", counted_as_free=counted_free, model="none", input_tokens=0, cache_read_tokens=0,
+               cache_write_tokens=0, output_tokens=0, tool_calls=0, cost_usd=0, latency_ms=0)
+    if free_trial.record(row):
+        _save_counted(row)
+    else:
+        xano.log_usage(row)
     _POOL.submit(xano.mp_track, user["id"], "rec_server_request", {
         "kind": "more", "status": "ok", "forever": xano.has_forever(user), "beta_member": paid, "has_access": access, "source": "rec_service",
         "cost_usd": 0, "cards": len(picks), "more_cards": reply["left"],

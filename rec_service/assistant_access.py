@@ -206,6 +206,46 @@ def _plan_payments(rows):
     return out
 
 
+# The Price Report rule of the live access endpoint (Xano ep230 venue/pricing_intelligence_full, read 2026-12-27; the same
+# text is in ep299). Change one, change the other. Only for the free-question trial: what a current short plan sees elsewhere.
+_REPORT_DAYS = {"1 week": 8, "1 weeks": 8, "2 weeks": 15, "4 weeks": 29, "6 weeks": 43, "12 weeks": 85, "24 weeks": 169,
+                "52 weeks": 365}
+_REPORT_PLANS = {"4 weeks", "6 weeks", "12 weeks", "24 weeks", "52 weeks"}
+FOUR_WEEK, ONE_WEEK, NO_PURCHASE, PLAN_UNREAD = "four_week_plan", "one_week_plan", "no_purchase_plan", "plan_unread"
+
+
+def current_plan(user, now=None):
+    """For a non-Forever account with active access: FOUR_WEEK = the Price Report is included (the current window holds a
+    purchase of 4 weeks or longer; or legacy: $50+ paid with no plan rows), ONE_WEEK = only 1 or 2 week purchases in the
+    window, NO_PURCHASE = nothing on file, PLAN_UNREAD = the log could not be read (treated as the lower level)."""
+    now = now or dt.datetime.now(dt.timezone.utc)
+    end = xano._as_dt(user.get("date_until_access"))
+    try:
+        rows = _log(user)
+    except Exception as e:
+        print("assistant_access: plan unreadable:", repr(e)[:120])
+        return PLAN_UNREAD
+    mine = sorted(((t, str(ty).strip().lower()) for t, ty in rows if str(ty).strip().lower() in _REPORT_DAYS),
+                  key=lambda r: r[0])
+    cap = dt.timedelta(days=800 if any(ty == "52 weeks" for _, ty in mine) else 400)
+    if not end or end <= now or end - now > cap:          # a date that far out is a data fault: not a report plan
+        return NO_PURCHASE
+    if not mine:
+        try:
+            paid = float(user.get("total_amount_paid") or 0)
+        except (TypeError, ValueError):
+            paid = 0
+        return FOUR_WEEK if paid >= 50 else NO_PURCHASE
+    b = end
+    for _, ty in reversed(mine):          # newest first: each purchase covers the time just before the one after it
+        if b <= now:
+            break
+        if ty in _REPORT_PLANS:
+            return FOUR_WEEK
+        b -= dt.timedelta(days=_REPORT_DAYS[ty])
+    return ONE_WEEK
+
+
 LOG_WALL_S = 8                               # hard wall-clock cap for the whole lookup, both attempts together
 
 

@@ -1857,7 +1857,7 @@ def _routed_search(tool_list, context, messages):
 def run(token, user, paid, messages, profile_override=None, memory_notes=None, on_note=None, user_context="",
         detail="full", prior_vendor_ids=(), preferences="", active_filters=None, progress=None, search_log=None,
         profile_questions=None, known_area="", profile_extra=None, price_question=False, presearch=None,
-        route=False):
+        route=False, trial_plan=""):
     """messages: prior turns as [{"role": "user"|"assistant", "content": str}, ...], last one the user's.
     memory_notes: durable notes saved in earlier conversations (rec_memory).
     on_note(text): called when the model saves a new durable note.
@@ -2077,7 +2077,9 @@ def run(token, user, paid, messages, profile_override=None, memory_notes=None, o
     prefetch_stats = xano.CacheStats()   # benchmark + saved-card cache hits / misses this request (2026-10-27)
 
     def fetch_pricing(vid):
-        return xano.cached_venue_pricing(token, vid, paid and not light, user=user, stats=pricing_stats)
+        # trial_plan "report": the pricing cache keys on an older $50 rule, so this account reads it uncached
+        return xano.cached_venue_pricing(token, vid, paid and not light,
+                                         user=None if trial_plan == "report" else user, stats=pricing_stats)
 
     def kept_id(vid):
         """A vendor shown in an earlier answer may have been merged since: the kept vendor's id (one cached card read).
@@ -3221,6 +3223,11 @@ def run(token, user, paid, messages, profile_override=None, memory_notes=None, o
     elif light:
         context += ("\nDETAIL: LIGHT. This couple is not on Forever: recommend on fit and comparisons only, "
                     "with no dollar figures (see DETAIL LEVEL). The full price breakdown in Tulle Assistant is part of the Forever plan.")
+        if trial_plan == "printed":
+            context += ("\nTHIS COUPLE'S PLAN (overrides every line about Forever): they have a current plan that opens "
+                        "every venue's pricing PDF. Tulle adds the figures printed in each shown venue's PDF under your "
+                        "reply, so write no dollar figure for a venue yourself. Never say exact prices come with Forever "
+                        "or need another plan, and never work out a total.")
         if config.LIGHT_PRICE_BANDS:
             context += ("\nPRICE BANDS (this overrides 'no vendor figures' for bands only): each venue may carry a "
                         "price_band. You MAY quote a venue's price_band label exactly as written (e.g. \"about "

@@ -207,3 +207,49 @@ def test_the_card_under_a_wrong_state_venue_says_so(monkeypatch):
     import inspect
     src = inspect.getsource(app._lookup_fast)
     assert 'label = "In %s, not %s" % (named_venue._state(m)' in src
+
+
+def geo_the(name, states):
+    return (1, 2, name) if name.lower() == "the pinelands" and "Texas" in states else None
+
+
+@pytest.mark.parametrize("name,location,text,home", [
+    ("The Pinelands", "", "The Pinelands", ("Texas",)),
+    ("The Pinelands", "Texas", "The Pinelands, Texas", ())])
+def test_a_town_with_the_in_its_name_is_not_a_venue_elsewhere(name, location, text, home):
+    hit = res("found", v(1, "The Pinelands", "Colorado"))
+    assert named_venue.apply(q(name, location), text, hit, geo_the, home=home) is None
+
+
+@pytest.mark.parametrize("text", ["Sonora wineries", "Marlow barns", "Ferndale vineyards", "Dunmore hotels",
+                                  "country clubs", "candlelit courtyard", "moody greenhouse"])
+def test_a_kind_of_venue_or_a_wish_goes_to_the_model(text):
+    assert named_venue.apply(q(text), text, res("not_found"), geo) is None
+
+
+def test_a_venue_with_a_plural_name_is_still_found():
+    r = named_venue.apply(q("Quill Gardens"), "Quill Gardens", res("found", v(1, "Quill Gardens", "Ohio")), geo)
+    assert r["status"] == "found"
+
+
+@pytest.mark.parametrize("ranked", [[], [v(2, "Alder Hall Farm", "Iowa")]])
+def test_an_exact_name_venue_in_the_asked_state_is_used_when_the_list_lacks_it(ranked):
+    out = dict(res("not_found" if not ranked else "best", *ranked), exact_rows=[v(1, "Alder Hall", "Ohio")])
+    r = named_venue.apply(q("Alder Hall", "Ohio"), "Alder Hall in Ohio", out, geo)
+    assert r["status"] == "found" and r["matches"][0]["vendor_id"] == 1
+
+
+def test_a_town_and_state_that_only_finds_a_venue_named_after_it_goes_to_the_model():
+    hit = v(1, "Inn at Verrin", "Ohio", "4 Mill Rd, Verrin, OH 45000")
+    typed = q("Verrin", "Ohio")
+    assert named_venue.apply(typed, "Verrin, Ohio", res("found", hit), geo) is None
+
+
+def test_a_name_typed_with_the_is_not_lost_to_a_hamlet_without_it():
+    r = named_venue.apply(q("The Marlow", "Ohio"), "The Marlow in Ohio", res("found", v(1, "The Marlow", "Iowa")), geo)
+    assert r["status"] == "elsewhere" and r["wrong_place"]
+
+
+def test_a_town_beats_a_near_spelled_venue_in_another_state():
+    typed = q("Cedar Creek", "Ohio")
+    assert named_venue.apply(typed, "Cedar Creek, Ohio", res("dym", v(1, "Cedar Creeks", "Iowa")), geo) is None
