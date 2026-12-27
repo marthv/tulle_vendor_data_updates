@@ -1,0 +1,145 @@
+"""REC_ANSWER_NAMED (spec 2026-12-27 once-they-arrive, slice 1, bar 1): the venue they name, or an honest "not held".
+Venue names here are invented."""
+import pytest
+
+import app
+import config
+import lookup
+import named_venue
+import xano
+
+
+def v(vid, name, state, address=""):
+    return {"vendor_id": vid, "name": name, "state": state, "address": address or ("1 Road, Town, %s" % state)}
+
+
+def q(name, location="", **kw):
+    return dict({"name": name, "location": location, "alt_name": "", "alt_location": "", "cue": False}, **kw)
+
+
+def res(status, *ms):
+    return {"status": status, "matches": list(ms)}
+
+
+TOWNS = {"marlow", "cedar creek", "ferndale"}
+
+
+def geo(name, states):
+    return (1, 2, name) if name.lower() in TOWNS else None
+
+
+def test_typo_keeps_did_you_mean():
+    r = named_venue.apply(q("Willowmere chataeu"), "Willowmere chataeu",
+                          res("dym", v(1, "Willowmere Chateau", "New Jersey")), geo)
+    assert r["status"] == "dym" and r["matches"][0]["vendor_id"] == 1
+
+
+def test_dym_that_is_not_the_name_is_only_similar():
+    r = named_venue.apply(q("Tarnby grand"), "Tarnby grand",
+                          res("dym", v(1, "Quillon Ridge Ranch", "California")), geo)
+    assert r["status"] == "not_found" and not r["matches"] and r["similar_named"] == []
+
+
+def test_right_venue_under_another_state_says_where_it_is():
+    r = named_venue.apply(q("Copper Lantern", "Texas"), "Copper Lantern in Texas",
+                          res("found", v(1, "Copper Lantern", "Ohio")), geo)
+    assert r["status"] == "elsewhere" and r["wrong_place"] and r["elsewhere_of"] == "Texas"
+
+
+def test_another_states_different_venue_is_never_shown():
+    r = named_venue.apply(q("Pine Lantern Golf", "Maryland"), "Pine Lantern Golf, MD",
+                          res("found", v(1, "The Lantern", "California")), geo)
+    assert r["status"] == "not_found" and not r.get("similar_named")
+
+
+def test_dym_list_drops_other_states():
+    r = named_venue.apply(q("Harbors", "New Jersey"), "Harbors in Millbrook nj",
+                          res("dym", v(1, "Grand Harbors Hotel Firenze", "International")), geo)
+    assert r["status"] == "not_found" and r["similar_named"] == []
+
+
+def test_an_unheld_place_means_not_the_venue():
+    hit = v(1, "Mill Lantern", "California", "2 A St, Dunmore Hollow, California")
+    typed = q("Mill Lantern at Verrin", alt_name="Mill Lantern", alt_location="Verrin")
+    r = named_venue.apply(typed, "Mill Lantern at Verrin", res("elsewhere", hit), geo)
+    assert r["status"] == "not_found" and r["similar_named"][0]["vendor_id"] == 1
+
+
+def test_a_town_the_venue_is_in_is_fine():
+    hit = v(1, "Mill Lantern", "California", "2 A St, Dunmore Hollow, California")
+    r = named_venue.apply(q("Mill Lantern", "Dunmore Hollow"), "Mill Lantern in Dunmore Hollow", res("elsewhere", hit), geo)
+    assert r["status"] == "elsewhere"
+
+
+def test_exact_name_leads_over_a_longer_one():
+    r = named_venue.apply(q("elm run manor"), "elm run manor",
+                          res("best", v(1, "Bear Elm Run Manor Farm", "New Jersey"),
+                              v(2, "Elm Run Manor", "New York")), geo)
+    assert r["matches"][0]["vendor_id"] == 2 and r["status"] == "found"
+
+
+@pytest.mark.parametrize("name,text", [
+    ("Semi rustic rooftop", "Semi rustic rooftop"), ("rustic tent", "rustic tent"), ("too bright", "too bright"),
+    ("something with a courtyard", "something with a courtyard"), ("photos", "photos"), ("Near Marlow", "Near Marlow"),
+    ("Marlow", "Marlow NJ please"), ("Ferndale Georgia", "Ferndale Georgia"),
+    ("Ferndale", "our date is June 2028, the town is Ferndale"),
+])
+def test_wishes_and_towns_are_not_venue_names(name, text):
+    loc = "New Jersey" if "NJ" in text else "Georgia" if "Georgia" in text else ""
+    assert named_venue.apply(q(name, loc), text, res("dym", v(1, "Dune Lantern Lodge", "Arizona")), geo) is None
+
+
+def test_a_venue_with_a_wish_name_is_still_that_venue():
+    r = named_venue.apply(q("The Barn"), "The Barn", res("found", v(1, "The Barn", "Iowa")), geo)
+    assert r["status"] == "found"
+
+
+@pytest.mark.parametrize("typed,held", [
+    ("Ivy Thorn", "IvyThorn Estate"), ("Oat Bundle", "The Inn at Oat Bundle Farm"),
+    ("St Orins boathouse", "St. Orin's Boathouse"), ("Cloudfield manor", "The Cloudfield Manor at the Garden"),
+    ("maple fields st Orin", "Maplefield"), ("Willow Manor coat", "Willow Manor"),
+])
+def test_real_venues_still_found(typed, held):
+    r = named_venue.apply(q(typed), typed, res("found", v(1, held, "Georgia", "1 Rd, Saint Orin, Georgia")), geo)
+    assert r["status"] == "found" and r["matches"]
+
+
+def _fast(monkeypatch, found, text, full):
+    monkeypatch.setattr(config, "ANSWER_NAMED", True)
+    monkeypatch.setattr(app, "_find_and_price", lambda *a: dict(found))
+    monkeypatch.setattr(app, "_gate", lambda *a, **k: (full, full, [], False, False, {}))
+    for name, val in (("beta_member", full), ("profile_of", {}), ("saved_vendor_ids", []), ("mp_track", None),
+                      ("has_forever", full), ("geocode_city", None)):
+        monkeypatch.setattr(xano, name, lambda *a, _v=val, **k: _v)
+    for name in ("_submit_usage", "_venue_request_log"):
+        monkeypatch.setattr(app, name, lambda *a, **k: None)
+    monkeypatch.setattr(app, "_counters", lambda *a, **k: {})
+    monkeypatch.setattr(app, "_search_props", lambda *a, **k: {})
+    monkeypatch.setattr(app, "_ww_props", lambda *a, **k: {})
+    monkeypatch.setattr(app, "_detail", lambda *a, **k: "full" if full else "free")
+    monkeypatch.setattr(app, "_similar_near", lambda *a, **k: ([dict(v(9, "Oak Hall", "Texas"))], "in Texas"))
+    return app._lookup_fast("t", {"id": 1}, text)
+
+
+@pytest.mark.parametrize("full", [True, False])
+def test_not_held_answer_says_so_and_labels_similar(monkeypatch, full):
+    out = _fast(monkeypatch, {"status": "not_found", "matches": []}, "look up Juniper Yard in Texas", full)
+    assert out["text"].startswith("We don't have Juniper Yard")
+    assert "Similar venues we do have" in out["text"]
+    assert [c["reason"] for c in out["cards"]] == ["Similar"]
+    if not full:
+        assert "$" not in out["text"]
+
+
+def test_similar_by_name_is_never_presented_as_the_venue(monkeypatch):
+    found = {"status": "dym", "matches": [v(3, "The Lantern Room", "Texas")]}
+    out = _fast(monkeypatch, found, "look up Juniper Lantern Yard in Texas", False)
+    assert "Here's" not in out["text"] and "did you mean" not in out["text"].lower()
+    assert out["text"].startswith("We don't have Juniper Lantern Yard")
+
+
+def test_flag_off_leaves_the_result_alone(monkeypatch):
+    monkeypatch.setattr(named_venue, "apply", lambda *a, **k: pytest.fail("ran with the flag off"))
+    monkeypatch.setattr(config, "ANSWER_NAMED", False)
+    monkeypatch.setattr(lookup, "detect", lambda *a, **k: None)
+    assert app._lookup_fast("t", {"id": 1}, "hello there") is None

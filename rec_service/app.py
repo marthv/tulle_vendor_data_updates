@@ -76,6 +76,7 @@ import gap_fixes
 import free_mode
 import guards
 import lookup
+import named_venue
 import plan
 import wedding
 import notify
@@ -1369,6 +1370,17 @@ def _lookup_fast(token, user, text, last_assistant="", chat_id=0, tracker=None, 
     except Exception as e:   # Xano down / slow: never say "we don't have it" because of our own failure
         print("lookup fell back to the model:", repr(e)[:200])
         return None
+    if config.ANSWER_NAMED:
+        res = named_venue.apply(q, text, res, xano.geocode_city)
+        if res is None:
+            return None      # a wish, a town or a request, not a venue's name: the model reads it
+        if res.get("said_state") and not (q.get("location") or q.get("alt_location")):
+            q["location"] = res["said_state"]      # similar venues and the request note use the state they typed
+        if res.get("matches") and (res.get("vendor_kind") or "Venue") == "Venue" and res["status"] in (
+                "found", "best", "elsewhere"):
+            vid = res["matches"][0]["vendor_id"]
+            if vid not in (res.get("pricing") or {}):     # the check moved another venue to the front
+                res["pricing"] = dict(res.get("pricing") or {}, **{vid: _price_or_none(token, vid, full)})
     status = res["status"]
     if config.budget_share_on() and status not in ("found", "best", "elsewhere") and (
             budget_share.type_models(text) or budget_share.type_models(q.get("name"))):
@@ -1515,6 +1527,17 @@ def _lookup_fast(token, user, text, last_assistant="", chat_id=0, tracker=None, 
         text_out = ("We have %d venues that match “%s”: %s. Each card has its pricing PDF."
                     % (len(cards), name, ", ".join("%s (%s)" % (c.get("name"), w) for c, w in zip(cards, where))))
         chips = []
+    elif config.ANSWER_NAMED and res.get("similar_named"):
+        ms = res["similar_named"]
+        cards = [_lookup_card(m, None, full, guests, budget, "Similar name")[0] for m in ms]
+        opts = ["%s (%s)" % (c.get("name"), _place_label(c)) for c in cards]
+        state = res.get("said_state") or ""
+        text_out = "We don't have %s%s in Tulle. Similar names we do have: %s." % (
+            name, " in %s" % state if state else "", ", ".join(opts))
+        text_out += " Is it one of these?" if state else " Is it one of these, or which town is yours in?"
+        chips = [c.get("name") for c in cards if c.get("name")]
+        venue_request = {"name": name, "location": q.get("location") or q.get("alt_location") or ""}
+        _POOL.submit(_venue_request_log, user, name, venue_request["location"], text, chat_id, res.get("near") or [])
     else:
         loc = q.get("location") or q.get("alt_location") or ""
         # 2026-11-02 (chat 929, "Rosewood Bermuda" x2 -> "tell me the city" x2 -> the couple left): a destination gets
@@ -1529,7 +1552,7 @@ def _lookup_fast(token, user, text, last_assistant="", chat_id=0, tracker=None, 
         cards = []
         for v in similar:
             c = agent._with_rental(dict(v), None, guests, budget)
-            cards.append(dict(c if full else agent._light_card(c), reason=""))
+            cards.append(dict(c if full else agent._light_card(c), reason="Similar" if config.ANSWER_NAMED else ""))
         if dest:
             text_out = ("We don't have %s - Tulle covers US venues, so there's no real pricing for a %s wedding here. "
                         "If you're also weighing a US option, tell me the area and I'll show you venues we do have there."
@@ -1540,7 +1563,12 @@ def _lookup_fast(token, user, text, last_assistant="", chat_id=0, tracker=None, 
             text_out = "We still don't have %s." % name
         else:     # owner 2026-11-23: no promise to add it - nobody is working a request list
             text_out = "We don't have %s yet." % name
-        if cards:
+        if cards and config.ANSWER_NAMED:
+            text_out += " Similar venues we do have %s, each with real pricing from couples:" % where
+            text_out += " %s." % ", ".join(str(c.get("name")) for c in cards)
+            if not loc:
+                text_out += " Which town is yours in?"
+        elif cards:
             text_out += " Here are %d venues we do have %s, each with real pricing from couples." % (len(cards), where)
         elif not dest:
             text_out += (" Tell me a city or area, or a style you're after, and I'll search what we do have."
