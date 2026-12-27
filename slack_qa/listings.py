@@ -16,8 +16,10 @@ Definitions follow what the app shows couples:
                    Typical fees are US only: fees elsewhere are stored in more than one currency.
 
 The guard against a wrong number: every word of the question must be understood. A word this code can't apply
-("outdoor", "under 5,000", "this month", "near") means "I can't count that yet", never a silently dropped filter. What
-the code reads differently from what was typed ("tx", a typo) is said in the answer."""
+("outdoor", "under 5,000", "this month", "near") means "I can't count that yet", never a silently dropped filter. Words
+that can change a question ("same", "one", "state", "all") count as understood only inside a phrase the code applies
+(PHRASES). A place that only looks like one I know is asked about, not guessed. What the code reads differently from
+what was typed ("tx", a typo), and a place kept from earlier in the thread, is said in the answer."""
 from __future__ import annotations
 
 import difflib
@@ -30,7 +32,8 @@ from datetime import datetime, timezone
 from dedupe import US_STATES
 
 CANT = "I can't count that yet"
-LISTED_METRICS = ("without_pdf", "without_price", "pdf_no_price", "missing", "without_fee")
+LISTED_METRICS = ("without_pdf", "without_price", "pdf_no_price", "missing", "without_fee", "pdf_no_fee",
+                  "price_no_fee")
 PRICE_FIELDS = ("flt_min_venue_fee", "flt_min_ppfb", "flt_min_fbmin")
 PRICED_CATEGORIES = ("Venue", "Photography", "Entertainment")
 MAX_NAMES = 15
@@ -58,7 +61,7 @@ _COUNT_PHRASE = re.compile(r"\b(?:how many|number of|count of)\b", re.I)
 _METRIC_WORD = re.compile(r"\b(?:pdfs?|pric\w+|fees?|costs?|missing|average|avg|median|mean|typical|usual|how much|coverage)\b",
                           re.I)
 _DATA_NOUN = re.compile(r"\b(?:venues?|vendors?|listings?|photographers?|florists?|caterers?|planners?|djs?|bands?|pdfs?|"
-                        r"couples?|sign-?ups?|users?|payments?|fees?)\b", re.I)
+                        r"couples?|sign-?ups?|users?|payments?|fees?|cit(?:y|ies)|states)\b", re.I)
 _OPENER = re.compile(r"^\W*(?:(?:ok|okay|cool|great|nice|thanks|and|so)\b[\s,.!]*)*?(?:and|what about|how about|same|also|now|"
                      r"then)\b", re.I)
 
@@ -82,20 +85,63 @@ proportion right saturday same season see share sheet sheets show showing shown 
 still tell than thank thanks that the their them then there there's theres these they this those to today too total
 tulle bot typical up us usual average avg we what what's whats where which who whose with within without wedding
 weddings would yet you your vendor vendors app live visible missing can't cant w""".split())
+# Words the bot knows (for typos, places and the name check) but that must not be read past on their own: each can change
+# what is being asked. They count only inside the phrases below.
+_PHRASE_ONLY = set("""share same one just right city cities name names state states all each every file files guide guides
+hi category categories list saturday peak season out need couple couples wedding weddings than where sheet sheets
+none broken down split breakdown called""".split())
+_FREE = _VOCAB - _PHRASE_ONLY
 _MOST = {"most", "fewest", "least"}
+# Parts of a state and areas: a few addresses name them, so counting those as a "city" would badly undercount.
+_AREA_WORDS = {"north", "south", "east", "west", "northern", "southern", "eastern", "western", "central", "coastal",
+               "downtown", "upstate"}
+_AREAS = ("bay area", "hudson valley", "napa valley", "wine country", "hill country", "cape cod", "long island",
+          "lake tahoe", "new england", "midwest", "hamptons")
 _PDF = r"(?:(?:pricing|price)\s+(?:pdfs?|guides?|sheets?)|pdfs?)"
 _NEG = r"(?:no|not|without|missing|lack(?:s|ing)?|don'?t|doesn'?t|isn'?t|aren'?t|haven'?t|can'?t)"
 _PRICE = r"(?:prices?|priced|pricing|fees?|costs?)"
 # Keywords a typo may be read as. Only words whose near misses are not words of their own: "estate" must never become
 # "states", "pricey" "price", or "indian" "Indiana" - that would drop a filter without saying so.
-_KEYWORDS = ("venues vendors photographers photography florists caterers planners entertainment pricing average "
-             "missing without").split()
+_KEYWORDS = "venues vendors photographers photography florists caterers planners entertainment pricing average".split()
+# Phrases that use one of _PHRASE_ONLY in a way this code does apply. Blanked before the unknown-word check.
+_PHRASES = (
+    r"\b(?:list )?(?:them|these|those) all\b", r"^\W*(?:hi|hey|hello)\b", r"\bjust (?:curious|wondering|checking)\b", r"\bright now\b",
+    r"^\W*(?:and\s+)?same\s+(?:for|in|but|question)\b",
+    r"\b(?:pricing|price)\s+(?:pdfs?|guides?|sheets?)\b", r"\bpdfs?\s+files?\b", r"\bon file\b",
+    r"\b(?:as|in) a (?:csv )?file\b", r"\b(?:find|broken) out\b", r"\bout of(?=\s+(?:the|our|these|them|all)\b)",
+    r"\bi need(?: to know)?\b",
+    r"\b(?:to )?couples? (?:can |could )?see\b", r"\b(?:shown|visible) to couples\b",
+    r"\bwedding(?=\s+(?:vendors?|listings?|pdfs?)\b)",
+    r"(?<!\bno )(?<!missing )(?<!without )(?<!lacking )\b(?:list|give(?: me)?|show(?: me| us)?|send(?: me)?|what are|with)"
+    r" (?:the |their |all (?:the )?)?names?\b", r"\bnames? of(?= (?:the|all|our|those|these)\b)",
+    r"(?<!no )(?<!missing )(?<!without )(?<!lacking )\btheir names?\b",
+    r"^\W*(?:please |pls |can you |could you )?list\b", r"(?<!price )(?<!pricing )\blist of\b",
+    r"(?<!price )(?<!pricing )\b(?:a|the) list\b", r"\blist (?:them|the|all|those|these|our)\b",
+    r"\bfile (?:of|with)\b", r"\bin all\b(?=\s*\??\s*$)",
+    r"\ball(?=\s+(?:of\s+)?(?:the|our|these|those|them)\b)",
+    r"\ball(?=\s+(?:wedding\s+)?(?:venues?|vendors?|listings?|photographers?|florists?|caterers?|planners?|djs?|bands?)\b)",
+    r"\ball (?:the )?categories\b", r"\b(?:in )?all (?:the )?states\b", r"\beverywhere\b",
+    r"\bwhat(?:'s| is)? the share\b", r"\b(?:what|the) share of\b", r"\bwhat share\b",
+)
+_BY_PHRASE = r"\b(?:by|per|each|every|which|what)\s+(?:the\s+)?(?:states?|categor(?:y|ies))\b"
+_FEE_DAY = r"\b(?:peak(?:[- ]season)?|saturdays?|season)\b"
+# Said in a thread: the earlier place is not to be kept.
+_OVERALL = r"\b(?:overall|in total|altogether|everywhere|all states|across the board)\b|\bin all\b(?=\s*\??\s*$)"
+# Wordings that turn a question round or join two: refused before anything is counted.
+_TURNED = (
+    (r"\bwith (?:and|or) without\b|\bor not\b", "ask for with or without, one at a time"),
+    (r"\b(?:not|aren'?t|isn'?t|don'?t|doesn'?t)\s+(?:missing|without|lacking|lack)\b",
+     "say it the plain way round (\"with a price\", \"with a PDF\")"),
+    (r"(?:\bnot|n't)\s+(?:located\s+)?(?:in|from|at)\b", "I can't count everywhere except one place"),
+    (r"\bat (?:least|most)\b", "I can't count \"at least\" or \"at most\""),
+)
 # State codes that are also everyday words: only read as a state right after "in" or a comma.
 _WORD_CODES = {"in", "or", "me", "hi", "ok", "oh", "la", "al", "de", "co", "id", "ma", "pa", "mo", "ne", "ms"}
 _CITY_ALIASES = {"new york city": ("new york", "New York"), "nyc": ("new york", "New York"), "atx": ("austin", "Texas"),
                  "philly": ("philadelphia", "Pennsylvania"), "vegas": ("las vegas", "Nevada"),
                  "sf": ("san francisco", "California"), "nola": ("new orleans", "Louisiana")}
 US = "US"
+_NOT_STATES = ("International", "Mexico", "Canada", "Australia")
 
 
 class Cannot(Exception):
@@ -139,7 +185,7 @@ def is_follow_up(question: str) -> bool:
     q = _norm(question)
     if _HISTORY_CUE.search(q) or _OTHER_CUE.search(q) or len(q.split()) > 12:
         return False
-    return bool(_OPENER.search(q) or re.search(r"\b(?:ones|those|them)\b", q, re.I) or len(q.split()) <= 4)
+    return bool(_OPENER.search(q) or re.search(r"\b(?:ones|those|them|is that from)\b", q, re.I) or len(q.split()) <= 4)
 
 
 def _fix_keywords(q: str) -> tuple[str, list[str]]:
@@ -163,7 +209,11 @@ def _fix_keywords(q: str) -> tuple[str, list[str]]:
 
 
 def countries(rows: list[dict]) -> list[str]:
-    return sorted({t[8:] for r in rows for t in (r.get("flt_states") or []) if str(t).startswith("country:")})
+    """Country names saved on listings. One that is also a city in our addresses ("Paris") is a data slip, not a
+    country."""
+    cities = known_cities(rows)
+    return sorted({t[8:] for r in rows for t in (r.get("flt_states") or [])
+                   if str(t).startswith("country:") and _city_key(t[8:]) not in cities})
 
 
 def _state_names() -> list[str]:
@@ -217,8 +267,22 @@ def find_places(text: str, rows: list[dict], said: list[str] | None = None) -> t
         state = _code_state(code)
         if not state:
             continue
+        if code == "la":                             # LA is Los Angeles as often as Louisiana
+            before = text[: m.start()].rstrip()
+            town = q_before = re.sub(r",\s*$", "", before).lower()
+            written = raw == "LA" and (before.endswith(",") and not re.search(r"\bin\s*,$", before, re.I)
+                                       or any(q_before.endswith(c) for c in known_cities(rows)))
+            if written:
+                found.append(state)
+                text = _cut(text, *m.span(1))
+            elif re.search(r"(?:\b(?:in|at)|,)$", before, re.I) or re.match(r"\s*(?:venues?|vendors?|listings?)\b",
+                                                                            text[m.end():], re.I):
+                raise Cannot("did you mean Louisiana or Los Angeles? Write it in full")
+            continue
         if code in _WORD_CODES:
-            if not re.search(r"(?:\bin\s+|,\s*)$", text[: m.start()], re.I) or re.match(r"\s+(?:a|an|the)\b", text[m.end():]):
+            # one space: "in texas in total" leaves a gap where Texas was, and that "in" is not Indiana
+            if not re.search(r"(?:\bin |,\s*)$", text[: m.start()], re.I) \
+                    or re.match(r"\s+(?:a|an|the|total|all)\b", text[m.end():]):
                 continue
         if raw != raw.upper():
             said.append(f"{raw} as {state}")
@@ -243,8 +307,25 @@ def _swapped(word: str, name: str) -> bool:
     return any(word[:i] + word[i + 1] + word[i] + word[i + 2:] == name for i in range(len(word) - 1))
 
 
+def _sure(typed: str, name: str) -> bool:
+    """A typo safe to read without asking: two letters swapped or one letter left out, in a long name."""
+    typed, name = typed.lower(), name.lower()
+    if len(name.replace(" ", "")) < 8:
+        return False
+    return (len(typed) == len(name) and _swapped(typed, name)) or (
+        len(typed) == len(name) - 1 and any(name[:i] + name[i + 1:] == typed for i in range(len(name))))
+
+
+def _near(typed: str, name: str, said: list[str]) -> str:
+    """Take the near miss as `name` (and say so), or ask."""
+    if not _sure(typed, name):
+        raise Cannot(f"I don't know \"{typed}\". Did you mean {name}? If so, ask again with that spelling")
+    said.append(f"{typed} as {name}")
+    return name
+
+
 def _fix_places(q: str, rows: list[dict], said: list[str]) -> str:
-    """Read close typos of state names, and of a city written after "in"."""
+    """Close misses of state names, and of a city written after "in": read them only when certain, else ask."""
     cities = known_cities(rows)
     states = _state_names()
     state_words = {w for n in states for w in n.split()}
@@ -257,8 +338,7 @@ def _fix_places(q: str, rows: list[dict], said: list[str]) -> str:
             low = part.lower()
             if low != n and low.split()[0] == n.split()[0] and low not in states and any(w not in known for w in low.split()) \
                     and difflib.SequenceMatcher(None, low, n).ratio() >= 0.85:
-                said.append(f"{part} as {_title(n)}")
-                q = q[: words[i].start()] + _title(n) + q[words[i + k - 1].end():]
+                q = q[: words[i].start()] + _near(part, _title(n), said) + q[words[i + k - 1].end():]
                 break
     for m in reversed(list(re.finditer(r"(?<![\w'])[A-Za-z]+(?![\w'])", q))):
         w, low = m.group(0), m.group(0).lower()
@@ -277,8 +357,7 @@ def _fix_places(q: str, rows: list[dict], said: list[str]) -> str:
             if len(near) == 1:
                 new = near[0].title()
         if new:
-            said.append(f"{w} as {new}")
-            q = q[: m.start()] + new + q[m.end():]
+            q = q[: m.start()] + _near(w, new, said) + q[m.end():]
     return q
 
 
@@ -292,7 +371,7 @@ def _find_city(text: str, q: str, rows: list[dict], only_state_named: bool = Fal
         for i in range(len(words) - n + 1):
             span = text[words[i].start(): words[i + n - 1].end()].rstrip(".")
             key = _city_key(span)
-            if key not in cities or len(key.split()) != n or key in states:
+            if key not in cities or len(key.split()) != n or key in states or key in _AREA_WORDS or key in _AREAS:
                 continue
             if only_state_named and not any(re.search(rf"\b{s}\b", key) for s in states):
                 continue
@@ -320,16 +399,27 @@ def derive_metric(q: str) -> str:
     has_pdf = bool(re.search(rf"\b{_PDF}\b", low))
     rest = re.sub(rf"\b{_PDF}\b", " pdfword ", low)
     has_price = bool(re.search(rf"\b{_PRICE}\b", rest))
-    fee = bool(re.search(r"\bvenue fees?\b", rest))
+    fee = bool(re.search(r"\bfees?\b", rest))
     gap = r"(?:\s+(?!pdfword\b|price|prices|fee|fees|cost|and\b|but\b|or\b)[\w']+){0,3}\s+"
     neg = bool(re.search(rf"\b{_NEG}\b", rest))
     neg_pdf = bool(re.search(rf"\b{_NEG}\b{gap}pdfword\b", rest))
     neg_price = bool(re.search(rf"\b{_NEG}\b{gap}(?:venue\s+)?{_PRICE}\b", rest))
+    neg_fee = bool(re.search(rf"\b{_NEG}\b{gap}(?:venue\s+)?fees?\b", rest))
+    other = re.sub(r"\b(?:venue\s+)?fees?\b", " feeword ", rest)     # what is left is a price apart from the fee
+    other_price = bool(re.search(rf"\b{_PRICE}\b", other))
+    other_neg = bool(re.search(rf"\b{_NEG}\b{gap}{_PRICE}\b", other))
+    if re.search(r"\btotal\s+(?:of\s+)?(?:the\s+)?(?:venue\s+)?(?:fees?|prices?|costs?)\b", low):
+        raise Cannot("I don't add fees or prices up; ask for the typical (average or median) venue fee")
     much = bool(re.search(r"\bhow much\b|\bwhat (?:does|do|would)\b.*\bcosts?\b", low))
     if much or re.search(r"\b(typical|usual|average|avg|median|mean)\b", low):
         if neg or has_pdf or re.search(r"\btotal\b|\bper\b(?!\s+(?:state|categor))", low) or not (has_price or much):
             raise Cannot("the only typical figure I have is the venue fee")
         return "typical_fee"
+    if neg and fee:
+        # "a PDF but no venue fee" / "a price but no venue fee" each have their own count; nothing else is guessed
+        if neg_fee and not neg_pdf and not other_neg and not re.search(r"\bor\b", low) and not (has_pdf and other_price):
+            return "pdf_no_fee" if has_pdf else "price_no_fee" if other_price else "without_fee"
+        raise Cannot("with a venue fee I can count: no venue fee, a PDF but no venue fee, or a price but no venue fee")
     if neg:
         if not has_pdf and not has_price:
             if re.search(r"\bmissing\b", low):
@@ -344,10 +434,12 @@ def derive_metric(q: str) -> str:
         if has_pdf and neg_pdf:
             return "without_pdf"
         if has_price and neg_price:
-            return "without_fee" if fee else "without_price"
+            return "without_price"
         raise Cannot("I don't know what \"not\" refers to there")
+    if fee and (has_pdf or (other_price and re.search(r"\bor\b", low))):
+        raise Cannot("ask about pricing PDFs or about the venue fee, one at a time")
     if has_pdf and has_price:
-        if re.search(r"\bor\b", low) or fee:
+        if re.search(r"\bor\b", low):
             raise Cannot("ask about pricing PDFs or about price on file, one at a time")
         return "with_both"
     if re.search(r"\bboth\b", low):
@@ -355,7 +447,7 @@ def derive_metric(q: str) -> str:
     if has_pdf:
         counted = re.search(r"\b(?:how many|number of|count of|count|total)\s+(?:of\s+)?(?:the\s+|our\s+)?(?:\w+\s+)??pdfword", rest)
         return "pdf_files" if counted and not re.search(rf"\b{_NOUN}\b.*pdfword", rest) else "with_pdf"
-    if fee:
+    if re.search(r"\bvenue fees?\b", rest) or fee and re.search(r"\b(with|have|has|having|show|shows|coverage)\b", rest):
         return "with_fee"
     if re.search(r"\bfees?\b|\bcosts?\b", rest) and not re.search(r"\b(with|have|has|having|show|shows|coverage)\b", rest):
         raise Cannot("for a fee, ask for the typical (average or median) venue fee")
@@ -370,6 +462,10 @@ def _read(question: str, rows: list[dict]) -> dict:
     q = _norm(question)
     q, typos = _fix_keywords(q)
     said += typos
+    area = re.search(rf"\b(?:{'|'.join(_AREAS)})\b|\b(?:{'|'.join(sorted(_AREA_WORDS))})\s+(?=(?:{'|'.join(map(re.escape, _state_names()))})\b)",
+                     q, re.I)
+    if area and not re.search(r"\bwest\s+virginia\b", area.group(0) + q[area.end():area.end() + 8], re.I):
+        raise Cannot(f"I can't count an area (\"{area.group(0).strip()}\"), only a state or a city")
     city, alias_state, rest = "", "", q
     for alias, (name, state) in _CITY_ALIASES.items():
         m = re.search(rf"(?<![\w-]){alias}(?![\w-])", rest, re.I)
@@ -387,7 +483,18 @@ def _read(question: str, rows: list[dict]) -> dict:
         states.append(alias_state)
     if not city:
         city, rest = _find_city(rest, q, rows)
+    if not city:
+        # "Montana City", "Mexico City": not the whole state or country
+        places = _state_names() + [c.lower() for c in countries(rows)]
+        m = re.search(rf"\b(?:{'|'.join(map(re.escape, sorted(places, key=len, reverse=True)))})\s+city\b", q, re.I)
+        if m and _city_key(m.group(0)) not in ("new york city", "washington city"):
+            raise Cannot(f"I don't read any listing address as {m.group(0).title()}, so I can't count it (and I won't "
+                         "count the whole state or country instead)")
     low = rest.lower()
+    for pat in _PHRASES:
+        low = re.sub(pat, lambda m: " " * len(m.group(0)), low)
+    if re.search(r"\bfees?\b|\bprice", low):              # the fee and price on file are peak-season Saturday figures
+        low = re.sub(_FEE_DAY, " ", low)
     cats, subs = [], []
     for name, pat in _SUBTYPES:
         if re.search(rf"\b(?:{pat})\b", low):
@@ -407,18 +514,25 @@ def suggest(state: str = "", city: str = "") -> str:
     return f"Try: \"how many venues in {where} have a pricing PDF?\""
 
 
-def parse(question: str, rows: list[dict], prior: dict | None = None) -> dict:
+def parse(question: str, rows: list[dict], prior: dict | None = None, follow: bool = True) -> dict:
     """The checked request: metric, category ("" = all), sub (DJ / Band), state, city, by, order, whether a list is
-    wanted, and what was read differently from what was typed. `prior` = the request this one follows up in a thread.
+    wanted, what was read differently from what was typed, and what was kept from earlier in the thread ("still").
+    `prior` = the request this one comes after in a thread. follow=True: it follows that one up ("and in ohio?"), so the
+    figure carries over too. follow=False: a new question, which keeps only the place and category it doesn't name.
     Raises Cannot, or NotListing."""
     r = _read(question, rows)
     q, low, states, city, cats, subs = r["q"], r["low"], r["states"], r["city"], r["cats"], r["subs"]
     whole = q.lower()
     hint = suggest(states[0] if states else "", city)
-    strict = bool(states or city or _COUNT_PHRASE.search(q) or _METRIC_WORD.search(q))
+    strict = bool(states or city or _COUNT_PHRASE.search(q) or _METRIC_WORD.search(q)
+                  or re.search(rf"\b{_NEG}\b|{_BY_PHRASE}", whole))
+    carry = prior if follow else None
 
     def no(why: str, tip: str = "") -> Exception:
-        return Cannot(f"{why.rstrip('.')}. {tip or hint}") if strict or prior else NotListing()
+        why = why.rstrip(".")
+        if not why.endswith("?"):
+            why += "."
+        return Cannot(f"{why} {tip or hint}") if strict or prior else NotListing()
 
     if re.search(r"\d", q):
         raise no("I can't filter by a number, date or price yet")
@@ -426,11 +540,18 @@ def parse(question: str, rows: list[dict], prior: dict | None = None) -> dict:
         raise no("one place at a time, please")
     if len(cats) > 1 or len(subs) > 1:
         raise no("one category at a time, please")
+    for pat, why in _TURNED:
+        if re.search(pat, whole):
+            raise no(why)
+    if not prior and re.search(r"\bof (?:those|these|them)\b|\bis that from\b|^\W*(?:and )?(?:which|how many) (?:of )?"
+                               r"(?:those|these)\b", whole):
+        raise no("I don't know which ones you mean; name them in the question")
     by = ""
-    if re.search(r"\b(by|per|each|every) states?\b|\b(which|what) states?\b", whole):
-        by = "state"
-    elif re.search(r"\b(by|per|each|every) categor(y|ies)\b|\b(which|what) categor(y|ies)\b", whole):
-        by = "category"
+    by_state = bool(re.search(r"\b(by|per|each|every) (?:the )?states?\b|\b(which|what) states?\b", whole))
+    by_cat = bool(re.search(r"\b(by|per|each|every) (?:the )?categor(y|ies)\b|\b(which|what) categor(y|ies)\b", whole))
+    if by_state and by_cat:
+        raise no("one breakdown at a time: by state or by category")
+    by = "state" if by_state else "category" if by_cat else ""
     other_by = re.search(r"\b(?:by|per)\s+(?!state|categor|the state|the categor)([a-z]+)", whole)
     if other_by and not (other_by.group(1) == "person" and "per person" in whole):
         raise no(f"I can't break it down by \"{other_by.group(1)}\"; only by state or by category",
@@ -438,9 +559,14 @@ def parse(question: str, rows: list[dict], prior: dict | None = None) -> dict:
     if re.search(r"\b(breakdown|split|broken down)\b", whole) and not by:
         raise no("say what to break it down by: by state or by category")
     order = "up" if re.search(r"\b(fewest|least)\b", whole) else "down"
-    unknown = [w for w in re.findall(r"[a-z]+(?:'[a-z]+)?", low) if w not in _VOCAB and not (by and w in _MOST)]
+    if by:
+        low = re.sub(rf"{_BY_PHRASE}|\bbroken (?:down|out)\b|\bbreakdown\b|\bsplit\b", " ", low)
+    unknown = [w for w in re.findall(r"[a-z]+(?:'[a-z]+)?", low) if w not in _FREE and not (by and w in _MOST)]
     if unknown:
         word = " ".join(unknown[:4])
+        if {"state", "states", "city", "cities"} & set(unknown):
+            raise no("I can't count states or cities, or find listings missing one",
+                     "Ask by state instead: \"how many venues by state?\"")
         if not city and re.search(rf"\b(?:in|at)\s+{re.escape(unknown[0])}\b", whole):
             raise no(f"I don't know a place called \"{word}\" (no listing has an address I read that way)",
                      "Write the state's full name or a city: \"how many venues in Austin?\"")
@@ -448,61 +574,97 @@ def parse(question: str, rows: list[dict], prior: dict | None = None) -> dict:
     named_metric = bool(_METRIC_WORD.search(q) or re.search(rf"\b{_NEG}\b", whole) or re.search(r"\bboth\b", whole))
     wants_list = bool(re.search(r"\b(which(?! states?| categor)|list|name|names|csv|export|spreadsheet)\b|\bshow me\b|"
                                 r"\bgive me\b|\bshow us\b", whole))
-    if prior and not (states or city or cats or subs or by or named_metric or wants_list):
+    overall = bool(re.search(_OVERALL, whole))
+    if carry and not (states or city or cats or subs or by or named_metric or wants_list or overall
+                      or re.search(r"\bis that from\b", whole)):
         raise NotListing()
     try:
-        metric = derive_metric(q) if named_metric or not prior else prior["metric"]
+        metric = derive_metric(q) if named_metric or not carry else carry["metric"]
     except Cannot as e:
         raise no(str(e)) from None
     category = cats[0] if cats else None
     sub = subs[0] if subs else ""
     state = states[0] if states else ""
+    every_kind = bool(re.search(r"\b(vendors?|listings?)\b", whole))
+    kept_cat = kept_place = False
     if prior:
-        if category is None:
-            category, sub = prior["category"], prior["sub"]
-        if not state and not city:
+        if category is None and not every_kind:
+            category, sub, kept_cat = prior["category"], prior["sub"], True
+        if not state and not city and not overall and by != "state":
             state, city = prior["state"], prior["city"]
-        if not by and not states and not city:
-            by = prior["by"]
-        if not wants_list and not re.search(r"\bhow many\b", whole):
-            wants_list = prior["list"]
+            kept_place = bool(state or city)
+        if carry:
+            if not by and not states and not city and not overall:
+                by = carry["by"]
+            if not wants_list and not re.search(r"\bhow many\b", whole):
+                wants_list = carry["list"]
     if by == "category":
+        if kept_cat:
+            category, sub, kept_cat = None, "", False
         if category not in (None, "Venue", "") or sub or metric == "typical_fee":
             raise no("by category covers every category at once, so leave the category out")
         category = ""
     if category is None:
-        category = "" if metric == "pdf_files" or re.search(r"\b(vendors?|listings?)\b", whole) else "Venue"
+        category = "" if metric == "pdf_files" or every_kind else "Venue"
     if city and by == "state":
         raise no("a city and \"by state\" don't go together")
-    priced = ("with_price", "without_price", "pdf_no_price", "missing", "with_both")
+    if re.search(r"\b(percent\w*|proportion|share)\b", whole) and not by and metric in ("count", "pdf_files", "typical_fee"):
+        raise no("I can give a percentage only for how many have (or lack) a PDF, a price or a venue fee")
+    if by and metric == "typical_fee" and re.search(r"\b(fewest|least|most)\b", whole):
+        raise no("I can't rank states by fee; ask for the average venue fee by state and the file has them all")
+    priced = ("with_price", "without_price", "pdf_no_price", "missing", "with_both", "price_no_fee")
     if metric in priced and by != "category" and category not in PRICED_CATEGORIES:
         raise no("price on file is only defined for venues, photography and entertainment")
-    if metric in ("typical_fee", "with_fee", "without_fee") and category != "Venue":
+    if metric in ("typical_fee", "with_fee", "without_fee", "pdf_no_fee", "price_no_fee") and category != "Venue":
         raise no("the venue fee is for venues only")
     if metric == "typical_fee" and (state.startswith("country:") or state == "International"):
         raise no("fees outside the US are stored in more than one currency, so I give no typical figure for them",
                  "Try: \"average venue fee in Texas\"")
     listing = metric in LISTED_METRICS or wants_list
     listing = listing and metric not in ("typical_fee", "pdf_files") and not by
+    still = ""
+    if kept_place or kept_cat and category != "Venue":
+        what = f"{sub} listings" if sub else {"Venue": "", "": "all listings"}.get(category, f"{category} listings")
+        where = ""
+        if kept_place:
+            where = city.title() + (f", {_place(state)}" if state else "") if city else _place(state)
+        still = ("Still " + (f"in {where}" if where else "on " + what) + (f" ({what})" if where and what else "")
+                 + (" (say \"overall\" for everywhere)" if where else ""))
     return {"metric": metric, "category": category, "sub": sub, "state": state, "city": city, "by": by, "order": order,
-            "list": bool(listing), "said": r["said"]}
+            "list": bool(listing), "said": r["said"], "still": still}
+
+
+def is_elliptic(question: str) -> bool:
+    """A count or list asked in a thread without naming what of: "how many have no price?"."""
+    q = _norm(question)
+    if _HISTORY_CUE.search(q) or _OTHER_CUE.search(q) or len(q.split()) > 14:
+        return False
+    return bool(re.search(r"\b(how many|number of|count|what (?:percent\w*|percentage|share|proportion)|which|list|show)\b",
+                          q, re.I)
+                and (_METRIC_WORD.search(q) or re.search(rf"\b(?:{_NEG}|{_NOUN})\b|\bis that from\b", q, re.I)))
+
+
+def resolve(question: str, rows: list[dict], ctx: dict | None = None) -> dict | None:
+    """The request this message asks for, given the thread's earlier listings request. None = not a listings message."""
+    if ctx and is_follow_up(question):
+        return parse(question, rows, prior=ctx)
+    if ctx and (is_listing_ask(question) or is_elliptic(question)):
+        return parse(question, rows, prior=ctx, follow=False)
+    return parse(question, rows) if is_listing_ask(question) else None
 
 
 def context(earlier: list[str], rows: list[dict]) -> dict | None:
     """The listings question a follow-up carries on from: the thread's earlier messages, read in order. A later message
-    that asked for something else, or that couldn't be read, clears it."""
+    that asked for something else clears it; one that was refused leaves it, and the answer says what was kept."""
     ctx = None
     for text in earlier:
         try:
-            if ctx and is_follow_up(text):
-                ctx = parse(text, rows, prior=ctx)
-            elif is_listing_ask(text):
-                ctx = parse(text, rows)
+            req = resolve(text, rows, ctx)
+            if req:
+                ctx = req
             elif _OTHER_CUE.search(text) or _HISTORY_CUE.search(text):
                 ctx = None
-        except Cannot:
-            ctx = None
-        except NotListing:
+        except (Cannot, NotListing):
             pass
     return ctx
 
@@ -634,6 +796,10 @@ def _pct(a: int, b: int) -> str:
     return "under 1%" if 0 < p < 1 else "over 99%" if 99 < p < 100 else f"{p:.0f}%"
 
 
+def _state_name(code: str) -> str:
+    return "Washington DC" if code == "dc" else next((_title(k) for k, v in US_STATES.items() if v == code), code.upper())
+
+
 class Result:
     def __init__(self, text: str, rows: list[dict] | None = None, columns=None, values: dict | None = None):
         self.text, self.rows, self.values = text, rows or [], values or {}
@@ -693,17 +859,15 @@ def run(req: dict, rows: list[dict], pdfs: dict, whitelist: list[dict], rows_at:
         if not base:
             raise Cannot(f"no {noun(1)}{' in ' + _place(state) if state else ''} has an address I read as {city.title()}. "
                          + suggest(state))
+        if not state and len(city_states) == 1:
+            where += f", {_state_name(next(iter(city_states)))}"
+        elif not state:                                      # several places share the name: each is named
+            where += " (" + ", ".join(f"{_state_name(c)} {n:,}" for c, n in city_states.most_common()) + ")"
         notes.append("City is read from each listing's address, so a listing with a badly written address can be missed."
-                     + (f" {unread:,} more {'listing mentions' if unread == 1 else 'listings mention'} {city.title()} in an address I can't read: "
+                     + (f" {unread:,} more {'listing mentions' if unread == 1 else 'listings mention'} {city.title()} in an address outside the US or one I can't read: "
                         "not counted." if unread else ""))
         if city.lower() == "new york":
             notes.append("Addresses that name a borough instead (Brooklyn, Queens) are not in it.")
-        if not state and len(city_states) > 1:
-            names = {}
-            for k, v in US_STATES.items():
-                names.setdefault(v, "Washington DC" if v == "dc" else k.title())
-            notes.append(f"{city.title()} is in more than one state: " + ", ".join(
-                f"{names.get(s, s)} {n:,}" for s, n in city_states.most_common()) + ".")
     if state in ("Washington", "Washington DC"):
         if state == "Washington":
             both = sum(1 for r in base if {"Washington", "DC"} <= set(r.get("flt_states") or []))
@@ -728,6 +892,8 @@ def run(req: dict, rows: list[dict], pdfs: dict, whitelist: list[dict], rows_at:
         "with_fee": [r for r in base if (r.get("flt_min_venue_fee") or 0) > 0],
         "without_fee": [r for r in base if not (r.get("flt_min_venue_fee") or 0) > 0],
         "with_both": [r for r in with_pdf if has_price(r)],
+        "pdf_no_fee": [r for r in with_pdf if not (r.get("flt_min_venue_fee") or 0) > 0],
+        "price_no_fee": [r for r in base if has_price(r) and not (r.get("flt_min_venue_fee") or 0) > 0],
         "pdf_no_price": [r for r in with_pdf if not has_price(r)],
         "missing": [r for r in base if not pdf_n[r.get("Vendor_ID")] or not has_price(r)],
     }
@@ -762,12 +928,16 @@ def run(req: dict, rows: list[dict], pdfs: dict, whitelist: list[dict], rows_at:
         what = {"with_pdf": "a pricing PDF", "without_pdf": "no pricing PDF", "with_price": "a price on file",
                 "without_price": "no price on file", "pdf_no_price": "a pricing PDF but no price on file",
                 "with_fee": "a venue fee on file", "without_fee": "no venue fee on file",
-                "with_both": "both a pricing PDF and a price on file"}[metric]
+                "with_both": "both a pricing PDF and a price on file",
+                "pdf_no_fee": "a pricing PDF but no venue fee on file",
+                "price_no_fee": "a price on file but no venue fee"}[metric]
         verb = "has" if hit == 1 or total == 1 else "have"
         head = f"*{hit:,}* of {n_of} {verb} {what} ({_pct(hit, total)})."
 
     out_rows: list[dict] = []
     cols = None
+    if req.get("still"):
+        head = f"{req['still']}: {head}"
     lines = [head]
     if by:
         keys: Counter = Counter()
@@ -775,7 +945,8 @@ def run(req: dict, rows: list[dict], pdfs: dict, whitelist: list[dict], rows_at:
         fee_by: dict = {}
         picked = {id(r) for r in groups.get(metric, base)}
         for r in base:
-            ks = ([_place(t) for t in (r.get("flt_states") or []) if not str(t).startswith("country:")]
+            ks = ([_place(t) for t in (r.get("flt_states") or [])
+                   if not str(t).startswith("country:") and t not in _NOT_STATES]
                   if by == "state" else [str(r.get("Category") or "(none)")])
             for k in ks:
                 base_keys[k] += 1
@@ -786,6 +957,8 @@ def run(req: dict, rows: list[dict], pdfs: dict, whitelist: list[dict], rows_at:
                     keys[k] += pdf_n[r.get("Vendor_ID")]
                 elif id(r) in picked:
                     keys[k] += 1
+        if by == "state":
+            lines.append("US states, DC and Puerto Rico only: listings abroad are not in this.")
         if metric == "typical_fee":
             out_rows = [{by: k, "venues_with_fee": len(v), "median_fee": round(statistics.median(v)),
                          "average_fee": round(sum(v) / len(v)), "venues": base_keys[k]}
@@ -819,19 +992,19 @@ def run(req: dict, rows: list[dict], pdfs: dict, whitelist: list[dict], rows_at:
             lines.append(f"…and {len(out_rows) - MAX_NAMES:,} more: all {len(out_rows):,} are in the file.")
 
     src = [f"Xano listings (table 11), read {_when(rows_at)}"]
-    if metric not in ("count", "typical_fee", "with_fee", "without_fee") or req.get("list"):
+    if metric not in ("count", "typical_fee", "with_fee", "without_fee", "price_no_fee") or req.get("list"):
         src.append(f"PDF files (table 10), read {_when(pdfs_at)}")
     how = [("Counted: " + (f"listings in category {category}" if category else "listings in every category")
             + " that couples can see (Validated_Data = 1, merged duplicates out)")]
     if state and state != US:
         how.append("state by the app's state filter, so a listing naming two states counts in both")
-    if metric in ("with_pdf", "without_pdf", "pdf_no_price", "missing", "pdf_files", "with_both"):
+    if metric in ("with_pdf", "without_pdf", "pdf_no_price", "missing", "pdf_files", "with_both", "pdf_no_fee"):
         how.append("pricing PDF = shown on the listing with a file link (hidden PDFs out)")
-    if metric in ("with_price", "without_price", "pdf_no_price", "missing", "with_both"):
+    if metric in ("with_price", "without_price", "pdf_no_price", "missing", "with_both", "price_no_fee"):
         how.append("price on file = a peak-season Saturday venue fee, food-and-beverage minimum or per-person figure "
                    "(only off-peak, ceremony or menu figures count as none)" if category == "Venue" else
                    "price on file = a package price or hourly rate the search price filter uses")
-    if metric in ("typical_fee", "with_fee", "without_fee"):
+    if metric in ("typical_fee", "with_fee", "without_fee", "pdf_no_fee", "price_no_fee"):
         how.append("venue fee = the lowest peak-season Saturday venue fee on the listing's primary pricing PDF, no food "
                    "or drink")
     if metric == "typical_fee":

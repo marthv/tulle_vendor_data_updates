@@ -49,13 +49,15 @@ posts a short summary + the CSV in the thread. Never from scan mode. Ambiguous r
 **Listing questions** (listings.py): venues / vendors, pricing PDFs, price on file, typical venue fee (US only, one figure
 per venue), by state, city, category, DJ or band, as couples see them now (tables 11, 10, 61). Code reads and counts, no
 model, so the report router above is untouched by them. A word it can't apply gets "I can't count that yet" and a
-suggestion; anything read differently from what was typed is said. Follow-ups in a thread ("and in ohio?") carry the
-earlier question.
+suggestion; words that can change a question ("same", "one", "states") count only inside a phrase the code applies; a
+place that only looks like a known one is asked about ("Did you mean Indiana?"). Follow-ups in a thread ("and in ohio?")
+carry the earlier question, and a question that names no place keeps the earlier one and says so ("Still in Denver"),
+unless it says "overall" or "in total". States and cities themselves are not counted.
 
 A reply never repeats a name or email a person typed (privacy.py): the small model says which typed words are people,
 code removes them however they are written; business names stay whole. If that check can't run, a reply that repeats
 typed words is held and a fixed line is sent. A hide card drops typed names; an edit whose new value holds one gets no
-card.
+card, in any field, unless the name is already part of the listing's name (check down: no edit cards at all).
 
 Example requests:
 * `@Tulle Bot payments by day for the last 2 weeks`

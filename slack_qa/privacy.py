@@ -122,8 +122,9 @@ class Guard:
             self._found = (people, businesses)
         return self._found
 
-    def names_in(self, value: str) -> bool:
-        """Does this typed value hold a person's name outside a business name? True too when the check can't run."""
+    def names_in(self, value: str, current: str = "") -> bool:
+        """Does this typed value hold a person's name outside a business name? A name already in `current` (the listing's
+        name today) doesn't count. True too when the check can't run."""
         people, businesses = self._names()
         if self.failed:
             return True
@@ -131,7 +132,7 @@ class Guard:
         for b in businesses:
             if len(b.split()) > 1 and b.lower() not in {p.lower() for p in people}:
                 low = low.replace(b.lower(), " ")
-        return any(p.lower() not in TEAM and _occurs(p, low) for p in people)
+        return any(p.lower() not in TEAM and _occurs(p, low) and not _occurs(p, current) for p in people)
 
     def clean(self, reply: str, built: bool = False) -> str:
         if not reply or not self.typed:

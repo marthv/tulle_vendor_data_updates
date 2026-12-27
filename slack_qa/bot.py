@@ -1031,11 +1031,12 @@ class Bot:
             req["reason"] = "" if why == privacy.HELD else why
         elif guard and req.get("new_value"):
             field, value = req.get("field"), req["new_value"]
-            # a vendor's own name or contact may hold a person's name; "..., says Jane" never belongs in a value
-            if (field not in ("Name", "Contact_Information") or privacy.ATTRIBUTED.search(value)) and guard.names_in(value):
-                self.post(channel, "That new value looks like it has a person's name in it, so I haven't made a card. "
-                                   "Send just the new value, without who said it (or change it in Xano if the name "
-                                   "belongs in the listing).", reply_ts, footer=False)
+            # no field is exempt: only a name already part of the listing's current name may stand in a new value
+            if guard.names_in(value, str(hits[0].get("Name") or "")):
+                self.post(channel, "That new value looks like it has a person's name in it (or my name check is down), "
+                                   "so I haven't made a card. Resend the value alone, without who asked (or change it in "
+                                   "Xano if the name belongs in the listing).", reply_ts, footer=False,
+                          built=True)          # a fixed line: nothing typed is in it
                 return f"vendor:{req['kind']}:declined"
         pr = va.build_visibility(req, hits[0]) if req["kind"] == "visibility" else va.build_edit(
             req, hits[0], self.feedback.directory.rows())
@@ -1169,12 +1170,13 @@ class Bot:
         channel = ev["channel"]
         reply_ts = ev.get("thread_ts") or ev.get("ts")
         earlier: list[str] = []
-        if ev.get("thread_ts") and ev.get("thread_ts") != ev.get("ts") and listings.is_follow_up(question):
+        asked = listings.is_listing_ask(question)
+        if ev.get("thread_ts") and ev.get("thread_ts") != ev.get("ts") and (
+                asked or listings.is_follow_up(question) or listings.is_elliptic(question)):
             earlier = [MENTION.sub(" ", m.get("text") or "").strip() for m in self.slack.replies(channel, ev["thread_ts"])
                        if not m.get("bot_id") and m.get("ts") != ev.get("ts")]
             if not any(listings.is_listing_ask(x) for x in earlier):
                 earlier = []
-        asked = listings.is_listing_ask(question)
         if not asked and not earlier:
             return None
         if not getattr(self.xano, "enabled", False):
@@ -1193,9 +1195,9 @@ class Bot:
         try:
             rows = directory.rows()
             prior = listings.context(earlier, rows) if earlier else None
-            if not prior and not asked:
+            req = listings.resolve(question, rows, prior)
+            if not req:
                 return None
-            req = listings.parse(question, rows, prior=prior)
             if self.state.reports_today() >= config.daily_report_cap():
                 self.post(channel, f"I've run today's {config.daily_report_cap()} reports (UTC day cap). "
                                    "Try again tomorrow or ask Vivek to raise QA_DAILY_REPORTS.", reply_ts, footer=False)

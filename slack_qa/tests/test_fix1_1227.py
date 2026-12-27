@@ -109,8 +109,6 @@ def test_follow_up_in_a_thread(tmp_path):
     ("how many venues in tx", "Texas", "", "tx as Texas"), ("tx venues w/ a pdf", "Texas", "", "tx as Texas"),
     ("how many venues in dc", "Washington DC", "", "dc as Washington DC"),
     ("how many venues in austin tx", "Texas", "Austin", "tx as Texas"),
-    ("how many venus in texsa", "Texas", "", "texsa as Texas"),
-    ("how many venues in ausitn", "", "Austin", "ausitn as Austin"),
     ("how many venues in kansas city", "", "Kansas City", ""),
     ("how many venues in the US", "US", "", ""), ("how much is a venue in ohio on average", "Ohio", "", ""),
     ("venues with both a pdf and a price", "", "", "")])
