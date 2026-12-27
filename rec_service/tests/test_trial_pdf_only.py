@@ -22,8 +22,7 @@ ONE_WEEK = [(2, "1 week")]
 NO_PURCHASE = []
 FOUR_THEN_ONE = [(200, "4 weeks"), (2, "1 week")]
 FOUR_WEEK = [(2, "4 weeks")]
-SHORT_ONES = [pytest.param(ONE_WEEK, id="1-week"), pytest.param(NO_PURCHASE, id="no-purchase"),
-              pytest.param(FOUR_THEN_ONE, id="expired-4-week-then-1-week")]
+SHORT_ONES = [pytest.param(NO_PURCHASE, id="no-purchase")]   # 1-week: test_trial_one_week_summary.py
 VENUE = {"vendor_id": 7, "name": "Alder Hall", "state": "VT", "category": "Venue", "venue_fee_range": [6100, 6100],
          "estimate_total": 32000, "estimate_label": "Roughly $32,000, party of 120", "estimate_guests": 120}
 MODEL_SAID = "Alder Hall is $6,100 to rent. All in it comes to $32,000.\n\nWant more like it?"
@@ -141,9 +140,7 @@ def test_a_follow_up_in_the_same_chat_carries_no_figure(account, monkeypatch, pa
     assert not FIGURE.search(shown(out)), shown(out)
 
 
-@pytest.mark.parametrize("pays,priced", [(ONE_WEEK, False), (NO_PURCHASE, False), (FOUR_THEN_ONE, False),
-                                         (FOUR_WEEK, True)],
-                         ids=["1-week", "no-purchase", "expired-4-week-then-1-week", "4-week"])
+@pytest.mark.parametrize("pays,priced", [(NO_PURCHASE, False), (FOUR_WEEK, True)], ids=["no-purchase", "4-week"])
 def test_a_reopened_chat(account, monkeypatch, pays, priced):
     """A chat whose stored answers hold full figures (made on a 4-week plan), opened on the plan of today."""
     user = account(pays)

@@ -62,7 +62,7 @@ def test_four_week_is_full_one_week_is_pdf_only_free_is_free(rows, monkeypatch):
     one = use_plan(monkeypatch, "1 week", 5)
     with free_trial.question(one, "a venue") as t:
         assert t.pdf_only and app._detail(False, True) == "light" and not app._trial_report(one)
-        assert app._trial_agent_args() == {"trial_plan": "pdf_only"}
+        assert app._trial_agent_args() == {"trial_plan": "pdf_only_summary"}
     free_trial.reset(), assistant_access.clear_cache()
     for user in (FREE, LAPSED):
         with free_trial.question(user, "a venue") as t:
@@ -74,7 +74,7 @@ def test_show_more_keeps_full_cards_for_four_week_only(rows, monkeypatch):
     monkeypatch.setattr(app, "_more_remaining", lambda h: [
         {"vendor_id": i, "name": "Venue %d" % i, "venue_fee_range": [4000, 4000]} for i in range(3)])
     monkeypatch.setattr(app, "_active_filters", lambda h: {})
-    monkeypatch.setattr(trial_prices, "pdf_only", lambda r: dict(r, text=r["text"] + " PDFONLY",
+    monkeypatch.setattr(trial_prices, "pdf_only", lambda r, s=False: dict(r, text=r["text"] + " PDFONLY",
                         cards=[{}]) if seen.get("p") else r)
     four = use_plan(monkeypatch, "4 weeks", 26)
     with free_trial.question(four):

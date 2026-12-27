@@ -303,7 +303,10 @@ def _pf(out, user, asked=None):
     except Exception:
         profile = {}
     level = "free" if (out.get("price_locked") or not out.get("has_access")) else _detail(out.get("paid"), True)
-    return photo_first.apply(out, level, profile, card_totals=out.get("is_more") and _card_totals(user, level), asked=asked)
+    res = photo_first.apply(out, level, profile, card_totals=out.get("is_more") and _card_totals(user, level), asked=asked)
+    if free_trial.current() and free_trial.current().pdf_only:     # the one short line must not swallow the PDF pointer
+        res = dict(res, text=trial_prices.keep(res.get("text"), out.get("text")))
+    return res
 
 
 def _card_totals(user, level):
@@ -848,7 +851,7 @@ def _trial_agent_args():
     t = free_trial.current()
     if not t or t.plan not in free_trial.SHORT_PLANS:
         return {}
-    return {"trial_plan": "report" if t.report else "pdf_only"}
+    return {"trial_plan": "report" if t.report else "pdf_only_summary" if t.summaries else "pdf_only"}
 
 
 def _counters(kind, paid, rows, counted_free, feedback_given, access=True, spent=True, row_tools=""):
@@ -1034,7 +1037,7 @@ def _run_guarded(kind, token, user, messages, chat_id=0, prior_ids=(), active_fi
     if config.CORE_V2 and "chip_ids" in result:
         result = core_v2g.finalize(result)     # round 4: the Forever line never ends the reply; no question without chips; no orphan "Yes" chips
     if free_trial.current() and free_trial.current().pdf_only:     # after every tidy-up pass, so nothing adds a figure back
-        result = trial_prices.pdf_only(result)
+        result = trial_prices.pdf_only(result, free_trial.current().summaries)
     if saved_lines:
         result["notes_saved"] = list(saved_lines) + list(result.get("notes_saved") or [])
     if reuse_fp is not None and not (tracker and tracker.cancelled()):
@@ -1639,7 +1642,7 @@ def _lookup_fast(token, user, text, last_assistant="", chat_id=0, tracker=None, 
         result.pop("price_redactions", None)
     result = free_trial.answer_filters(result)
     if free_trial.current() and free_trial.current().pdf_only:
-        result = trial_prices.pdf_only(result)
+        result = trial_prices.pdf_only(result, free_trial.current().summaries)
     if near:
         result["compare_with"] = near
     ms = int((time.time() - t0) * 1000)
@@ -1754,7 +1757,7 @@ def _source_fast(token, user, text, chat_id=0, tracker=None, history=()):
         result = free_mode.sanitize_result(result)
         result.pop("price_redactions", None)
     if free_trial.current() and free_trial.current().pdf_only:
-        result = trial_prices.pdf_only(result)
+        result = trial_prices.pdf_only(result, free_trial.current().summaries)
     ms = int((time.time() - t0) * 1000)
     _submit_usage(dict(base, status="ok", counted_as_free=counted_free, model="lookup",
                        input_tokens=0, cache_read_tokens=0, cache_write_tokens=0, output_tokens=0,
@@ -2396,6 +2399,8 @@ def chat_detail(chat_id: int, authorization: str = Header(None)):
         raise HTTPException(404, "conversation not found")
     turns = xano.get_messages(chat["id"])
     if not xano.has_paid_access(user):   # e.g. a lapsed member's old chats: no prices once the plan ends
+        turns = [dict(t, text=trial_prices.without_ours(t.get("text"))) if t.get("role") == "assistant"
+                 and trial_prices.HEAD in str(t.get("text") or "") else t for t in turns]   # a 1-week summary goes whole
         turns = free_mode.sanitize_turns(turns)
         for t in turns:                  # a whole-wedding card: its PDF sentences for this reader (free views left or not)
             if any(isinstance(w, dict) and w.get("type") == whole_wedding.PROPOSAL for w in t.get("widgets") or []):
@@ -2456,7 +2461,8 @@ def chat_detail(chat_id: int, authorization: str = Header(None)):
                 if got.get("not_found"):
                     t["not_found"] = got["not_found"]
     if free_trial.pdf_only(user):   # a chat begun on a bigger plan: its figures are not re-shown without the Price Report
-        turns = [trial_prices.pdf_only(t) if t.get("role") == "assistant" else t for t in turns]
+        add = free_trial.summaries(user)
+        turns = [trial_prices.pdf_only(t, add) if t.get("role") == "assistant" else t for t in turns]
     for i, t in enumerate(turns):
         t.pop("more_cards", None)         # unrevealed extras stay on the server until a question is spent
         t.pop("filters", None)            # server-side search state
@@ -2503,7 +2509,7 @@ def _more_reply(history, access=True):
     chips = place_action_chip(chips, history, topups=CHIP_TOPUPS if access else free_mode.TOPUPS)
     out = free_trial.answer_filters({"text": text, "cards": picks})
     if ticket and ticket.pdf_only:
-        out = trial_prices.pdf_only(out)
+        out = trial_prices.pdf_only(out, ticket.summaries)
     return {"text": out["text"], "cards": out["cards"], "chips": [] if config.OPEN_ENDED else chips,
             "left": len(remaining) - len(picks)}
 

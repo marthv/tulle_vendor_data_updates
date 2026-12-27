@@ -50,6 +50,11 @@ class Ticket:
         return self.plan == assistant_access.FOUR_WEEK
 
     @property
+    def summaries(self):
+        """A 1-week buyer: the answer adds what our reading of each shown venue's pricing PDF holds (trial_prices)."""
+        return self.plan == assistant_access.ONE_WEEK
+
+    @property
     def pdf_only(self):
         """A current plan without the Price Report: they can open the pricing PDFs, and the answer carries no figure."""
         return self.plan in PDF_PLANS
@@ -139,6 +144,12 @@ def _peek(user):
 def current(user=None):
     t = _TICKET.get()
     return t if t and (user is None or t.uid == int(user.get("id") or 0)) else None
+
+
+def summaries(user):
+    """Outside a question (a reopened chat): a trial account on a 1-week plan."""
+    got = eligible(user)
+    return bool(got and got[1] == assistant_access.ONE_WEEK)
 
 
 def pdf_only(user):
