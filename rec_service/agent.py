@@ -30,6 +30,7 @@ from anthropic import beta_tool
 
 import answer_asks
 import budget_share
+import free_trial
 import textsplit
 import context_questions
 import config
@@ -2044,7 +2045,8 @@ def run(token, user, paid, messages, profile_override=None, memory_notes=None, o
     # Budget fit (config.FREE_BUDGET_FIT, 2026-11-18): a couple without full figures asking whether venues fit a number
     # ("Anything under $10,000?") - each venue the search returns gets a verdict word worked out HERE from its pricing.
     bfit = None
-    if config.FREE_BUDGET_FIT and light:
+    trial = bool(free_trial.current())     # read here: tool calls may run on threads that do not carry it
+    if config.FREE_BUDGET_FIT and light and not trial:
         _tgt = free_mode.budget_target(last_user, budget)
         if _tgt and budget_share.tie_of(_tgt, last_user)[0] == "category":
             _tgt = budget      # "fits my budget if we spend $30k on florals": judge against their own budget
@@ -2177,7 +2179,7 @@ def run(token, user, paid, messages, profile_override=None, memory_notes=None, o
         # Small-wedding fit (2026-10-04, a 6-guest $10k elopement got 50-guest-minimum and $9,000-food-minimum
         # venues): ep119 can't filter on minimums, so over-fetch and drop venues whose KNOWN minimum doesn't fit.
         # A 0 / missing minimum means "none or not known" and is kept - never treat missing as "no minimum".
-        food_cap = budget // 2 if budget > 0 else 0      # venue + food is ~40-50% of the total budget
+        food_cap = budget // 2 if budget > 0 and not trial else 0      # venue + food is ~40-50% of the total budget
         share_cap = bres["cap"] if bres else 0
         if share_cap:       # REC_BUDGET_SHARE: a food minimum over the whole venue + food share cannot fit
             food_cap = share_cap
@@ -2188,6 +2190,8 @@ def run(token, user, paid, messages, profile_override=None, memory_notes=None, o
                              "max_food_per_person": int(max_food_per_person or 0),
                              "city": (city or "").strip(), "radius_miles": int(radius_miles or 0)},
                             active, relax)
+        if trial:      # no price cap either: which venues drop out would place their prices
+            eff = dict(eff, max_venue_fee=0, max_food_per_person=0)
         states, guests = eff["states"], eff["guests"]
         max_venue_fee, max_food_per_person, city = eff["max_venue_fee"], eff["max_food_per_person"], eff["city"]
         if config.STATED_GUESTS:
@@ -2571,6 +2575,8 @@ def run(token, user, paid, messages, profile_override=None, memory_notes=None, o
         prog.set(progress_mod.pe_label(category))
         sts = [s for s in (states or []) if s] or _states_of(profile)
         bench_f = {s: pool.submit(bench_or_none, category, s) for s in sts}
+        if trial:
+            max_price = 0
         r = xano.search_pe(token, category, states=sts, max_price=max_price, types=types, offers=offers,
                            hour_bands=hour_bands, keyword=keyword,
                            sort_by=sort_by if sort_by in ("popular_desc", "recent_desc") else "popular_desc",

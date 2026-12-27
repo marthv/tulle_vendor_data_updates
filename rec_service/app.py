@@ -178,11 +178,25 @@ HISTORY_TURNS = 8
 _POOL = ThreadPoolExecutor(max_workers=8)
 
 
+def _save_counted(row):
+    """A free-trial answer's row, written before the answer goes out: a restart cannot give the question back.
+    Two tries, then no answer (never one that was not counted)."""
+    for last in (False, True):
+        try:
+            return xano.log_usage(row)
+        except Exception as e:
+            print("free_trial: usage save failed:", repr(e)[:160])
+            if last:
+                raise HTTPException(502, {"status": "error"})
+
+
 def _submit_usage(row):
-    free_trial.record(row)
     """Queue a usage-row write on the pool. The request's surface (?surface=, 2026-11-11) is read HERE, on the request
     side: pool threads don't inherit contextvars, so reading it inside log_usage gave '' (verified live 11-11)."""
-    return _POOL.submit(xano.log_usage, dict(row, surface=row.get("surface") or xano.SURFACE.get()))
+    row = dict(row, surface=row.get("surface") or xano.SURFACE.get())
+    if free_trial.record(row):
+        return _save_counted(row)
+    return _POOL.submit(xano.log_usage, row)
 
 
 
@@ -975,6 +989,10 @@ def _run_guarded(kind, token, user, messages, chat_id=0, prior_ids=(), active_fi
         # REC_FREE_BUDGET_FIT: the three verdict phrases survive (only in a sentence with no figure at all).
         result = free_mode.sanitize_result(result, allow_verdicts=bool(usage.get("budget_fit")), v2=config.CORE_V2, planning=config.COST_TOOLS_IN_CHAT)
         redactions = result.pop("price_redactions", 0)
+    if free_trial.current():
+        result["text"] = free_trial.drop_budget_claims(result.get("text"))
+        result["cards"] = [dict(c, reason=free_trial.drop_budget_claims(c["reason"])) if c.get("reason") else c
+                           for c in result.get("cards") or []]
     if config.VENUE_LOG and usage.get("venue_keywords"):
         typed = next((m.get("content") for m in reversed(messages or []) if m.get("role") == "user"
                       and isinstance(m.get("content"), str)), "")
@@ -2060,6 +2078,9 @@ def _refine_in_chat(token, user, chat, text, background, tracker=None, quote=Non
         chat_states=(_active_filters(history).get("states") or ()) if config.DID_YOU_MEAN else (), history=history)
     if out is None:
         msgs, kw = _model_inputs(history, text, user)
+        if free_trial.current(user):     # an older full-price chat: the trial's model never re-reads its figures
+            msgs = [dict(m, content=agent._no_figures(m["content"])) if m.get("role") == "assistant"
+                    and isinstance(m.get("content"), str) else m for m in msgs]
         if quote and msgs and msgs[-1].get("role") == "user":   # model-only: the stored turn stays the short question
             msgs = msgs[:-1] + [dict(msgs[-1], content=msgs[-1]["content"] + quote_block(quote, str(quote.get("_file_name") or "")))]
         out = _run_guarded("refine", token, user, msgs, chat["id"], prior_ids=kw["prior_vendor_ids"],
@@ -2268,7 +2289,7 @@ def _refine(token, user, body, background, tracker):
     if out is None:
         if body.quote:
             msgs = msgs[:-1] + [{"role": "user", "content": text + quote_block(body.quote, str(body.quote.get("_file_name") or ""))}]
-        free = _onboarding_free(user, body)
+        free = not free_trial.current(user) and _onboarding_free(user, body)   # a trial counts the sign-up question
         try:
             out = _run_guarded("refine", token, user, msgs, tracker=tracker, waive_free=free)
         except BaseException:
@@ -2429,8 +2450,12 @@ def _more_reply(history, access=True):
         return None
     picks = remaining[:agent.MORE_STEP]
     filters = _active_filters(history)
-    picks = [dict(c, reason=w) for c, w in zip(picks, agent.why_lines(picks, priced=access))]
-    text = agent.more_text(picks, filters, priced=access)
+    # a free-trial question with a plan (a short plan) is "light": stored full-price cards lose their figures
+    priced = access and not free_trial.current()
+    if access and not priced:
+        picks = [agent._light_card(c) for c in picks]
+    picks = [dict(c, reason=w) for c, w in zip(picks, agent.why_lines(picks, priced=priced))]
+    text = agent.more_text(picks, filters, priced=priced)
     chips = more_chips(history)
     if not access:
         picks, chips = [free_mode.card(c) for c in picks], free_mode.chips(chips, planning=config.COST_TOOLS_IN_CHAT)

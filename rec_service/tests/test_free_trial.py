@@ -152,3 +152,181 @@ def test_the_holdout_keeps_todays_lock_and_is_tagged(rows, monkeypatch):
     assert free_trial.eligible(user) is None
     assert free_trial.status_override(user) == {"free_q_arm": "holdout"}
     assert free_trial.arm_of(user["id"]) == "holdout"
+
+
+# ---- 2026-12-27 independent check: no fourth counted answer, no more than 3 uncounted, nothing lost on a restart
+
+AUTO = "I updated my wedding details (guests 90). Refresh my picks with the new details."
+
+
+def together(user, n, text="a venue", waived=False, finish=True):
+    """n questions admitted before any of them finishes; their rows are saved only after all have recorded (slow saves).
+    Returns (tickets let in, pending rows)."""
+    opened, pending, ticks = [], [], []
+    for _ in range(n):
+        cm = free_trial.question(user, text)
+        try:
+            t = cm.__enter__()
+        except HTTPException:
+            continue
+        opened.append(cm)
+        ticks.append(t)
+        kind = free_trial.row_kind(waived)
+        pending.append((t, {"user_id": user["id"], "kind": kind, "status": "ok"}))
+    for (t, row), cm in zip(pending, opened):
+        token = free_trial._TICKET.set(t)
+        free_trial.record(row)
+        free_trial._TICKET.reset(token)
+    if finish:
+        for cm in reversed(opened):
+            cm.__exit__(None, None, None)
+    return ticks, [r for _, r in pending]
+
+
+@pytest.mark.parametrize("n", [2, 3])
+def test_answers_finishing_together_with_slow_saves_each_count(rows, n):
+    ticks, _ = together(FREE, n)                    # rows never reach the store
+    assert len(ticks) == n
+    more = 0
+    while True:
+        try:
+            got, _ = together(FREE, 1)
+        except HTTPException:
+            break
+        if not got:
+            break
+        more += 1
+        assert more <= 3
+    assert n + more == 3
+
+
+def test_uncounted_places_are_held_when_sent_together(rows):
+    for _ in range(2):
+        assert ask(FREE, AUTO)["questions_left"] == 3
+    ticks, sent = together(FREE, 3, AUTO)
+    assert [r["kind"] for r in sent].count(free_trial.AUTO_KIND) == 1
+
+
+def test_profile_answers_share_the_uncounted_cap(rows):
+    kinds = []
+    for _ in range(6):
+        try:
+            _, sent = together(FREE, 1, "Near Marlow", waived=True)
+        except HTTPException:
+            break
+        rows.extend(sent)
+        kinds += [r["kind"] for r in sent]
+    assert kinds == [free_trial.AUTO_KIND] * 3 + [free_trial.KIND] * 3
+    assert locked(FREE).status_code == 402
+    free_trial.reset()
+    assert locked(FREE).status_code == 402
+
+
+def test_a_failed_uncounted_question_gives_its_place_back(rows):
+    for _ in range(5):
+        ask(FREE, AUTO, status="error")
+    for _ in range(3):
+        assert ask(FREE, AUTO)["questions_left"] == 3
+
+
+def _route_client(monkeypatch, user, seen_rows):
+    from fastapi.testclient import TestClient
+
+    def fake_refine(token, user, body, background, tracker):
+        base = app._gate("refine", user, 0)[5]
+        app._submit_usage(dict(base, status="ok"))
+        seen_rows.append(len([r for r in xano.user_usage(user["id"]) if r.get("status") == "ok"]))
+        return {"text": "ok"}
+    monkeypatch.setattr(app, "_auth", lambda a: ("t", user))
+    monkeypatch.setattr(app, "_refine", fake_refine)
+    monkeypatch.setattr(app.sheet_log, "event", lambda *a, **k: None)
+    return TestClient(app.app)
+
+
+def test_the_row_is_saved_before_the_answer_so_a_crash_gives_nothing_back(rows, monkeypatch):
+    saved = []
+    c = _route_client(monkeypatch, FREE, saved)
+    real = app._POOL.submit      # a crash: queued row writes never happen
+    monkeypatch.setattr(app._POOL, "submit",
+                        lambda fn, *a, **k: None if fn is xano.log_usage else real(fn, *a, **k))
+    codes = []
+    for _ in range(3):
+        codes.append(c.post("/rec/refine", json={"message": "q", "messages": []}).status_code)
+    free_trial.reset()                                                    # memory lost
+    codes += [c.post("/rec/refine", json={"message": "q", "messages": []}).status_code for _ in range(3)]
+    assert codes == [200, 200, 200, 402, 402, 402] and saved == [1, 2, 3]
+
+
+def test_no_answer_when_the_row_cannot_be_saved(rows, monkeypatch):
+    c = _route_client(monkeypatch, FREE, [])
+    monkeypatch.setattr(xano, "log_usage", lambda r: (_ for _ in ()).throw(RuntimeError("down")))
+    assert c.post("/rec/refine", json={"message": "q", "messages": []}).status_code == 502
+
+
+def test_the_sign_up_question_is_one_of_the_three(rows, monkeypatch):
+    from types import SimpleNamespace
+    import inspect
+    monkeypatch.setattr(config, "ONBOARDING", True)
+    src = inspect.getsource(app._refine)
+    assert "not free_trial.current(user) and _onboarding_free(user, body)" in src
+
+
+def test_budget_claims_are_cut_from_a_trial_answer():
+    text = ("Copper Lantern and Mill Barn are each over your budget. Both seat 120. "
+            "Two were left out because their minimums look too high for your number. What is your budget?")
+    assert free_trial.drop_budget_claims(text) == "Both seat 120. What is your budget?"
+
+
+@pytest.mark.parametrize("claim", [
+    "Those would be a stretch for your budget.", "Five were left out because of your budget.",
+    "Both are out of your price range.", "It is more than you wanted to spend.", "Both exceed what you budgeted.",
+])
+def test_other_ways_of_saying_it_are_cut_too(claim):
+    assert free_trial.drop_budget_claims("Both seat 120. " + claim) == "Both seat 120."
+
+
+def test_show_3_more_gives_a_short_plan_light_cards(rows, monkeypatch):
+    full = [{"vendor_id": i, "name": "Barn %d" % i, "venue_fee_range": [4000, 6000], "estimate_total": 32000,
+             "estimate_label": "About $32,000 for 120 guests", "estimate_guests": 120, "food_minimum": 9000}
+            for i in range(1, 4)]
+    history = [{"role": "assistant", "text": "Here are picks.", "cards": [], "more_cards": full}]
+    before = app._more_reply(history, True)
+    assert "32,000" in str(before["cards"])                              # not a trial question: as today
+    with free_trial.question(SHORT, "Show 3 more"):
+        got = app._more_reply(history, True)
+    # light cards: no exact figure of any kind (the wide band is what a short plan already sees on every light answer)
+    assert not {"venue_fee_range", "food_minimum", "estimate_total", "estimate_label"} & set().union(*got["cards"])
+    assert "32,000" not in str(got) and "$" not in got["text"]
+
+
+def test_a_trial_search_has_no_budget_fit_and_no_budget_cut(rows, monkeypatch):
+    """The real agent.run with a fake model and a fake search: the same search with and without a trial question."""
+    import json
+    import agent
+    from test_free_mode import VENUES, _run_free
+    import free_mode
+    monkeypatch.setattr(config, "FREE_BUDGET_FIT", True)
+    monkeypatch.setattr(free_mode, "budget_target", lambda *a, **k: 5000)      # the message is a budget question
+    seen = {}
+
+    def present(out):
+        seen.update(json.loads(out["search_venues"]))
+        return {"message": "Hall 1 and Hall 2 seat 250.", "vendor_ids": ["V1"], "reasons": ["Seats 250"], "chips": []}
+    script = [("search_venues", {"states": ["New York"], "guests": 150}), ("present_recommendations", present)]
+
+    def run(user):
+        seen.clear()
+        import copy
+        import test_free_mode as fm
+        monkeypatch.setattr(fm, "VENUES", [dict(v, food_minimum=90000 if v["vendor_id"] == "V3" else 0)
+                                           for v in copy.deepcopy(VENUES)])
+        _run_free(monkeypatch, script, user=user)
+        return seen
+
+    plain = run({"id": 7001, "FreeViewsRemaining": 2})
+    assert plain.get("left_out_for_minimums") and any(v.get("budget_fit") for v in plain["venues"])
+    with free_trial.question(FREE, "How much is a ballroom?") as t:
+        assert t
+        trial = run(FREE)
+    assert not trial.get("left_out_for_minimums") and not any(v.get("budget_fit") for v in trial["venues"])
+    assert "V3" in [v["vendor_id"] for v in trial["venues"]]

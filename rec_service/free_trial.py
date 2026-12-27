@@ -4,12 +4,13 @@ then today's locked state. OFF by default (REC_ASSISTANT_FREE_QUESTIONS=0): ever
 Only accounts the Assistant refuses today get it (assistant_access: a free couple, a lapsed plan, a short plan bought
 after the switch). Forever, anyone let in today, vendors and unreadable payment logs are untouched.
 A trial question is its own usage-row kind ("trial_q"), so questions asked before the switch never count, a new chat or
-device cannot reset it, and reports can read the experiment apart. "trial_auto" (the automatic details-updated message,
-the onboarding / profile-answer waivers) is not counted. Counting is per account; one server process, so a lock and an
+device cannot reset it, and reports can read the experiment apart. "trial_auto" (the automatic details-updated message and
+profile-answer waivers, at most AUTO_FREE_MAX together) is not counted; the sign-up question is counted. Counting is per account; one server process, so a lock and an
 in-memory tally cover the gap before the background row write lands."""
 import contextlib
 import contextvars
 import hashlib
+import re
 import threading
 
 from fastapi import HTTPException
@@ -21,18 +22,20 @@ import xano
 
 REASON = "assistant_free_used"
 KIND, AUTO_KIND = "trial_q", "trial_auto"
-AUTO_FREE_MAX = 3                        # a couple could type the automatic message's words: only this many go uncounted
+AUTO_FREE_MAX = 3                        # every uncounted route together (the automatic message, profile answers)
 _AUTO_HEAD, _AUTO_TAIL = "I updated my wedding details (", "Refresh my picks with the new details."
 TOOL_TEXT = "That tool comes with Forever. You can still ask me a question."
 
 _LOCK = threading.Lock()
-_TOTAL, _AUTO, _INFLIGHT = {}, {}, {}    # account id -> counted here / auto messages here / admitted, not finished
+_TOTAL, _AUTO, _INFLIGHT = {}, {}, {}    # account id -> counted here / uncounted here / admitted, not finished
+_HELD = {}                               # account id -> uncounted places taken by questions still being answered
 _TICKET = contextvars.ContextVar("free_trial", default=None)
 
 
 class Ticket:
-    def __init__(self, uid, used, auto, code, plan):
-        self.uid, self.used, self.auto, self.code, self.plan = uid, used, auto, code, plan
+    def __init__(self, uid, used, auto_used, code, plan):
+        self.uid, self.used, self.auto_used, self.code, self.plan = uid, used, auto_used, code, plan
+        self.auto = False            # holds one of the uncounted places
         self.done = self.counted = False
 
     def left(self):
@@ -173,7 +176,9 @@ def question(user, text=""):
             print("free_trial: refusal log failed:", repr(e)[:160])
         raise HTTPException(402, dict(assistant_access.refusal(user, code), status=REASON, reason=REASON,
                                       free_trial={"left": 0, "limit": limit()}))
-    ticket = Ticket(uid, used, is_auto and auto < AUTO_FREE_MAX, code, plan)
+    ticket = Ticket(uid, used, auto, code, plan)
+    if is_auto:
+        _take_uncounted(ticket)
     token = _TICKET.set(ticket)
     try:
         yield ticket
@@ -181,17 +186,30 @@ def question(user, text=""):
         _TICKET.reset(token)
         with _LOCK:
             _INFLIGHT[uid] = max(0, _INFLIGHT.get(uid, 0) - 1)
+            if ticket.auto and not ticket.done:
+                _HELD[uid] = max(0, _HELD.get(uid, 0) - 1)
+
+
+def _take_uncounted(t):
+    """One of the AUTO_FREE_MAX uncounted places, held until the answer is recorded so questions sent together
+    cannot all take the last one. None left: the question is counted."""
+    with _LOCK:
+        held = _HELD.get(t.uid, 0)
+        if max(t.auto_used, _AUTO.get(t.uid, 0)) + held < AUTO_FREE_MAX:
+            _HELD[t.uid] = held + 1
+            t.auto = True
 
 
 def row_kind(waived=False):
     t = _TICKET.get()
-    if waived:
-        t.auto = True
+    if waived and not t.auto:
+        _take_uncounted(t)
     return AUTO_KIND if t.auto else KIND
 
 
 def record(row):
-    """Every usage row passes here before it is written: a successful trial answer is counted once per request."""
+    """Every usage row passes here before it is written: a successful trial answer is counted once per request.
+    True = this row is that count, so it must be saved before the answer is returned (a restart must not lose it)."""
     t = _TICKET.get()
     if not t or t.done or row.get("status") != "ok" or row.get("kind") not in (KIND, AUTO_KIND):
         return
@@ -200,12 +218,35 @@ def record(row):
     t.done = True
     with _LOCK:
         if row["kind"] == AUTO_KIND:
-            _AUTO[t.uid] = _AUTO.get(t.uid, 0) + 1
-            return
+            _AUTO[t.uid] = max(_AUTO.get(t.uid, 0), t.auto_used) + 1
+            _HELD[t.uid] = max(0, _HELD.get(t.uid, 0) - 1)
+            return True
         t.counted = True
-        _TOTAL[t.uid] = max(_TOTAL.get(t.uid, 0), t.used + 1)
-    _event(t.uid, "rec_free_trial_question", {"plan": t.plan, "question_number": t.used + 1,
+        # one more than the higher of memory and the stored count, so answers finishing together each add one
+        _TOTAL[t.uid] = max(_TOTAL.get(t.uid, 0), t.used) + 1
+        number = _TOTAL[t.uid]
+    _event(t.uid, "rec_free_trial_question", {"plan": t.plan, "question_number": number,
                                               "prices": "plan" if t.plan == "short_plan" else "locked"})
+    return True
+
+
+# A trial question never says how a venue sits against a budget: asking again with another number would narrow the price.
+_BUDGET_WORD = re.compile(r"\bbudget(?:ed)?\b|\bprice range\b|\bto spend\b|\b(?:your|that) number\b|\bspending\b", re.I)
+_AGAINST = re.compile(r"\b(?:over|under|above|below|beyond|within|inside|outside|exceed(?:s|ed|ing)?|fit(?:s|ting)?|"
+                      r"stretch|afford\w*|too|out of|left out|because|more than|less than|rul(?:e|ed|es) out)\b", re.I)
+_PRICED_OUT = re.compile(r"\b(?:too high|too expensive|too pricey|priced out)\b", re.I)
+
+
+def drop_budget_claims(text):
+    """The answer without any sentence that places a venue against their budget. Questions stay."""
+    out = []
+    for line in str(text or "").split("\n"):
+        parts = re.split(r"(?<=[.!?])\s+", line)
+        kept = [p for p in parts if p.rstrip().endswith("?")
+                or not (_PRICED_OUT.search(p) or (_BUDGET_WORD.search(p) and _AGAINST.search(p)))]
+        if kept or not line.strip():
+            out.append(" ".join(kept))
+    return "\n".join(out).strip()
 
 
 def page_fields(left):
@@ -244,4 +285,4 @@ def _event(uid, name, props):
 def reset():
     _ARMS.clear()
     with _LOCK:
-        _TOTAL.clear(), _AUTO.clear(), _INFLIGHT.clear()
+        _TOTAL.clear(), _AUTO.clear(), _INFLIGHT.clear(), _HELD.clear()
