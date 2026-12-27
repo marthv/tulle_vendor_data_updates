@@ -1900,7 +1900,8 @@ def run(token, user, paid, messages, profile_override=None, memory_notes=None, o
     active = dict(active_filters or {})
     last_user = next((m["content"] for m in reversed(messages) if m.get("role") == "user"), "")
     last_user = last_user if isinstance(last_user, str) else ""
-    asked_n = answer_asks.asked_count(last_user) if config.ANSWER_COUNT else 0
+    # a saved-list question is answered from their list, never padded with search results
+    asked_n = answer_asks.asked_count(last_user) if config.ANSWER_COUNT and not SAVED_ASK.search(last_user) else 0
     asked_back = bool(REFERS_BACK.search(last_user))
     prior_text = " ".join(m["content"] for m in messages[:-1]
                           if m.get("role") == "assistant" and isinstance(m.get("content"), str))
@@ -3897,8 +3898,9 @@ def run(token, user, paid, messages, profile_override=None, memory_notes=None, o
             result["unmatched_name"] = um
     if config.ANSWER_VENUE_FIRST:      # order only, so it can add no figure and remove no claim
         result["text"] = answer_asks.venue_first(result["text"], [c.get("name") for c in cards])
-    if asked_n:
-        result["text"] = answer_asks.count_line(result["text"], len(cards), asked_n)
+    _count = answer_asks.count_line("", len(cards), asked_n).strip()
+    if _count:
+        result["text"] = _insert_before_question(result["text"], _count)
     usage["repeat_bounced"] = bool(guard.get("repeat_bounced"))
     usage["repeats_shown"] = guard.get("repeats_shown") or []
     return result, usage

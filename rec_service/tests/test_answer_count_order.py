@@ -64,6 +64,12 @@ def test_venue_comes_before_the_budget_caveat():
     assert sorted(aa.sentences(out)) == sorted(aa.sentences(t))      # order only: nothing added or lost
 
 
+def test_the_closest_one_leads_and_its_follow_on_travels_with_it():
+    t = ("None of these fit $12,000. The Juniper House is the premium pick. The closest is Copper Lantern Barn at "
+         "$14,500. It seats 120.")
+    assert aa.venue_first(t, NAMES).startswith("The closest is Copper Lantern Barn at $14,500. It seats 120. None")
+
+
 @pytest.mark.parametrize("t", [
     "Copper Lantern Barn is closest at $14,500. Nothing fits under $12,000.",
     "Nothing fits under $12,000, but Juniper House is closest at $13,000.",

@@ -28,6 +28,7 @@ _CAVEAT = re.compile(r"\b(?:nothing|none(?: of (?:them|these|those))?|no (?:venu
                      r"\b(?:doesn'?t|don'?t|won'?t|can'?t) (?:quite )?fit\b|\bbudget\b[^.!?]{0,40}\b(?:tight|stretch)\b|"
                      r"^(?:with|at|on|for) (?:a |your |that )?\$[\d,]+k?\b[^.!?]{0,60}\bbudget\b|\bhalf of (?:your|the)\b",
                      re.I)
+_CLOSEST = re.compile(r"\b(?:closest|cheapest|lowest|nearest)\b", re.I)
 _LEANS_BACK = re.compile(r"^(?:it|its|that|this|those|these|they|but|so|instead|also|however|and|still|though|or|"
                          r"either|both)\b", re.I)
 
@@ -88,16 +89,21 @@ def venue_first(text, names):
     first = next((s for p in lines for s in p if s.strip()), "")
     if not first or not _CAVEAT.search(first) or _mentions(first, names):
         return text
-    for i, p in enumerate(lines):
-        for j, s in enumerate(p):
-            if _mentions(s, names):
-                if _LEANS_BACK.match(s) or s.lstrip().startswith(("•", "-", "*")):
-                    return text
-                del p[j]
-                head = next(k for k, x in enumerate(lines) if any(y.strip() for y in x))
-                lines[head].insert(0, s)
-                return "\n".join(" ".join(x) for k, x in enumerate(lines) if x or not paras[k])
-    return text
+    hits = [(i, j) for i, p in enumerate(lines) for j, s in enumerate(p) if _mentions(s, names)]
+    if not hits:
+        return text
+    i, j = next((h for h in hits if _CLOSEST.search(lines[h[0]][h[1]])), hits[0])      # the sentence about the closest one
+    p, s = lines[i], lines[i][j]
+    if _LEANS_BACK.match(s) or s.lstrip().startswith(("•", "-", "*")):
+        return text
+    end = j + 1
+    while end < len(p) and re.match(r"^(?:it|its|it's)\b", p[end], re.I):      # "It seats 100." travels with its venue
+        end += 1
+    moved = p[j:end]
+    del p[j:end]
+    head = next((k for k, x in enumerate(lines) if any(y.strip() for y in x)), i)
+    lines[head][:0] = moved
+    return "\n".join(" ".join(x) for k, x in enumerate(lines) if x or not paras[k])
 
 
 def context_lines(asked, venue_order, detail):
