@@ -34,7 +34,7 @@ PDFS = {"V1": [pdf("V1"), pdf("V1")], "V2": [pdf("V2")], "V3": [pdf("V3")], "V4"
 
 
 def ask(q, rows=ROWS, pdfs=PDFS, whitelist=(), **route):
-    req = L.parse(q, route, rows)
+    req = L.parse(q, rows)
     return L.run(req, rows, pdfs, list(whitelist), 1798300000, 1798300000)
 
 
@@ -79,11 +79,7 @@ def test_switched_off_state_shows_couples_nothing():
     ("how many venues for 100 guests?", {"metric": "count"}),
     ("how many barn venues in Texas have a pricing PDF?", {"metric": "with_pdf", "state": "Texas"}),
     ("how many venues near Austin show no price?", {"metric": "without_price", "city": "Austin"}),
-    ("how many venues in Austin have a pricing PDF?", {"metric": "with_pdf"}),                  # city dropped by model
-    ("how many venues in Texas have a pricing PDF?", {"metric": "without_pdf"}),                # wrong figure picked
-    ("how many venues in Texas have a pricing PDF?", {"metric": "with_pdf", "city": "Dallas"}),  # invented city
     ("how many venues in Texas and Ohio have a pricing PDF?", {"metric": "with_pdf"}),
-    ("how many venues in the US have a pricing PDF?", {"metric": "with_pdf"}),
     ("how many venues were added this month?", {"metric": "count"}),
     ("what's the average food and beverage minimum at venues in Ohio?", {"metric": "typical_fee"}),
     ("what's the average per person price at venues in Ohio?", {"metric": "typical_fee"}),
@@ -150,9 +146,9 @@ def bot_with(tmp_path, claude):
      "Gamma Loft"),
     ("what's the average and median venue fee in Texas?", {"report": "listings", "metric": "typical_fee"}, "$6,000"),
     ("what's missing in Ohio?", {"report": "listings", "metric": "missing", "state": "Ohio"}, "no pricing PDF"),
-    ("how many venues for 100 guests?", {"report": "cannot_count"}, "I can't count that yet"),
-    ("how many venues do we have in Texas?", {"report": "none"}, "I can't count that yet"),
-    ("did consenting sign-ups save in Xano? examples", {"report": "cannot_count"}, "I can't count that yet"),
+    ("how many venues for 100 guests?", {"report": "none"}, "I can't count that yet"),
+    ("how many venues do we have in Texas?", {"report": "none"}, "*5* venues in Texas"),
+    ("how many sign-ups saved a consent field?", {"report": "none"}, "I can't count that yet"),
 ])
 def test_data_questions_never_reach_the_change_history(tmp_path, q, route, expect):
     claude = Router(**route)
@@ -176,7 +172,7 @@ def test_change_questions_still_reach_the_history(tmp_path):
     ("did the venue list page ship?", False), ("when did the venue card change?", False),
 ])
 def test_which_questions_are_data_questions(q, hit):
-    assert bool(L.LISTING_ASK.search(q)) is hit
+    assert L.is_listing_ask(q) is hit
 
 
 def test_scan_mode_leaves_a_data_question_alone(tmp_path):

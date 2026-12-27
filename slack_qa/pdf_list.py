@@ -30,7 +30,7 @@ PDF_Q = re.compile(
     r"(?:all\s+)?(?:of\s+)?(?:the\s+)?(?:pricing\s+)?(?:pdfs|pdf\s+files|pdf)\b"
     r"(?:\s+(?:do\s+we\s+have|are\s+there|does\s+tulle\s+have))?\s+(?:for|of|from|at)\s+" + _TARGET,
     re.I | re.S)
-PDF_FIRST = re.compile(r"^\s*(?:all\s+)?(?:pricing\s+)?pdfs\s+(?:for|of|at)\s+" + _TARGET, re.I | re.S)
+PDF_FIRST = re.compile(r"^\s*(?:all\s+(?:of\s+)?(?:the\s+)?)?(?:pricing\s+)?pdfs\s+(?:for|of|at)\s+" + _TARGET, re.I | re.S)
 SENTENCE = re.compile(r"\b(is|are|was|were|has|have|can|could|should|please|fix|broken|cropped|missing|wrong)\b", re.I)
 ID_FIRST = re.compile(r"^\s*(?P<t>V\d{1,6})(?:'s|’s)?\s+(?:pricing\s+)?pdfs?\s*[?.!]*\s*$", re.I)
 VID = re.compile(r"^V\d{1,6}$", re.I)

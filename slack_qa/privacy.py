@@ -5,8 +5,12 @@ Code enforces it. The small model only says WHICH typed words are people's names
 removal is done here, on the outgoing text, so it holds whatever the answer model wrote. Business names stay whole:
 a vendor called "Cheryl Richards Photography" is not a person.
 
-If the model call fails, every capitalised word that isn't a common one is treated as a name (too much removed, never
-too little).
+The rule, safest first:
+- a word the model says is a person is removed however it is written ("rose", "will" too); five tiny words (can, so, an,
+  in, on) only when capitalised;
+- a long message is checked in pieces, all of it;
+- if the check can't run, a reply that repeats any typed word outside the bot's own vocabulary is not sent: a fixed line
+  goes instead. Only listing answers built by code from the listings (`built`) are still sent.
 
 Nothing here logs or stores the typed text or the names."""
 from __future__ import annotations
@@ -19,6 +23,12 @@ from sanitize import EMAIL
 log = logging.getLogger("slack_qa.privacy")
 
 NAME, MAIL = "[name]", "[email]"
+HELD = ("I couldn't run my name check just now, so I'm holding this reply rather than risk repeating a name. "
+        "Try again in a few minutes.")
+TINY = {"can", "so", "an", "in", "on"}
+CHUNK = 3500
+# "..., says Jane" / "per Jane" / "Jane asked": who said it, not part of a value
+ATTRIBUTED = re.compile(r"\b(?:says?|said|per|asked|told|according to|from)\b", re.I)
 # The team is not "a couple": the bot's own wording says "Vivek can confirm". A team first name on its own is kept;
 # as part of a longer full name it is removed with that name.
 TEAM = {"vivek", "des", "desiree", "kate"}
@@ -57,8 +67,23 @@ def strip_emails(reply: str, typed: str) -> str:
     return out
 
 
-def _fallback_people(typed: str) -> list[str]:
-    return [w for w in _words(typed) if w[:1].isupper() and len(w) > 1 and w.lower() not in (COMMON - WORDLIKE)]
+def pieces(text: str, size: int = CHUNK) -> list[str]:
+    """The whole text in pieces the name check reads in full, cut between words and overlapping by a few words."""
+    out, start = [], 0
+    while len(text) - start > size:
+        cut = text.rfind(" ", start + size // 2, start + size)
+        cut = cut if cut > 0 else start + size
+        out.append(text[start:cut])
+        back = text.rfind(" ", start, max(start, cut - 60))
+        start = back if back > start else cut
+    out.append(text[start:])
+    return out
+
+
+def _safe_words() -> set[str]:
+    """Words the bot's own fixed lines use; none of them is taken for a name when the check can't run."""
+    import listings
+    return (listings._VOCAB | set(listings._KEYWORDS) | COMMON) - WORDLIKE
 
 
 def _occurs(term: str, text: str) -> bool:
@@ -73,22 +98,23 @@ class Guard:
         self.typed = typed or ""
         self.extract, self.listing_names, self.on_spend = extract, listing_names, on_spend
         self._found: tuple[list[str], list[str]] | None = None
+        self.failed = False
 
     def _names(self) -> tuple[list[str], list[str]]:
         if self._found is None:
             people, businesses = [], []
             try:
-                data, usd = self.extract(self.typed)
-                if self.on_spend:
-                    self.on_spend(usd)
-                if not isinstance(data, dict) or "people" not in data:
-                    raise ValueError("no answer")
-                people = [str(p) for p in data.get("people") or []]
-                businesses = [str(b) for b in data.get("businesses") or []]
+                for part in pieces(self.typed):
+                    data, usd = self.extract(part)
+                    if self.on_spend:
+                        self.on_spend(usd)
+                    if not isinstance(data, dict) or "people" not in data:
+                        raise ValueError("no answer")
+                    people += [str(p) for p in data.get("people") or []]
+                    businesses += [str(b) for b in data.get("businesses") or []]
             except Exception as e:  # noqa: BLE001 - fail closed
-                log.warning("name check unavailable (%s): removing every capitalised word that was typed",
-                            type(e).__name__)
-                people = _fallback_people(self.typed)
+                log.warning("name check unavailable (%s): holding replies that repeat typed words", type(e).__name__)
+                self.failed = True
             people += CUE.findall(self.typed)
             # only words that were really typed count
             people = [p.strip() for p in people if p.strip() and _occurs(p.strip(), self.typed)]
@@ -96,31 +122,49 @@ class Guard:
             self._found = (people, businesses)
         return self._found
 
-    def clean(self, reply: str) -> str:
+    def names_in(self, value: str) -> bool:
+        """Does this typed value hold a person's name outside a business name? True too when the check can't run."""
+        people, businesses = self._names()
+        if self.failed:
+            return True
+        low = value.lower()
+        for b in businesses:
+            if len(b.split()) > 1 and b.lower() not in {p.lower() for p in people}:
+                low = low.replace(b.lower(), " ")
+        return any(p.lower() not in TEAM and _occurs(p, low) for p in people)
+
+    def clean(self, reply: str, built: bool = False) -> str:
         if not reply or not self.typed:
             return reply
         out = strip_emails(reply, self.typed)
+        if built:                                       # listing answers: only listing data and words code understood
+            return out
         typed_words = {w.lower() for w in _words(self.typed) if len(w) > 1 and w.lower() not in (COMMON - WORDLIKE)}
-        if not typed_words & {w.lower() for w in _words(out)}:
+        typed_words |= {h for w in typed_words for h in re.split(r"['’\-]", w) if len(h) >= 4 and h not in COMMON}
+        repeated = typed_words & {w.lower() for w in _words(out)}
+        if not repeated:
             return out                                  # nothing typed is repeated: no model call
         people, businesses = self._names()
+        if self.failed:
+            return out if repeated <= _safe_words() and not people else HELD
         if not people:
             return out
         full = sorted({p for p in people}, key=len, reverse=True)
         parts = sorted({w for p in full for w in _words(p)
                         if len(w) > 1 and w.lower() not in CONNECTORS and w.lower() not in TEAM}, key=len, reverse=True)
-        terms = [p for p in full if p.lower() not in TEAM] + [w for w in parts if w not in full]
+        # half of "O'Malley-Vance" or "d'souza" on its own is still the name
+        halves = sorted({h for w in parts for h in re.split(r"['’\-]", w) if len(h) >= 4 and h != w
+                         and h.lower() not in COMMON}, key=len, reverse=True)
+        terms = [p for p in full if p.lower() not in TEAM] + [w for w in parts if w not in full] + halves
         if not terms:
             return out
         out, kept = self._shield(out, businesses, {t.lower() for t in terms})
         for t in terms:
-            body = r"(?<!\w)" + re.escape(t) + r"(?![^\W\d_])"
-            if t.lower() in WORDLIKE:                    # "will" stays; "Will" (as typed, or capitalised) goes
-                forms = {t[:1].upper() + t[1:].lower(), t.upper()}
-                for f in forms:
+            if t.lower() in TINY:                        # "in" stays; "In" (as typed, or capitalised) goes
+                for f in {t[:1].upper() + t[1:].lower(), t.upper()}:
                     out = re.sub(r"(?<!\w)" + re.escape(f) + r"(?![^\W\d_])", NAME, out)
             else:
-                out = re.sub(body, NAME, out, flags=re.I)
+                out = re.sub(r"(?<!\w)" + re.escape(t) + r"(?![^\W\d_])", NAME, out, flags=re.I)
         out = re.sub(r"\[name\](?:\s+\[name\])+", NAME, out)
         for i, original in enumerate(kept):
             out = out.replace(f"\x00{i}\x00", original)

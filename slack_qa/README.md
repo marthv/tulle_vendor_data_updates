@@ -46,10 +46,16 @@ posts a short summary + the CSV in the thread. Never from scan mode. Ambiguous r
 * CSV capped at `QA_REPORT_MAX_ROWS` (50,000) - the reply says so if truncated. "Working on it" is posted if a report
   takes more than 5 s. `QA_DAILY_REPORTS` (30) runs per UTC day; the routing call counts toward `QA_DAILY_USD`.
 
-| `listings` (listings.py) | venues / vendors, pricing PDFs, price on file, typical venue fee, by state, city or category, as couples see them now (tables 11, 10, 61). Code counts; a word it can't apply gets "I can't count that yet" | metric, state, city, category |
+**Listing questions** (listings.py): venues / vendors, pricing PDFs, price on file, typical venue fee (US only, one figure
+per venue), by state, city, category, DJ or band, as couples see them now (tables 11, 10, 61). Code reads and counts, no
+model, so the report router above is untouched by them. A word it can't apply gets "I can't count that yet" and a
+suggestion; anything read differently from what was typed is said. Follow-ups in a thread ("and in ohio?") carry the
+earlier question.
 
 A reply never repeats a name or email a person typed (privacy.py): the small model says which typed words are people,
-code removes them; business names stay whole.
+code removes them however they are written; business names stay whole. If that check can't run, a reply that repeats
+typed words is held and a fixed line is sent. A hide card drops typed names; an edit whose new value holds one gets no
+card.
 
 Example requests:
 * `@Tulle Bot payments by day for the last 2 weeks`

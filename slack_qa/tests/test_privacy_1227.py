@@ -81,7 +81,7 @@ def test_model_failure_removes_too_much_not_too_little():
 def test_words_stay_words_and_team_names_stay():
     g = Guard("Will asked what Kate reported", extractor(["Will", "Kate"], []))
     assert g.clean("Will: it will show. Vivek can confirm, Kate reported it.") == \
-        "[name]: it will show. Vivek can confirm, Kate reported it."
+        "[name]: it [name] show. Vivek can confirm, Kate reported it."
 
 
 def test_no_shared_words_no_model_call():

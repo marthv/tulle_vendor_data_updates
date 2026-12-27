@@ -49,6 +49,16 @@ QUESTION_START = re.compile(
 REPORT_HINT = re.compile(
     r"\b(report|export|csv|spreadsheet|download|how many|count of|number of|revenue|payments?|sign-?ups?|pay rate|"
     r"nps|ratings?|planner usage|usage|venue (?:requests?|lookups?)|save offer|tt60|tt20|table \d+|pull)\b", re.I)
+def valid_date(v) -> bool:
+    """A routed date is empty or a real YYYY-MM-DD day; anything else never reaches a report."""
+    if v in (None, ""):
+        return True
+    try:
+        return bool(re.fullmatch(r"\d{4}-\d{2}-\d{2}", str(v))) and bool(time.strptime(str(v), "%Y-%m-%d"))
+    except ValueError:
+        return False
+
+
 MENTION = re.compile(r"<@[UW][A-Z0-9]+(?:\|[^>]*)?>")
 MAX_WORDS = 160
 # Cheap gate before the feedback classifier (Haiku): only messages that sound like a writing preference.
@@ -232,9 +242,9 @@ class Bot:
         self._typed.guard = privacy.Guard("\n".join(typed), extract=extract, listing_names=listing_names,
                                           on_spend=self.state.add_spend)
 
-    def safe(self, text: str) -> str:
+    def safe(self, text: str, built: bool = False) -> str:
         guard = getattr(self._typed, "guard", None)
-        return guard.clean(text) if guard else text
+        return guard.clean(text, built=built) if guard else text
 
     # --- @-mention ---------------------------------------------------------------------------------------
     def on_mention(self, ev: dict, bot_uid: str | None) -> str:
@@ -292,13 +302,13 @@ class Bot:
         out = self.capabilities(question, ev)
         if out is not None:
             return out
-        if REPORT_HINT.search(question) or listings.DATA_HINT.search(question):
-            if getattr(self.xano, "enabled", False):
-                out = self.report(question, ev)
-                if out is not None:
-                    return out
-            elif listings.LISTING_ASK.search(question):
-                return self.cannot_count("I can't read the data from here right now", ev)
+        out = self.listings_ask(question, ev)
+        if out is not None:
+            return out
+        if REPORT_HINT.search(question) and getattr(self.xano, "enabled", False):
+            out = self.report(question, ev)
+            if out is not None:
+                return out
         return self.answer(question, ev, mode="mention")
 
     # --- customer lookup (took over Tulle Ops' /tulle view-as, 2026-11-21) -----------------------------------
@@ -1015,6 +1025,18 @@ class Bot:
             self.post(channel, f"{req['vendor_id']} was merged into {hits[0].get('merged_into')}. Make the change on "
                                "that listing instead.", reply_ts, footer=False)
             return f"vendor:{req['kind']}:merged"
+        guard = getattr(self._typed, "guard", None)
+        if guard and req["kind"] == "visibility" and req.get("reason"):
+            why = guard.clean(req["reason"])
+            req["reason"] = "" if why == privacy.HELD else why
+        elif guard and req.get("new_value"):
+            field, value = req.get("field"), req["new_value"]
+            # a vendor's own name or contact may hold a person's name; "..., says Jane" never belongs in a value
+            if (field not in ("Name", "Contact_Information") or privacy.ATTRIBUTED.search(value)) and guard.names_in(value):
+                self.post(channel, "That new value looks like it has a person's name in it, so I haven't made a card. "
+                                   "Send just the new value, without who said it (or change it in Xano if the name "
+                                   "belongs in the listing).", reply_ts, footer=False)
+                return f"vendor:{req['kind']}:declined"
         pr = va.build_visibility(req, hits[0]) if req["kind"] == "visibility" else va.build_edit(
             req, hits[0], self.feedback.directory.rows())
         if isinstance(pr, str):
@@ -1047,7 +1069,7 @@ class Bot:
         fb, usd = self.claude.feedback(question, f"Posted in {where}. Recent messages:\n" + "\n".join(ctx))
         self.state.add_spend(usd)
         rule_text = self.safe((fb.get("rule") or "").strip())      # stored and logged: no typed names in it
-        if not fb.get("is_feedback") or not rule_text or is_interpersonal(rule_text):
+        if not fb.get("is_feedback") or not rule_text or rule_text == privacy.HELD or is_interpersonal(rule_text):
             return None
         target = fb.get("target") if fb.get("target") in TARGET_LABEL else "both"
         rule, dropped = self.state.add_rule(rule_text, target, by=ev.get("user", ""), source=f"{channel}/{ev.get('ts')}")
@@ -1081,22 +1103,22 @@ class Bot:
         self.state.add_spend(usd)
         name = route.get("report") or "none"
         if name == "none":
-            # a listing count the router didn't place must still never be answered from the change history
-            return self.cannot_count("", ev) if listings.LISTING_ASK.search(question) else None
-        if name == "cannot_count":
-            return self.cannot_count("", ev)
+            # a count the router didn't place must still never be answered from the change history
+            return self.cannot_count("", ev) if listings.is_data_count(question) else None
         if name == "clarify":
             self.post(channel, route.get("clarifying_question") or "Which report do you want: payments, sign-ups "
                       "and pay rate, Planner usage, venue requests, save offer, NPS, or an export of one table?",
                       reply_ts, footer=False)
             return "report:clarify"
+        if not all(valid_date(route.get(k)) for k in ("start_date", "end_date")):
+            self.post(channel, "I couldn't read the dates in that. Write them like 2026-12-01, or say \"last week\".",
+                      reply_ts, footer=False)
+            return "report:bad-date"
         if self.state.reports_today() >= config.daily_report_cap():
             self.post(channel, f"I've run today's {config.daily_report_cap()} reports (UTC day cap). "
                                "Try again tomorrow or ask Vivek to raise QA_DAILY_REPORTS.", reply_ts, footer=False)
             return "report:cap"
         self.state.add_report()
-        if name == "listings":
-            return self.listings_report(question, route, ev)
         params = {k: route.get(k) for k in ("start_date", "end_date", "group_by", "plan", "table", "columns",
                                             "include_internal") if route.get(k) not in (None, "", [])}
         timer = threading.Timer(self.working_after, lambda: self.post(
@@ -1132,34 +1154,59 @@ class Bot:
 
     # --- listings: venues, pricing PDFs, price on file, typical venue fee (listings.py, spec 2026-12-27) -------
     def cannot_count(self, why: str, ev: dict) -> str:
-        msg = listings.CANT + (f": {why.rstrip('.')}." if why else ".")
+        why = why.strip()
+        msg = listings.CANT + (f": {why}" if why else ".")
+        if why and not why.endswith((".", '?"', '."')):
+            msg += "."
         msg += (" I can count venues and vendors, pricing PDFs, price on file and the typical venue fee, by state, city "
                 "or category.")
         self.post(ev["channel"], msg, ev.get("thread_ts") or ev.get("ts"), footer=False)
         return "listings:cannot-count"
 
-    def listings_report(self, question: str, route: dict, ev: dict) -> str:
-        import pdf_list as pl
+    def listings_ask(self, question: str, ev: dict) -> str | None:
+        """A question about venues / vendors, their pricing PDFs and prices, or a follow-up to one in its thread.
+        No model reads it (listings.py). None = not such a question."""
         channel = ev["channel"]
         reply_ts = ev.get("thread_ts") or ev.get("ts")
+        earlier: list[str] = []
+        if ev.get("thread_ts") and ev.get("thread_ts") != ev.get("ts") and listings.is_follow_up(question):
+            earlier = [MENTION.sub(" ", m.get("text") or "").strip() for m in self.slack.replies(channel, ev["thread_ts"])
+                       if not m.get("bot_id") and m.get("ts") != ev.get("ts")]
+            if not any(listings.is_listing_ask(x) for x in earlier):
+                earlier = []
+        asked = listings.is_listing_ask(question)
+        if not asked and not earlier:
+            return None
+        if not getattr(self.xano, "enabled", False):
+            return self.cannot_count("I can't read the data from here right now", ev)
+        import pdf_list as pl
         directory = self.feedback.directory
         if self._pdf_index is None:
             self._pdf_index = pl.PdfIndex(self.xano)
         timer = None
         if not (directory.fresh() and self._pdf_index.fresh()):
             timer = threading.Timer(self.working_after, lambda: self.post(
-                channel, "Reading the listings (a few minutes the first time after a restart, instant after that)...",
+                channel, "Reading the listings (a few minutes when my saved copy is over 6 hours old)...",
                 reply_ts, footer=False))
             timer.daemon = True
             timer.start()
         try:
             rows = directory.rows()
-            req = listings.parse(question, route, rows)
+            prior = listings.context(earlier, rows) if earlier else None
+            if not prior and not asked:
+                return None
+            req = listings.parse(question, rows, prior=prior)
+            if self.state.reports_today() >= config.daily_report_cap():
+                self.post(channel, f"I've run today's {config.daily_report_cap()} reports (UTC day cap). "
+                                   "Try again tomorrow or ask Vivek to raise QA_DAILY_REPORTS.", reply_ts, footer=False)
+                return "report:cap"
             pdfs, pdfs_at, cut = self._pdf_index.all()
             if cut:
                 return self.cannot_count("the PDF list was only partly read", ev)
             whitelist, _ = self.xano.rows(61)
             res = listings.run(req, rows, pdfs, whitelist, directory.read_at(), pdfs_at, esc=esc_text)
+        except listings.NotListing:
+            return None
         except listings.Cannot as e:
             return self.cannot_count(esc_text(str(e)), ev)
         except Exception:  # noqa: BLE001
@@ -1170,18 +1217,20 @@ class Bot:
         finally:
             if timer:
                 timer.cancel()
+        self.state.add_report()      # a refusal costs nothing and doesn't use up a report
         # a file only when the reply itself doesn't hold everything
         if res.rows and (req["by"] or len(res.rows) > listings.MAX_NAMES):
             today = time.strftime("%Y-%m-%d", time.gmtime())
             fname = f"tulle_listings_{req['metric']}_{today}.csv"
-            comment = "_Tulle Bot (automated):_ " + scrub_output(self.safe(res.text))
+            comment = "_Tulle Bot (automated):_ " + scrub_output(self.safe(res.text, built=True))
             up = self.slack.upload_file(channel, reply_ts, fname, listings.csv_bytes(res), title=fname,
                                         comment=comment)
             if up.get("ok"):
                 return f"listings:{req['metric']}"
-            self.post(channel, res.text + f"\n(The file upload failed: {up.get('error')}.)", reply_ts, footer=False)
+            self.post(channel, res.text + f"\n(The file upload failed: {up.get('error')}.)", reply_ts, footer=False,
+                      built=True)
             return f"listings:{req['metric']}:upload-failed"
-        self.post(channel, res.text, reply_ts, footer=False)
+        self.post(channel, res.text, reply_ts, footer=False, built=True)
         return f"listings:{req['metric']}"
 
     # --- v2 capabilities: experiments engine, WeWeb publishes, on-demand duplicate scan --------------------------
@@ -1303,7 +1352,7 @@ class Bot:
             return "scan:owner"
         if not looks_like_question(text):
             return "scan:not-a-question"
-        if listings.LISTING_ASK.search(text):     # a data question: the report answers when asked, never the history
+        if listings.is_listing_ask(text):     # a data question: the report answers when asked, never the history
             return "scan:data-question"
         if is_interpersonal(text):
             return "scan:interpersonal"
@@ -1365,7 +1414,7 @@ class Bot:
         self.post(channel, body, reply_ts)
         return f"{mode}:answered"
 
-    def post(self, channel: str, text: str, thread_ts: str | None, footer: bool = True) -> dict:
-        msg = scrub_output(self.safe(text))
+    def post(self, channel: str, text: str, thread_ts: str | None, footer: bool = True, built: bool = False) -> dict:
+        msg = scrub_output(self.safe(text, built=built))
         msg = msg + "\n" + FOOTER if footer else "_Tulle Bot (automated):_ " + msg
         return self.slack.post_message(channel, msg, thread_ts=thread_ts)
