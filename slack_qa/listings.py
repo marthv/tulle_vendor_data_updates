@@ -169,8 +169,8 @@ def is_listing_ask(question: str) -> bool:
     q = _fix_keywords(_norm(question))[0]
     if _HISTORY_CUE.search(q) or _OTHER_CUE.search(q):
         return False
-    if re.search(_MISSING_IN, q, re.I):
-        return True
+    if re.search(_MISSING_IN, q, re.I) or re.search(r"\ball[- ]in\s+(?:price|pricing|cost)", q, re.I):
+        return True                                   # "all in price in texas" names no listing: refused, not guessed
     return bool(re.search(rf"\b{_NOUN}\b", q, re.I) and re.search(_SHAPE, q, re.I))
 
 

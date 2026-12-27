@@ -213,3 +213,9 @@ def test_in_total_after_a_state_is_not_indiana(q):
 def test_a_total_of_fees_is_not_a_count():
     with pytest.raises(L.Cannot, match="add fees"):
         ask("what is the total venue fee in texas")
+
+
+def test_all_in_price_with_no_listing_word_is_refused():
+    assert L.is_listing_ask("all in price in texas")
+    with pytest.raises(L.Cannot, match="all"):
+        ask("all in price in texas")
