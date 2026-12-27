@@ -143,3 +143,67 @@ def test_flag_off_leaves_the_result_alone(monkeypatch):
     monkeypatch.setattr(config, "ANSWER_NAMED", False)
     monkeypatch.setattr(lookup, "detect", lambda *a, **k: None)
     assert app._lookup_fast("t", {"id": 1}, "hello there") is None
+
+
+# ---- 2026-12-27 independent check: a couple's own town, a wish, and a namesake held only in other states
+
+PLACES = {("quillon springs", "New York"), ("verrin", "Louisiana"), ("alder grove", "Illinois"), ("del sorra", "California")}
+
+
+def where(name, states):
+    hit = [s for n, s in PLACES if n == name.lower() and (not states or s in states)]
+    return (1, 2, name) if hit else None
+
+
+@pytest.mark.parametrize("name,state", [("Quillon Springs", "New York"), ("Verrin", "Louisiana"),
+                                        ("Alder Grove", "Illinois")])
+def test_their_town_beats_a_venue_of_that_name_elsewhere(name, state):
+    r = named_venue.apply(q(name, state), "%s, %s" % (name, state), res("found", v(1, name, "Ohio")), where)
+    assert r is None
+
+
+def test_their_wedding_state_town_beats_a_namesake_elsewhere():
+    assert named_venue.apply(q("Verrin"), "Verrin", res("found", v(1, "Verrin", "Ohio")), where,
+                             home=["Louisiana"]) is None
+
+
+def test_a_namesake_in_their_own_state_is_the_venue_even_if_also_a_town():
+    r = named_venue.apply(q("Verrin", "Louisiana"), "Verrin, Louisiana", res("found", v(1, "Verrin", "Louisiana")), where)
+    assert r["status"] == "found"
+
+
+def test_a_town_found_as_a_longer_hotel_name_is_still_a_town():
+    r = named_venue.apply(q("Del Sorra"), "Del Sorra", res("found", v(1, "The Bay Hotel Del Sorra", "Nevada")), where)
+    assert r is None
+
+
+@pytest.mark.parametrize("name", ["string lights", "black tie"])
+def test_things_asked_for_are_not_names(name):
+    other = dict(v(1, "Black Tie", "Ohio"), category="Entertainment")
+    assert named_venue.apply(q(name), name, dict(res("found", other), vendor_kind="Entertainment"), where) is None
+
+
+def test_namesakes_in_other_states_are_shown_labelled_not_a_different_venue():
+    r = dict(res("found", v(1, "Copper At The Ranch", "Texas")),
+             exact_rows=[v(2, "Copper Ranch", "Ohio"), v(3, "Copper Ranch", "Iowa")])
+    got = named_venue.apply(q("Copper Ranch Texas"), "Copper Ranch Texas", r, where)
+    assert got["status"] == "elsewhere" and got["wrong_place"] and got["elsewhere_of"] == "Texas"
+    assert [m["vendor_id"] for m in got["matches"]] == [2, 3]
+    assert [m["vendor_id"] for m in got["similar_here"]] in ([1], [])
+
+
+def test_find_keeps_the_exact_name_from_every_state():
+    rows = [v(1, "Copper At The Ranch", "Texas"), v(2, "The Copper Ranch", "Ohio")]
+    out = lookup.find({"name": "Copper Ranch Texas", "location": "", "keep_exact": True, "cue": True},
+                      lambda term: rows)
+    assert [r["vendor_id"] for r in out["exact_rows"]] == [2]
+    assert "exact_rows" not in lookup.find({"name": "Copper Ranch", "location": "", "cue": True}, lambda term: rows)
+
+
+def test_the_card_under_a_wrong_state_venue_says_so(monkeypatch):
+    seen = {}
+    monkeypatch.setattr(app, "_lookup_card", lambda c, p, full, g, b, reason="": (seen.update(reason=reason) or
+                        ({"vendor_id": 1, "name": c["name"], "state": c["state"]}, p)))
+    import inspect
+    src = inspect.getsource(app._lookup_fast)
+    assert 'label = "In %s, not %s" % (named_venue._state(m)' in src

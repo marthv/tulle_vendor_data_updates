@@ -849,6 +849,10 @@ def find(q, search, workers=6, spell=True, quick=False):
                        "score": round(s, 3)} for s, r in ranked[:4]]}
     if q.get("dym") or q.get("namefix"):
         out["pool"] = _unique(rows)
+    if q.get("keep_exact"):      # REC_ANSWER_NAMED: the same name in another state, even when the ranking dropped it
+        import named_venue       # lazy: named_venue imports this module
+        out["exact_rows"] = [r for r in _unique(rows)
+                             if named_venue.same_name(q, r, named_venue.said_state(q, q.get("name") or ""))]
     return out
 
 

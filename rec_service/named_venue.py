@@ -16,6 +16,10 @@ SIMILAR_MAX = 3
 # Words that describe a wish. A "name" made only of these (and lookup's style words) is not a venue.
 _WISH = set(lookup.DESCRIPTORS) | {"semi", "clear", "tent", "house", "dessert", "desserts", "pictures", "photos", "not",
                                    "nothing", "too", "very", "more", "less"}
+_WISH |= {"string", "lights", "fairy", "black", "tie", "market", "bar", "dance", "floor"}
+# Asked for as a thing, never a venue: these lose even to a vendor of exactly that name.
+_NEVER_A_NAME = {"blacktie", "stringlights", "fairylights", "marketlights", "openbar", "dancefloor", "bridalsuite",
+                 "photobooth"}
 _WISH_CUE = re.compile(r"\b(?:somewhere|something|someplace|anywhere|like an?|with an?|isn'?t|aren'?t|promo|coupon|"
                        r"discount code|swap|website|pictures?|photos?)\b", re.I)
 _MONTH = (r"(?:jan(?:uary)?|feb(?:ruary)?|mar(?:ch)?|apr(?:il)?|may|june?|july?|aug(?:ust)?|sep(?:t(?:ember)?)?|"
@@ -93,12 +97,64 @@ def closeness(q, m):
                 for n in _names(q)[:2]] or [0])
 
 
-def not_a_venue(q, text, res, state, geocode=None):
-    """True when the words are a wish, a request or a town, not a venue's name. An exact venue name always wins."""
-    matches = res.get("matches") or []
-    if any(_exact(q, m) for m in matches):
+def _strict(name, state=""):
+    """Letters and digits of a name, a leading "the", trailing filler and the state they added aside. Stricter than
+    lookup.key, which also drops words inside a name: "X At The Y" is not the venue "X Y"."""
+    words = lookup.norm(name).split()
+    tail = set(_FILLER - {"the", "at", "in", "on", "of", "and", "by", "for", "a", "an"})
+    if state:
+        tail |= set(lookup.norm(state).split()) | {a for a, f in lookup.STATE_ABBR.items() if f == lookup.norm(state)}
+    while len(words) > 1 and words[-1] in tail:
+        words.pop()
+    if len(words) > 1 and words[0] == "the":
+        words = words[1:]
+    return "".join(words)
+
+
+def same_name(q, m, state):
+    """The venue carries exactly the name they typed."""
+    have = {_strict(m.get(f)) for f in ("name", "google_name") if m.get(f)}
+    for n in _names(q)[:2]:
+        named = _exact(q, m) or any(w not in lookup.GENERIC for w in _typed_words(n, state))   # "The Barn" counts
+        if named and (_strict(n) in have or _strict(n, state) in have):
+            return True
+    return False
+
+
+def _namesakes(q, res, state):
+    """Every venue of exactly the typed name, in any state."""
+    out, seen = [], set()
+    for m in list(res.get("matches") or []) + list(res.get("exact_rows") or []):
+        if (m.get("vendor_id") not in seen and (m.get("category") or "Venue") == "Venue" and _state(m)
+                and same_name(q, m, state)):
+            seen.add(m.get("vendor_id"))
+            out.append(m)
+    return out
+
+
+def _is_town(words, states, geocode):
+    if not geocode or not words or any(w in lookup.GENERIC for w in words):
         return False
+    try:
+        return bool(geocode(" ".join(words), list(states)))
+    except Exception:
+        return False
+
+
+def not_a_venue(q, text, res, state, geocode=None, home=()):
+    """True when the words are a wish, a request or a town, not a venue's name. A town in the state they gave (else in
+    their wedding state) wins over a venue of that name somewhere else; a venue of that name there wins over the town."""
+    matches = res.get("matches") or []
     name = q.get("name") or ""
+    bare = _typed_words(name, state)
+    if lookup.key(" ".join(bare)) in _NEVER_A_NAME:
+        return True
+    namesakes = _namesakes(q, res, state)
+    where = [state] if state else [s for s in home if s and s != "International"]
+    if namesakes:
+        if not where or any(_state(m) in where for m in namesakes):
+            return False
+        return _is_town(bare, where, geocode)
     if re.match(r"^(?:in|near|around)\s", name, re.I):
         return True
     if _WISH_CUE.search(text or ""):
@@ -106,34 +162,28 @@ def not_a_venue(q, text, res, state, geocode=None):
     words = lookup.tokens(name)
     if words and all(w in _WISH for w in words):
         return True
-    if _DATE.search(text or "") and geocode:       # "Ferndale, Ohio, Nov 2027": a town and a date
-        town = _typed_words(_DATE.sub(" ", name), state)
-        try:
-            if town and not any(w in lookup.GENERIC for w in town) and geocode(" ".join(town), [state] if state else []):
-                return True
-        except Exception:
-            pass
-    # A town: no venue-type word, not found (or only another vendor type / a guess) and the geocoder knows the place.
-    weak = res.get("status") in ("not_found", "dym") or (res.get("vendor_kind") or "Venue") != "Venue"
-    bare = _typed_words(name, state)
-    if geocode and weak and bare and not any(w in lookup.GENERIC for w in bare):
-        if res.get("status") == "dym" and matches and closeness(q, matches[0]) >= NEAR_MISS:
-            return False
-        try:
-            return bool(geocode(" ".join(bare), [state] if state else []))
-        except Exception:
-            return False
-    return False
+    if _DATE.search(text or "") and _is_town(_typed_words(_DATE.sub(" ", name), state), [state] if state else [], geocode):
+        return True                                    # "Ferndale, Ohio, Nov 2027": a town and a date
+    # A town: no venue-type word and the geocoder knows the place. A near spelling of a venue is a typo of the venue.
+    if res.get("status") == "dym" and matches and closeness(q, matches[0]) >= NEAR_MISS:
+        return False
+    return _is_town(bare, [state] if state else [], geocode) or bool(where) and _is_town(bare, where, geocode)
 
 
-def apply(q, text, res, geocode=None):
+def apply(q, text, res, geocode=None, home=()):
     """None = not a venue name, the model answers. Else res, possibly changed:
       elsewhere + wrong_place  the venue asked for is filed under another state than they said: say where it is
       not_found + similar_named  we do not hold it; these are only similar (never presented as the venue asked for)"""
     state = said_state(q, text)
-    if not_a_venue(q, text, res, state, geocode):
+    if not_a_venue(q, text, res, state, geocode, home):
         return None
     status, matches = res.get("status"), list(res.get("matches") or [])
+    namesakes = _namesakes(q, res, state) if state and (res.get("vendor_kind") or "Venue") == "Venue" else []
+    if namesakes and not any(_state(m) == state for m in namesakes):
+        # We hold that name, only elsewhere: show it, labelled (owner 2026-12-27), never a different venue instead.
+        other = [m for m in matches if _state(m) == state and (holds(q, m, state) or closeness(q, m) >= NEAR_MISS)]
+        return dict(res, status="elsewhere", matches=namesakes[:3], wrong_place=True, elsewhere_of=state,
+                    similar_here=other[:2], said_state=state, vendor_kind="Venue")
     if (res.get("vendor_kind") or "Venue") != "Venue" or not matches:
         return res
 

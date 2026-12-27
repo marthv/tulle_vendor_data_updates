@@ -1365,6 +1365,8 @@ def _lookup_fast(token, user, text, last_assistant="", chat_id=0, tracker=None, 
         q["own_name"] = True     # place_fix: a place word that is part of the venue's own name is not a place
     if config.LOOKUP_NAME_FIXES:
         lookup.apply_name_fixes(q)   # REC_LOOKUP_NAME_FIXES: lookup.py rules 1-5 (see the block at the end of lookup.py)
+    if config.ANSWER_NAMED:
+        q["keep_exact"] = True
     t0 = time.time()
     full = xano.beta_member(user)    # FULL detail = full members, exactly as agent.run's detail="full"
     try:
@@ -1389,7 +1391,7 @@ def _lookup_fast(token, user, text, last_assistant="", chat_id=0, tracker=None, 
         print("lookup fell back to the model:", repr(e)[:200])
         return None
     if config.ANSWER_NAMED:
-        res = named_venue.apply(q, text, res, xano.geocode_city)
+        res = named_venue.apply(q, text, res, xano.geocode_city, home=prefer)
         if res is None:
             return None      # a wish, a town or a request, not a venue's name: the model reads it
         if res.get("said_state") and not (q.get("location") or q.get("alt_location")):
@@ -1470,7 +1472,11 @@ def _lookup_fast(token, user, text, last_assistant="", chat_id=0, tracker=None, 
     elif status in ("found", "best", "elsewhere"):
         m = res["matches"][0]
         p = (res.get("pricing") or {}).get(m["vendor_id"])
-        card, p = _lookup_card(m, p, full, guests, budget, "The venue you asked about")
+        label = "The venue you asked about"
+        if config.ANSWER_NAMED and res.get("wrong_place"):     # never "the one you asked about" under another state
+            label = "In %s, not %s" % (named_venue._state(m), lookup.state_of(res.get("elsewhere_of") or "")
+                                       or res.get("elsewhere_of"))
+        card, p = _lookup_card(m, p, full, guests, budget, label)
         cards = [card]
         vn = card.get("name")
         text_out = "Here's %s in %s." % (vn, _place_label(card))
