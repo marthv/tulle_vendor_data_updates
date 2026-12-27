@@ -383,7 +383,7 @@ To lock: `python experiments/validate.py --lock <id> --write` prints the object 
 open only a recorded lock, because they can't see the engine's own copy. validate.py refuses a live split whose lock is missing
 or invalid. Read date = the lock's date; a later date on the entry also counts. Splits decided before locks existed (two,
 listed in readlock.LEGACY) are unchanged. Once a split, always a split: changing `assignment.type`, or
-the status, opens nothing. A real split the engine can't assign (by e-mail hash, say) sets `assignment.split: true`. Not started, running before the read date, and closed before the read date ("Stopped early,
+the status, opens nothing. A real split the engine can't assign (by e-mail hash, say) sets `assignment.split: true`; one handed out by a feature flag also uses `assignment.type: "flag_split"` with `flag` and `arms` (percent each, any number), `metric.key: "manual"`. Not started, running before the read date, and closed before the read date ("Stopped early,
 result not read", for good) are hidden in the snapshot, HTTP API, history rows, tab, Slack messages, Bot answers and
 prompt, and the brief's A/B block. On the read date: ship at 97.5%, revert at 2.5%, else no clear difference;
 computed as of 00:00 UTC and kept (`reads.json`). Manual tests: the first `results[]` with counts dated on or after the

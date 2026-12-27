@@ -7854,6 +7854,130 @@
         "The free view's placeholder bars have fixed lengths that do not follow the venue's real fees.",
         "The price-by-date side stays off until the month grid is fixed (about 3 in 10 month-grid venues under-show months)."
       ]
+    },
+    {
+      "id": "EXP-2027-01-onboarding-abc",
+      "category": "Onboarding",
+      "name": "New sign-up onboarding: A today, B tappable venues, C tools screen",
+      "status": "live",
+      "themes": [
+        "onboarding"
+      ],
+      "goal": "A new couple reaches the plans page within 24 hours more often than today.",
+      "primary_metric": "Share of eligible new sign-ups, by assigned arm, who view the plans page within 24 hours",
+      "guardrail": "Flag an arm whose finished_onboarding within 30 minutes is 3 or more points below A (threshold proposed by the build session, not yet the owner's). Payments guard: B and C together under 0.6 times A.",
+      "start_date": "2026-12-26",
+      "end_date": null,
+      "planned_days": 28,
+      "max_days": 56,
+      "review_date": "2027-01-23",
+      "dates_note": "LIVE. Mixpanel flag onboarding_abc enabled 2026-12-27 03:05:36 UTC (10:05 pm Eastern on 12-26) on the owner's word. Production build 1545. Weekly reads about 01-09, 01-16, 01-23; payments read about week 6 (2027-02-06).",
+      "design": "New sign-ups only, three arms handed out by the Mixpanel flag on account id. A: today's flow. B: the three venue cards at the end can be tapped to open the venue, without the tour. C: one extra screen about other tools, then the venues. Event sign-ups and vendors are left out.",
+      "results": [],
+      "decision": "",
+      "owner": "Vivek",
+      "launched_by": "",
+      "tier": "money",
+      "bucket": "onboarding",
+      "in_rotation": false,
+      "framework_version": 2,
+      "what_changed": "B and C change the end of the onboarding popup for new couples; A is unchanged.",
+      "links": [
+        "https://mixpanel.com/project/3963130/app/boards#id=11723504",
+        "https://mixpanel.com/project/3963130/view/4458885/app/feature-flags/e7b28352-11cb-48f0-a01a-57b6c53e1e07",
+        "tulletogether specs/2026-12-26-onboarding-abc.md"
+      ],
+      "surfaces": [
+        "weweb:discovery"
+      ],
+      "audience": {
+        "segment": "accounts under 14 days old, unpaid, not vendor, not an event sign-up, seeing onboarding; internal and test accounts left out",
+        "est_daily_exposed": 60,
+        "est_note": "Spec estimate of about 840 per arm in 4 weeks is about 90 a day in all; 60 is a cautious planning figure."
+      },
+      "hypothesis": "If a new couple opens a venue straight from onboarding, or sees the other tools, then more of them reach the plans page within a day, because they meet a priced venue or a reason to pay sooner.",
+      "tests": "Does B or C raise plans page reach within 24 hours over today's flow?",
+      "metric": {
+        "key": "manual",
+        "label": "eligible new sign-ups who view the plans page within 24 hours",
+        "direction": "increase",
+        "baseline": 0.43,
+        "baseline_note": "spec benchmark, plans page within 24 hours",
+        "mde_rel": 0.116
+      },
+      "guardrails": [
+        {
+          "key": "manual",
+          "label": "finished_onboarding within 30 minutes: an arm 3 or more points below A is flagged",
+          "max_drop_rel": 0.03
+        },
+        {
+          "key": "manual",
+          "label": "payments: B and C together under 0.6 times A",
+          "max_drop_rel": 0.4
+        }
+      ],
+      "reporting": "manual",
+      "assignment": {
+        "type": "flag_split",
+        "split": true,
+        "flag": "onboarding_abc",
+        "arms": {
+          "A": 34,
+          "B": 33,
+          "C": 33
+        },
+        "note": "Mixpanel flag variant on account id; exposure event onboarding_abc_exposed {arm}."
+      },
+      "exposure": {
+        "source": "mixpanel:onboarding_abc_exposed",
+        "surfaces": [
+          "discovery"
+        ],
+        "note": "Count people, not events. Team and test accounts removed by account id."
+      },
+      "rollback": "Disable the Mixpanel flag onboarding_abc: no publish needed; everyone gets today's flow on the next page load.",
+      "risks": [
+        "A true 5 point rise passes about 1 time in 3, 7 points about half",
+        "A one-third fall in payments would be caught about 1 time in 3",
+        "Runs beside the price test and the phone plans layout test"
+      ],
+      "decision_rule": {
+        "owner_rule": "On running totals, at two weekly reads in weeks 2 to 4, an arm's plans page reach within 24 hours is at least 5 points above A, its pay taps are not below A's, and the rise is not only couples who hit the free PDF limit (with those taken out of every arm the arm is still above A). No rollout before the payments read (about week 6), B and C each watched."
+      },
+      "confounds_noted": [
+        "EXP-2026-12-price-anchors",
+        "EXP-2027-01-phone-plans-layout"
+      ],
+      "launch_lock": {
+        "hash": "c355ae2b0f46f990",
+        "settings": {
+          "id": "EXP-2027-01-onboarding-abc",
+          "type": "split",
+          "rule": null,
+          "salt": null,
+          "percent": null,
+          "treatment": null,
+          "hash digits": null,
+          "forced ids": [],
+          "excluded ids": [],
+          "start": "2026-12-26T00:00Z",
+          "metric": "manual",
+          "metric params": {},
+          "direction": "increase",
+          "metric wording": "eligible new sign-ups who view the plans page within 24 hours",
+          "read_date": "2027-01-23",
+          "read date as written": "2027-01-23",
+          "exposure": {
+            "source": "mixpanel:onboarding_abc_exposed",
+            "surfaces": [
+              "discovery"
+            ],
+            "kinds": null
+          }
+        },
+        "locked_on": "2026-12-27"
+      }
     }
   ],
   "changes": [
@@ -9157,6 +9281,15 @@
       ],
       "source": "mixpanel",
       "ref": "Mixpanel flag onboarding_abc; tulletogether specs/2026-12-26-onboarding-abc.md"
+    },
+    {
+      "date": "2026-12-26",
+      "what": "The onboarding A/B/C test now has its experiments[] entry (EXP-2027-01-onboarding-abc) and its Mixpanel board (11723504). The validator gained the assignment type flag_split. Nothing couples see changed.",
+      "affects": [
+        "EXP-2027-01-onboarding-abc"
+      ],
+      "source": "manual",
+      "ref": "Mixpanel board 11723504"
     }
   ]
 }

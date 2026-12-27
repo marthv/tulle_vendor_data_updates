@@ -29,7 +29,7 @@ TIER_DEFAULTS = {
 MIN_DAYS_TO_CALL = 7
 
 LIST_FIELDS = ("themes", "surfaces", "guardrails", "links", "confounds_noted", "risks", "results")
-ASSIGNMENT_TYPES = ("pre_post", "split", "benchmark", "rollout")
+ASSIGNMENT_TYPES = ("pre_post", "split", "benchmark", "rollout", "flag_split")
 SPLIT_RULES = ("user_id_parity", "hash_pct")
 DIRECTIONS = ("increase", "decrease")
 REPORTING = ("auto", "manual")
@@ -386,6 +386,17 @@ def validate(entry):
             err(None, "assignment.rule", f"split needs rule in {', '.join(SPLIT_RULES)}")
         elif assignment.get("rule") == "hash_pct" and not _nonempty(assignment.get("salt")):
             err(None, "assignment.salt", "hash_pct split needs a per-experiment salt")
+    elif atype == "flag_split":
+        # Arms handed out by a feature flag (any number of arms). The engine can't recompute who got what, so it is
+        # read by hand: the flag name and each arm's share must be written down.
+        arms = assignment.get("arms")
+        if not _nonempty(assignment.get("flag")):
+            err(None, "assignment.flag", "flag_split needs assignment.flag (the feature flag key)")
+        shares = [_num(v) for v in arms.values()] if isinstance(arms, dict) else []
+        if len(shares) < 2 or any(v is None or v <= 0 for v in shares) or abs(sum(shares) - 100) > 0.5:
+            err(None, "assignment.arms", 'flag_split needs assignment.arms = {"name": percent, ...} adding to 100')
+        if str(m.get("key") or "") != "manual":
+            err(None, "metric.key", "flag_split is read by hand: metric.key must be 'manual'")
     elif atype == "benchmark":
         if normalise_counts(assignment.get("benchmark") or {}) is None:
             err(None, "assignment.benchmark", 'benchmark needs assignment.benchmark = {"n", "conv"}')
