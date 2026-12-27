@@ -581,3 +581,9 @@ CORE_V2 = os.environ.get("REC_CORE_V2", "0").strip() == "1"
 # Empty = exactly "Contact Us" (owner decision 2026-12-12). The thumbs-down box is never named as a contact route (it is one-way feedback). Set an
 # email or a link here to override.
 SUPPORT_CONTACT = os.environ.get("REC_SUPPORT_CONTACT", "").strip()
+
+# Free Assistant questions for accounts without Forever (owner 2026-12-27), free_trial.py. 0 = off (the default).
+ASSISTANT_FREE_QUESTIONS = int(os.environ.get("REC_ASSISTANT_FREE_QUESTIONS", "0") or 0)
+ASSISTANT_FREE_QUESTIONS_PCT = int(os.environ.get("REC_ASSISTANT_FREE_QUESTIONS_PCT", "100") or 0)   # share of accounts, by id hash
+# RESERVED, not wired: "real prices" in free answers waits for the owner's ruling (it also needs a Xano change).
+ASSISTANT_FREE_REAL_PRICES = os.environ.get("REC_ASSISTANT_FREE_REAL_PRICES", "0") == "1"

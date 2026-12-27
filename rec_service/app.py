@@ -67,6 +67,7 @@ import anthropic
 from chips import (STARTER_CHIPS, STARTER_CHIPS_COST_TOOLS, CHIP_TOPUPS, dedupe_chips, ensure_chips,
                    guarantee_next_step, more_chips, place_action_chip, tool_chips)
 import assistant_access
+import free_trial
 import compare
 import config
 import cost_tools
@@ -177,6 +178,7 @@ _POOL = ThreadPoolExecutor(max_workers=8)
 
 
 def _submit_usage(row):
+    free_trial.record(row)
     """Queue a usage-row write on the pool. The request's surface (?surface=, 2026-11-11) is read HERE, on the request
     side: pool threads don't inherit contextvars, so reading it inside log_usage gave '' (verified live 11-11)."""
     return _POOL.submit(xano.log_usage, dict(row, surface=row.get("surface") or xano.SURFACE.get()))
@@ -648,7 +650,7 @@ def _assistant_refuse(user, kind, chat_id=0):
     (assistant_access.has_assistant). None = carry on exactly as before (always, with the switch off). Else the refusal
     dict (assistant_access.refusal), after one usage row and one event so the team can count who was turned away."""
     ok, code = assistant_access.verdict(user)
-    if ok:
+    if ok or free_trial.current(user):
         return None
     try:
         xano.log_usage({"user_id": user["id"], "kind": kind, "chat_id": int(chat_id or 0), "model": config.MODEL,
@@ -680,6 +682,8 @@ def _gate(kind, user, chat_id=0, waive_free=False, row_kind=None, lookup_free=Fa
     _assistant_guard(user, row_kind or kind, chat_id)     # REC_ASSISTANT_FOREVER_ONLY: no-op while the switch is off
     # `paid` = full beta member: Forever, plus every active plan when REC_BETA_AUDIENCE=paid (2026-10-08).
     # `access` (exact prices from ep230) = any active plan.
+    if free_trial.current(user):
+        return _trial_gate(user, chat_id, waive_free)
     paid = xano.beta_member(user)
     access = xano.has_paid_access(user)
     f_rows = _POOL.submit(xano.user_usage, user["id"])
@@ -735,6 +739,23 @@ def _gate(kind, user, chat_id=0, waive_free=False, row_kind=None, lookup_free=Fa
     return paid, access, rows, feedback_given, counted_free, base
 
 
+def _trial_gate(user, chat_id, waive_free):
+    """_gate for a held free-trial question (free_trial): no per-couple allowance here (the trial's own count already
+    ran); the kill switch and both spend caps still apply. Never "paid": detail follows what the account already sees."""
+    access = xano.has_paid_access(user)
+    f_rows = _POOL.submit(xano.user_usage, user["id"])
+    spend, free_spend = xano.spend_today()
+    rows = f_rows.result()
+    base = {"user_id": user["id"], "kind": free_trial.row_kind(waive_free), "chat_id": chat_id, "model": config.MODEL,
+            "tier": "free"}
+    status = ("killed" if config.KILL_SWITCH else "blocked_global_cap" if spend >= config.GLOBAL_DAILY_USD
+              else "blocked_free_cap" if free_spend >= config.FREE_DAILY_USD else "")
+    if status:
+        xano.log_usage(dict(base, status=status))
+        raise HTTPException(503, {"status": status})
+    return False, access, rows, True, True, base
+
+
 def _tier_fields(paid, access, feedback_given, beta_left, forever_left, free_left, free_fb, rows=None):
     """Page-state keys (free mode, 2026-10-14) - the same on /rec/status, every answer and every blocked
     response, so the page renders from whichever it has last:
@@ -787,6 +808,8 @@ def _miss_help(cards, guests, user, figures):
 def _detail(paid, access):
     """What the model may see: "full" (full members) / "light" (a plan without full figures - and, since the open
     planner of 2026-10-31 with REC_FREE_PRICING=light, no plan at all) / "free" (no plan, price-free free_mode)."""
+    if free_trial.current():      # trial: what the account already sees elsewhere, never more
+        return "light" if access else "free"
     if paid:
         return "full"
     if access or (config.FREE_DAILY_MODE and config.FREE_PRICING == "light"):
@@ -810,6 +833,9 @@ def _counters(kind, paid, rows, counted_free, feedback_given, access=True, spent
              forever_daily_limit=config.PAID_DAILY_REFINES, free_limit=config.FREE_REFINES)
     c.update(_tier_fields(paid, access, feedback_given, c["beta_questions_left"], c["forever_left_today"],
                           c["free_refines_left"], guards.free_feedback_required(paid, used, feedback_given), used))
+    t = free_trial.current()
+    if t:
+        c.update(free_trial.page_fields(t.left()))
     return c
 
 
@@ -1267,7 +1293,7 @@ def _compare_ask(user, text, history=(), chat_id=0):
     """REC_COMPARE_ASK (owner 2026-11-27): "compare venues", "Compare my saved venues"... typed or tapped as a chip ->
     ask which venues, with a picker of their saved venues and this chat's venues; its Compare button runs compare_picked
     (the side by side). No model, no question used (like /rec/tool). None = not that request (or the switch is off)."""
-    if config.KILL_SWITCH or not compare.ask_on(user) or not compare.is_ask(text):
+    if config.KILL_SWITCH or free_trial.current(user) or not compare.ask_on(user) or not compare.is_ask(text):
         return None
     t0 = time.time()
     access, paid = xano.has_paid_access(user), xano.beta_member(user)
@@ -2063,6 +2089,17 @@ def _recent_chat(user_id):
 @app.post("/rec/refine")
 def refine(body: RefineBody, background: BackgroundTasks, authorization: str = Header(None)):
     token, user = _auth(authorization)
+    try:
+        with free_trial.question(user, body.message):
+            return _refine_route(token, user, body, background)
+    except HTTPException as e:
+        if e.status_code == 402 and isinstance(e.detail, dict) and e.detail.get("status") == free_trial.REASON:
+            sheet_log.event(user, "Typed a question", body.message or "", "", body.chat_id or 0,
+                            flag="blocked: free questions used", voice=_voice_of(body))
+        raise
+
+
+def _refine_route(token, user, body, background):
     _assistant_guard(user, "refine", body.chat_id)
     if config.CORE_V2:      # 12-12: chip vs typed rides on the existing rec_server_request event (core_v2c.entry_props)
         core_v2c.set_entry(body.entry, body.chip_idx, body.chip_id)
@@ -2071,7 +2108,7 @@ def refine(body: RefineBody, background: BackgroundTasks, authorization: str = H
     try:
         return _tracked(body.request_id, user, lambda tr: _refine(token, user, body, background, tr))
     except HTTPException as e:
-        if e.status_code in (402, 429):   # out of free questions / daily limit: the team sees the ask it blocked
+        if e.status_code in (402, 429) and not free_trial.current(user):   # out of free questions / daily limit: the team sees the ask it blocked
             sheet_log.event(user, "Typed a question", body.message or "", "", body.chat_id or 0,
                             flag="blocked: %s" % ("out of free questions" if e.status_code == 402 else "daily limit"),
                             voice=_voice_of(body))
@@ -2148,7 +2185,7 @@ def _ob_release(uid):
 
 
 def _refine(token, user, body, background, tracker):
-    if body.ww is not None and body.quote is None and whole_wedding.assigned(user.get("id")):   # flag off -> never assigned
+    if body.ww is not None and body.quote is None and not free_trial.current(user) and whole_wedding.assigned(user.get("id")):   # flag off -> never assigned
         out = _ww_refine(token, user, body, background, tracker)
         if out is not None:
             return out
@@ -2267,8 +2304,10 @@ def chats(authorization: str = Header(None)):
 @app.get("/rec/chats/{chat_id}")
 def chat_detail(chat_id: int, authorization: str = Header(None)):
     _, user = _auth(authorization)
-    _assistant_guard(user, "chat_detail", chat_id)    # past answers carry the Assistant's prices: a refused account gets none
-    chat = xano.get_chat(user["id"], chat_id)
+    chat = xano.get_chat(user["id"], chat_id) if free_trial.is_open(user) else None
+    if not (chat and free_trial.may_read_chat(user, chat)):
+        _assistant_guard(user, "chat_detail", chat_id)    # past answers carry the Assistant's prices: a refused account gets none
+        chat = xano.get_chat(user["id"], chat_id)
     if not chat:
         raise HTTPException(404, "conversation not found")
     turns = xano.get_messages(chat["id"])
@@ -2379,8 +2418,9 @@ def show_more(body: MoreBody, background: BackgroundTasks, authorization: str = 
     2026-10-07): same gate, same usage row (kind refine), same counters. No model call - the venues were
     found by that answer's own searches and stored with it."""
     token, user = _auth(authorization)
-    _assistant_guard(user, "refine", body.chat_id)
-    return _tracked(body.request_id, user, lambda tr: _show_more(user, body, background, tr))
+    with free_trial.question(user):
+        _assistant_guard(user, "refine", body.chat_id)
+        return _tracked(body.request_id, user, lambda tr: _show_more(user, body, background, tr))
 
 
 def _show_more(user, body, background, tracker):
@@ -2398,6 +2438,7 @@ def _show_more(user, body, background, tracker):
     reply = _more_reply(history, access)
     picks, chips, text = reply["cards"], reply["chips"], reply["text"]
     filters = _active_filters(history)
+    free_trial.record(dict(base, status="ok"))
     xano.log_usage(dict(base, status="ok", counted_as_free=counted_free, model="none", input_tokens=0,
                         cache_read_tokens=0, cache_write_tokens=0, output_tokens=0, tool_calls=0,
                         cost_usd=0, latency_ms=0))
@@ -2457,6 +2498,8 @@ def run_tool(body: ToolBody, background: BackgroundTasks, authorization: str = H
     if config.KILL_SWITCH:
         raise HTTPException(503, {"status": "killed"})
     name = (body.tool or "").strip()
+    if free_trial.is_open(user):    # plain words, no locked widget: the page locks the whole chat on any locked widget
+        return {"tool": name, "text": free_trial.TOOL_TEXT, "widgets": [], "chips": [], "chat_id": None, "price_locked": True}
     refused = _assistant_refuse(user, "tool_" + name, body.chat_id)    # REC_ASSISTANT_FOREVER_ONLY: a locked card, not an error
     if refused is not None:
         return dict(refused, tool=name, text=assistant_access.message(refused["reason"]),
@@ -2985,7 +3028,8 @@ def open_pdf(body: PdfBody, authorization: str = Header(None)):
     viewed_vendor_page + viewed_vendor_pdf (or pdf_limit_popup_triggered) with source "planner". Returns {url, mode,
     views_left, last_free}; 404 no_pdf when the vendor has no PDF link (the card then opens the vendor page)."""
     token, user = _auth(authorization)
-    refused = _assistant_refuse(user, "pdf", body.chat_id)    # REC_ASSISTANT_FOREVER_ONLY: nothing opened, nothing counted
+    # a free-trial account's answer cards keep their PDF button: it spends a free view exactly like the venue page
+    refused = None if free_trial.covered(user) else _assistant_refuse(user, "pdf", body.chat_id)    # FOREVER_ONLY: nothing opened, nothing counted
     if refused is not None:
         return dict(refused, url=None, mode=refused["reason"], views_left=0, last_free=False)
     vid = (body.vendor_id or "").strip()
@@ -3937,7 +3981,7 @@ def status(authorization: str = Header(None)):
             **({"compare_any_category": True, "saved_by_category": _saved_by_category(user)}
                if config.COMPARE_ANY_CATEGORY and compare.arm(user.get("id")) == "compare" else {}),
             # REC_ASSISTANT_FOREVER_ONLY (2026-12-13): keys present only while the switch is on; the page reads assistant_locked.
-            **assistant_access.status_keys(user)}
+            **assistant_access.status_keys(user), **free_trial.status_override(user)}
 
 
 def _saved_by_category(user):
