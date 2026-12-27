@@ -997,12 +997,10 @@ class Interactions:
                         reason = (f"Paused before {name}: the bot restarted around the time it sent this merge. Look at the card, then "
                                   f"press Resume to run it. {link}")
                         detail = "Details: the bot restarted around the send (merge_queue_sent)."
-                    if keep:
-                        # stored BEFORE the card goes back to the queue: a second death in between must find either the marker or
-                        # the pause, never a queued card with neither (that one would be sent with nobody pressing anything).
-                        # Switch off keeps main's order.
-                        self.store.set_meta("merge_queue_paused", {"reason": reason, "detail": detail, "card": p["id"],
-                                                                   "at": self.clock().isoformat(timespec="seconds")})
+                    # stored BEFORE the card goes back to the queue, with keep-going on or off: a second death in between must find
+                    # either the marker or the pause, never a queued card with neither (sent again with nobody pressing anything)
+                    self.store.set_meta("merge_queue_paused", {"reason": reason, "detail": detail, "card": p["id"],
+                                                               "at": self.clock().isoformat(timespec="seconds")})
                 q, why, _pos = self.store.enqueue(p["id"], {"pending", "dry_run", "partial"}, entry.get("user") or "", entry, front=True)
                 self._refresh(q)
                 if quiet:      # K3 (owner 2026-12-26): nothing was sent; it is first in the queue again and is checked from scratch

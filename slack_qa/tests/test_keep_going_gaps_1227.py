@@ -261,12 +261,15 @@ def _recheck_all(kg, says):
 @pytest.mark.parametrize("verify", ["1", "0"], ids=["checks-on", "checks-off"])
 @pytest.mark.parametrize("says", ["none", "partial", "applied"])
 @pytest.mark.parametrize("kind", KINDS)
-def test_no_merge_is_sent_twice_without_a_press(kg, on, monkeypatch, kind, verify, says):
+@pytest.mark.parametrize("going", ["on", "off"], ids=["keep-on", "keep-off"])
+def test_no_merge_is_sent_twice_without_a_press(kg, on, monkeypatch, going, kind, verify, says):
     """A death at every kill point, then a second death at every kill point after the restart. What runs afterwards: only what
     the bot does by itself, then a person's Re-check of unknown cards, then by itself again. Nobody approves or resumes anything
     after the first death, so each card may be sent once at most."""
     monkeypatch.setenv("MERGE_QUEUE_VERIFY", verify)
     monkeypatch.setenv("XANO_MERGE_RECHECK_GRACE", "0")
+    if going == "off":
+        monkeypatch.delenv("MERGE_QUEUE_KEEP_GOING", raising=False)
     ep = BusyEp(kg.ep)
     kg.ep = ep
     kg.it.apply_fns = {"merge": ep}
