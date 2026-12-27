@@ -48,6 +48,13 @@ def in_post(fragment: str, post: str) -> bool:
     return bool(fragment.strip()) and _squash(fragment) in _squash(post)
 
 
+def _on_the_list(vr: dict) -> bool:
+    """True when the weekly list will carry this request by name (to the team, or held for the owner). A name it refuses
+    keeps the card, so a real venue never ends as a bare count."""
+    import asked_for
+    return asked_for.listable(vr["name"])
+
+
 class VendorDirectory:
     """Table 11 rows, read-only, cached for hours (it changes slowly; a scan reads it anyway)."""
 
@@ -133,7 +140,7 @@ class FeedbackWatcher:
             vr = trends.parse_venue_request(post_text(ev))
             if vr is not None and config.feedback_venue_requests():
                 return self._venue_request(vr, ev)
-            if listing and vr is not None:                   # an unreadable notice keeps the path below
+            if listing and vr is not None and _on_the_list(vr):   # unreadable or refused notices keep the path below
                 return "feedback:venue-request:to-list"
         if self.state.over_budget():
             return "feedback:over-budget"
@@ -229,7 +236,7 @@ class FeedbackWatcher:
         stat["couples"] = list(dict.fromkeys(list(stat.get("couples") or []) + [who]))[-200:]
         self.store.set_meta(key, stat)
         n, m = stat["n"], len(stat["couples"])
-        if config.asked_for_list_will_post():                      # the Monday list, not a task card
+        if config.asked_for_list_will_post() and _on_the_list(vr):  # the Monday list, not a task card
             return "feedback:venue-request:to-list"
         prior = self.store.by_key(key, active_only=True)
         if prior:

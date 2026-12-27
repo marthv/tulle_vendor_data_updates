@@ -178,6 +178,9 @@ class Interactions:
             if aid and aid.startswith(base + ":"):
                 aid = base
         pid, _, flag_n = pid.partition("|")             # "<id>|<n>" only on the duplicate-PDF buttons
+        import asked_for
+        if aid in asked_for.ACTIONS:                    # the held names in the owner's own DM
+            return self._asked_for(payload, aid, pid)
         if aid not in ACTIONS:
             return f"ignored:action:{aid}"
         user = (payload.get("user") or {}).get("id") or ""
@@ -231,6 +234,26 @@ class Interactions:
         if aid == cards.ACTION_QUEUE_CANCEL:
             return self._cancel(p, user, chan, thread)
         return self._approve(p, user, chan, thread, act.get("block_id") or "")
+
+    def _asked_for(self, payload: dict, aid: str, hid: str) -> str:
+        """Show / Keep private on a held asked-for name. The owner only; it changes what the next weekly list says."""
+        import asked_for
+        user = (payload.get("user") or {}).get("id") or ""
+        chan = (payload.get("channel") or {}).get("id") or (payload.get("container") or {}).get("channel_id")
+        msg = payload.get("message") or {}
+        if user != config.owner_user_id():
+            self._ephemeral(chan, user, "Only the owner can answer these, so nothing happened.", msg.get("thread_ts"))
+            return "denied:not-owner"
+        said = asked_for.answer(self.store, aid, hid)
+        if not said:
+            self._ephemeral(chan, user, "I don't have that name any more. It comes back on the next list if it is still "
+                                        "asked for.", msg.get("thread_ts"))
+            return "asked:unknown"
+        if chan and msg.get("ts") and msg.get("blocks"):
+            blocks = [{"type": "context", "block_id": f"afa:{hid}", "elements": [{"type": "mrkdwn", "text": said}]}
+                      if b.get("block_id") == f"afa:{hid}" else b for b in msg["blocks"]]
+            self.slack.update_message(chan, msg["ts"], msg.get("text") or "Asked-for names", blocks)
+        return "asked:" + ("yes" if aid == asked_for.ACTION_YES else "no")
 
     # --- duplicate PDFs --------------------------------------------------------------------------------------
     @property

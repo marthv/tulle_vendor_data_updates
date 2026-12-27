@@ -362,6 +362,9 @@ def build_digest(messages: list[dict], now: float | None = None, rows: list[dict
     elif rows is None:
         split = (f": {req_split['missing']} look like vendor names (not checked against our list), "
                  f"{req_split['not_venue']} not a venue name")
+    elif asked_list:
+        split = (f": {req_split['missing']} not matched to a listing by name and place, {req_split['listed']} we already "
+                 f"list under another name, {req_split['not_venue']} not a venue name")
     else:
         split = (f": {req_split['missing']} we don't list, {req_split['listed']} we already list under another "
                  f"name, {req_split['not_venue']} not a venue name")
@@ -392,7 +395,8 @@ def build_digest(messages: list[dict], now: float | None = None, rows: list[dict
         lines.append("\n*Venues reported more than once (last 28 days)*")
         lines += [f"• {esc(p['name'])} ({v}): {p['n']} reports, "
                   + ", ".join(f"{LABEL[c].lower()} {n}" for c, n in p["cats"].most_common()) for v, p in rep]
-    venue_note = "asked-for venues go on the list below (no card)" if asked_list else \
+    venue_note = ("asked-for venues go on the list below; one I can't read as a venue name still goes the old way"
+                  ) if asked_list else \
         "venue requests get an add-to-list card in their thread"
     lines.append(f"\n_What I do with these: {venue_note}; duplicates get a "
                  "merge card. PDF and pricing problems are counted here only (fixing them needs a data write I don't "
@@ -427,9 +431,11 @@ def _digest_with_list(bot, channel: str, msgs: list, now: float, rows: list | No
     log_rows, log_read = asked_for.read_log(bot.xano)
     found = asked_for.collect(msgs, log_rows, now)
     entries, info = asked_for.build(found, rows, bot.store.meta(asked_for.META) or {}, now)
+    refused = asked_for.build({"misses": found["held"]}, rows, {}, now)[0]
+    team, held, _no = asked_for.split(entries, refused, rows, bot.store.meta(asked_for.REVIEW_META) or {})
     head = build_digest(msgs, now=now, rows=rows, asked_list=True) + "\n"
     chunks = [head]
-    for line in asked_for.lines(entries, info, found, log_read, rows is not None):
+    for line in asked_for.lines(team, info, found, log_read, rows is not None, held=len(held)):
         if len(chunks[-1]) + len(line) + 1 > 3900 - len(sign):
             chunks.append(line)
         else:
@@ -440,4 +446,19 @@ def _digest_with_list(bot, channel: str, msgs: list, now: float, rows: list | No
         ok = bool(bot.slack.post_message(channel, more, thread_ts=res.get("ts"), sanitize=True).get("ok")) and ok
     if ok:                                  # "added since last week" compares with what was actually posted
         bot.store.set_meta(asked_for.META, info["state"])
+        if held:
+            _send_held(bot, held)
     return f"trends:{len(msgs)}:{'ok' if ok else res.get('error') or 'list-not-sent'}"
+
+
+def _send_held(bot, held: list) -> None:
+    """The names the team may not read yet: to the owner's own DM only."""
+    import asked_for
+    import config
+    known = dict(bot.store.meta(asked_for.HELD_META) or {})
+    known.update({asked_for.held_id(e): {"key": asked_for.review_key(e), "name": e["name"]} for e in held})
+    bot.store.set_meta(asked_for.HELD_META, dict(list(known.items())[-500:]))      # before the post: a fast press finds it
+    for text, blocks in asked_for.held_messages(held):
+        res = bot.slack.post_blocks(config.owner_user_id(), text, blocks)
+        if not res.get("ok"):
+            log.warning("asked-for list: held names not sent to the owner: %s", res.get("error"))

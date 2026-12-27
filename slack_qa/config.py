@@ -358,7 +358,8 @@ def trend_digest_configured() -> bool:   # what the scheduler needs before it ca
 
 
 def asked_for_list_will_post() -> bool:  # will the Monday list really go out? Only then is a venue request's card dropped
-    return asked_for_list() and enabled() and scheduler_enabled() and trend_digest_configured()
+    return (asked_for_list() and enabled() and scheduler_enabled() and trend_digest_configured()
+            and bool(re.fullmatch(r"[UW][A-Z0-9]{2,}", owner_user_id())))     # held names need the owner's DM
 
 
 def trend_digest_max_pages() -> int:   # conversations.history pages (200 messages each) read per digest
