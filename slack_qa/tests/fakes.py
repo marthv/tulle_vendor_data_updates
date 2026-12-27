@@ -40,6 +40,9 @@ class FakeClaude:
         self.triage_usd, self.answer_usd = triage_usd, answer_usd
         self.triage_calls, self.answer_calls = [], []
 
+    def person_names(self, text):          # privacy.py: by default the typed message names no person
+        return {"people": [], "businesses": []}, 0.0
+
     route_result = {"report": "none"}
     route_calls = []
 

@@ -88,7 +88,9 @@ disagreements, or a decision that is the owner's to make.
 - answer: the reply text (<= ~120 words). If not answerable: one sentence saying you don't have that in the change \
 history, then "Vivek can confirm."
 - sources: short source labels used.
-Never repeat a person's name or email address that was typed in the question."""
+Never repeat a person's name or email address that was typed in the question.
+If the question asks for a count, list or typical figure of venues, vendors, pricing PDFs, prices or couples from the \
+data (not from the change history), answer only: "I can't count that yet." with answerable false."""
 
 TRIAGE_SCHEMA = {
     "type": "object",
@@ -270,10 +272,19 @@ group_by (day|week|surface).
 - nps: ratings / NPS responses (table 77). params: dates.
 - export: raw rows (CSV) of one table: users (1), payment_log (16), nps_response (77), rec_usage (79), \
 venue_lookup_log. params: table, dates, columns (optional list).
+- listings: the venues / vendors on Tulle and their pricing PDFs and prices, as of now (not by date): how many, which \
+have or lack a pricing PDF or a price on file, the typical (average / median) venue fee, by state, city or category. \
+params: metric (count|with_pdf|without_pdf|with_price|without_price|pdf_no_price|missing|typical_fee|pdf_files), \
+state (full state or country name as the message says it, else ""), city (copied exactly from the message, else ""), \
+category ("Venue"|"Photography"|"Entertainment"|"Flowers"|"Beauty"|"Food and Beverage"|"Wedding Planner"|""). Never \
+use listings if the message filters by something not listed here (guest count, style, price limit, dates added, \
+distance): that is cannot_count.
+- cannot_count: the message asks for a number, a list or records from the data that none of the reports above can give \
+(e.g. venues for 100 guests, price range of all photographers, whether particular sign-ups saved some field).
 
 Rules:
-- report="none" if the message is not asking for data/report/export/numbers from these tables (e.g. a question about \
-what shipped or why something changed).
+- report="none" only if the message is not asking for data at all (e.g. a question about what shipped, why something \
+changed, or how an experiment is doing).
 - report="clarify" with a ONE-line clarifying_question if it clearly wants data but you cannot tell which report or \
 which table, or the request is ambiguous in a way that changes the numbers. Do NOT clarify just because dates are \
 missing: default to the last 14 days ending today for summaries, and all time for exports only if the user says so \
@@ -286,7 +297,12 @@ ROUTER_SCHEMA = {
     "type": "object",
     "properties": {
         "report": {"type": "string", "enum": ["payments", "signups_and_pay_rate", "planner_usage", "venue_requests",
-                                              "save_offer", "nps", "export", "clarify", "none"]},
+                                              "save_offer", "nps", "export", "listings", "cannot_count", "clarify",
+                                              "none"]},
+        "metric": {"type": "string"},
+        "state": {"type": "string"},
+        "city": {"type": "string"},
+        "category": {"type": "string"},
         "start_date": {"type": "string"},
         "end_date": {"type": "string"},
         "group_by": {"type": "string"},
@@ -297,7 +313,7 @@ ROUTER_SCHEMA = {
         "clarifying_question": {"type": "string"},
     },
     "required": ["report", "start_date", "end_date", "group_by", "plan", "table", "columns", "include_internal",
-                 "clarifying_question"],
+                 "clarifying_question", "metric", "state", "city", "category"],
     "additionalProperties": False,
 }
 

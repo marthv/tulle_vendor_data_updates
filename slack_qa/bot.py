@@ -10,6 +10,7 @@ import time
 
 import config
 import knowledge
+import listings
 import privacy
 from cards import esc as esc_text
 from llm import Claude
@@ -32,6 +33,8 @@ HELP = ("I'm Tulle Bot (automated, read-only). I answer questions about recent c
         "`@Tulle Bot hide V1234 venue asked to be removed` / `@Tulle Bot unhide V1234`\n"
         "`@Tulle Bot change V1234 website to example.com` (also name, description, contact, seated capacity, type)\n"
         "`@Tulle Bot what's waiting for approval?` / `@Tulle Bot what was applied this week?`\n"
+        "*Listings*: `@Tulle Bot how many venues in Texas have a pricing PDF?` · `what's the average venue fee in Ohio?` · "
+        "`which venues in Austin show no price?`\n"
         "*Pricing PDFs*: `@Tulle Bot PDFs for V1234` or `@Tulle Bot give me all the pdfs for Gramercy Mansion`\n"
         "*Duplicates* (I post a merge card; nothing moves until an approver presses Approve): "
         "`@Tulle Bot merge Rose Hall and Rose Hall Barn` · `@Tulle Bot merge V13433 into V105` (keeps the second) · "
@@ -172,7 +175,6 @@ class Bot:
     def handle_safe(self, payload: dict) -> str:
         try:
             import dedupe_sweep
-            self._typed.guard = None
             with dedupe_sweep.person_click():             # a mention ("merge V1 and V2", "find duplicates") is a person's action: a running sweep waits
                 out = self.handle(payload)
         except Exception:  # noqa: BLE001 - background task: log, never raise
@@ -224,7 +226,8 @@ class Bot:
 
         def listing_names():
             d = self.feedback.directory
-            return [r.get("Name") for r in d.rows()] if d.fresh() else []      # never starts a load
+            fresh = getattr(d, "fresh", None)
+            return [r.get("Name") for r in d.rows()] if fresh is None or fresh() else []    # never starts a load
 
         self._typed.guard = privacy.Guard("\n".join(typed), extract=extract, listing_names=listing_names,
                                           on_spend=self.state.add_spend)
@@ -289,10 +292,13 @@ class Bot:
         out = self.capabilities(question, ev)
         if out is not None:
             return out
-        if REPORT_HINT.search(question) and getattr(self.xano, "enabled", False):
-            out = self.report(question, ev)
-            if out is not None:
-                return out
+        if REPORT_HINT.search(question) or listings.DATA_HINT.search(question):
+            if getattr(self.xano, "enabled", False):
+                out = self.report(question, ev)
+                if out is not None:
+                    return out
+            elif listings.LISTING_ASK.search(question):
+                return self.cannot_count("I can't read the data from here right now", ev)
         return self.answer(question, ev, mode="mention")
 
     # --- customer lookup (took over Tulle Ops' /tulle view-as, 2026-11-21) -----------------------------------
@@ -1075,7 +1081,10 @@ class Bot:
         self.state.add_spend(usd)
         name = route.get("report") or "none"
         if name == "none":
-            return None
+            # a listing count the router didn't place must still never be answered from the change history
+            return self.cannot_count("", ev) if listings.LISTING_ASK.search(question) else None
+        if name == "cannot_count":
+            return self.cannot_count("", ev)
         if name == "clarify":
             self.post(channel, route.get("clarifying_question") or "Which report do you want: payments, sign-ups "
                       "and pay rate, Planner usage, venue requests, save offer, NPS, or an export of one table?",
@@ -1086,6 +1095,8 @@ class Bot:
                                "Try again tomorrow or ask Vivek to raise QA_DAILY_REPORTS.", reply_ts, footer=False)
             return "report:cap"
         self.state.add_report()
+        if name == "listings":
+            return self.listings_report(question, route, ev)
         params = {k: route.get(k) for k in ("start_date", "end_date", "group_by", "plan", "table", "columns",
                                             "include_internal") if route.get(k) not in (None, "", [])}
         timer = threading.Timer(self.working_after, lambda: self.post(
@@ -1118,6 +1129,60 @@ class Bot:
                                     "need the files:write scope.)", thread_ts=reply_ts)
             return f"report:{name}:upload-failed"
         return f"report:{name}"
+
+    # --- listings: venues, pricing PDFs, price on file, typical venue fee (listings.py, spec 2026-12-27) -------
+    def cannot_count(self, why: str, ev: dict) -> str:
+        msg = listings.CANT + (f": {why.rstrip('.')}." if why else ".")
+        msg += (" I can count venues and vendors, pricing PDFs, price on file and the typical venue fee, by state, city "
+                "or category.")
+        self.post(ev["channel"], msg, ev.get("thread_ts") or ev.get("ts"), footer=False)
+        return "listings:cannot-count"
+
+    def listings_report(self, question: str, route: dict, ev: dict) -> str:
+        import pdf_list as pl
+        channel = ev["channel"]
+        reply_ts = ev.get("thread_ts") or ev.get("ts")
+        directory = self.feedback.directory
+        if self._pdf_index is None:
+            self._pdf_index = pl.PdfIndex(self.xano)
+        timer = None
+        if not (directory.fresh() and self._pdf_index.fresh()):
+            timer = threading.Timer(self.working_after, lambda: self.post(
+                channel, "Reading the listings (a few minutes the first time after a restart, instant after that)...",
+                reply_ts, footer=False))
+            timer.daemon = True
+            timer.start()
+        try:
+            rows = directory.rows()
+            req = listings.parse(question, route, rows)
+            pdfs, pdfs_at, cut = self._pdf_index.all()
+            if cut:
+                return self.cannot_count("the PDF list was only partly read", ev)
+            whitelist, _ = self.xano.rows(61)
+            res = listings.run(req, rows, pdfs, whitelist, directory.read_at(), pdfs_at, esc=esc_text)
+        except listings.Cannot as e:
+            return self.cannot_count(esc_text(str(e)), ev)
+        except Exception:  # noqa: BLE001
+            log.exception("listings report failed")
+            self.post(channel, "I couldn't read the listings just now. Try again in a few minutes.", reply_ts,
+                      footer=False)
+            return "listings:error"
+        finally:
+            if timer:
+                timer.cancel()
+        # a file only when the reply itself doesn't hold everything
+        if res.rows and (req["by"] or len(res.rows) > listings.MAX_NAMES):
+            today = time.strftime("%Y-%m-%d", time.gmtime())
+            fname = f"tulle_listings_{req['metric']}_{today}.csv"
+            comment = "_Tulle Bot (automated):_ " + scrub_output(self.safe(res.text))
+            up = self.slack.upload_file(channel, reply_ts, fname, listings.csv_bytes(res), title=fname,
+                                        comment=comment)
+            if up.get("ok"):
+                return f"listings:{req['metric']}"
+            self.post(channel, res.text + f"\n(The file upload failed: {up.get('error')}.)", reply_ts, footer=False)
+            return f"listings:{req['metric']}:upload-failed"
+        self.post(channel, res.text, reply_ts, footer=False)
+        return f"listings:{req['metric']}"
 
     # --- v2 capabilities: experiments engine, WeWeb publishes, on-demand duplicate scan --------------------------
     def capabilities(self, question: str, ev: dict) -> str | None:
@@ -1238,6 +1303,8 @@ class Bot:
             return "scan:owner"
         if not looks_like_question(text):
             return "scan:not-a-question"
+        if listings.LISTING_ASK.search(text):     # a data question: the report answers when asked, never the history
+            return "scan:data-question"
         if is_interpersonal(text):
             return "scan:interpersonal"
         if self.state.over_budget():

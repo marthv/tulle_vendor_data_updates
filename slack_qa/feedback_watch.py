@@ -67,6 +67,10 @@ class VendorDirectory:
         """True when the cached list is loaded and within ttl (a request will be instant)."""
         return self._rows is not None and time.time() - self._at <= self.ttl
 
+    def read_at(self) -> float:
+        """When the cached list was read (epoch seconds)."""
+        return self._at
+
     def rows(self) -> list[dict]:
         with self._lock:
             if self._rows is None or time.time() - self._at > self.ttl:

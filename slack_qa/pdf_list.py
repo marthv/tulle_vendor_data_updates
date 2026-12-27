@@ -76,6 +76,11 @@ class PdfIndex:
     def fresh(self) -> bool:
         return self._by_vendor is not None and time.time() - self._at <= self.ttl
 
+    def all(self) -> tuple[dict[str, list[dict]], float, bool]:
+        """(Vendor_ID -> rows, built_at epoch, truncated) for counts across listings."""
+        self.get("")
+        return self._by_vendor, self._at, self._truncated
+
     def get(self, vendor_id: str) -> tuple[list[dict], float, bool]:
         """(rows, built_at epoch, truncated)."""
         with self._lock:
