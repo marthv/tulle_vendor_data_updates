@@ -1642,8 +1642,8 @@ def mp_track(user_id, event, props):
             import photo_first as _pf  # 2026-11-27: and the photo-first 50/50 arm ('photo_first' | 'control' | 'off')
             props = dict(props, pf_arm=_pf.arm(user_id))
         import free_trial as _ft  # 2026-12-27: the free-question experiment's half, on every event of an account in it
-        if _ft.arm_of(user_id):
-            props = dict(props, **{_ft.ARM_PROP: _ft.arm_of(user_id)})
+        if _ft.event_arm(user_id):
+            props = dict(props, **{_ft.ARM_PROP: _ft.event_arm(user_id)})
         body = [{"event": event, "properties": dict(props, token=config.MIXPANEL_TOKEN,
                                                     distinct_id=str(user_id), ip="0",
                                                     time=int(dt.datetime.now(dt.timezone.utc).timestamp()))}]

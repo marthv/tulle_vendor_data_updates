@@ -46,8 +46,9 @@ def limit():
     return max(0, config.ASSISTANT_FREE_QUESTIONS)
 
 
-# The experiment's two halves (owner 2026-12-27: half, logged, trackable). arm(uid) is pure, so a readout can re-derive
-# it for any account; _ARMS remembers the accounts this process saw as part of the test, for the events it sends.
+# The experiment's two halves (owner 2026-12-27: half, logged, trackable). The half comes from the account id alone
+# (split), so it survives a restart and a purchase. While the switch is on every server event carries it: who was
+# actually in the test is decided by the exposure events, never by having the property. _ARMS is for the page's tag.
 ARM_TEST, ARM_HOLDOUT, ARM_PROP = "free3", "holdout", "free_q_arm"
 _ARMS = {}
 
@@ -61,6 +62,14 @@ def arm_of(uid):
     """'free3' | 'holdout' for an account seen as part of the test since the switch went on, else ''."""
     try:
         return _ARMS.get(int(uid), "") if limit() else ""
+    except (TypeError, ValueError):
+        return ""
+
+
+def event_arm(uid):
+    """The half stamped on an event: from the account id alone, so a buyer keeps it after a restart. '' = switch off."""
+    try:
+        return split(uid) if limit() else ""
     except (TypeError, ValueError):
         return ""
 

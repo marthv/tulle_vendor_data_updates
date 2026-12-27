@@ -330,3 +330,13 @@ def test_a_trial_search_has_no_budget_fit_and_no_budget_cut(rows, monkeypatch):
         trial = run(FREE)
     assert not trial.get("left_out_for_minimums") and not any(v.get("budget_fit") for v in trial["venues"])
     assert "V3" in [v["vendor_id"] for v in trial["venues"]]
+
+
+def test_events_carry_the_half_from_the_account_id_even_after_a_purchase_and_restart(monkeypatch):
+    monkeypatch.setattr(config, "ASSISTANT_FREE_QUESTIONS", 3)
+    monkeypatch.setattr(config, "ASSISTANT_FREE_QUESTIONS_PCT", 50)
+    free_trial.reset()                                      # nothing remembered: a fresh process
+    assert [free_trial.event_arm(i) for i in range(900, 940)] == [free_trial.split(i) for i in range(900, 940)]
+    assert {free_trial.event_arm(i) for i in range(900, 940)} == {"free3", "holdout"}
+    monkeypatch.setattr(config, "ASSISTANT_FREE_QUESTIONS", 0)
+    assert free_trial.event_arm(900) == ""
