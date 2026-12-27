@@ -140,12 +140,41 @@ _WORD_CODES = {"in", "or", "me", "hi", "ok", "oh", "la", "al", "de", "co", "id",
 _CITY_ALIASES = {"new york city": ("new york", "New York"), "nyc": ("new york", "New York"), "atx": ("austin", "Texas"),
                  "philly": ("philadelphia", "Pennsylvania"), "vegas": ("las vegas", "Nevada"),
                  "sf": ("san francisco", "California"), "nola": ("new orleans", "Louisiana")}
+# Where a word code is written as a place: straight before a listing word ("ok venues").
+_BEFORE_NOUN = r"(?:^\W*|\b(?:how many|number of|count of|count|list|the|all|our|any|and|about|for|which|of)\s+)$"
+# Openers that say nothing. "hi" is not here: _PHRASES handles it, and "HI venues" is Hawaii.
+_FILLER = re.compile(r"^\W*(?:(?:yo|hey|so|ok\s+so|okay\s+so)\b[\s,.!]*)+(?=\w)", re.I)
+# Words that need a date. Neither the PDF table nor the listing table says when a row was added.
+_WHEN = (r"\b(?:today|tonight|yesterday|tomorrow|(?<!\bin )new|newly|newest|recent|recently|latest|lately|added|since|ago|"
+         r"(?:this|last|past|previous) (?:morning|afternoon|week|weekend|month|quarter|year|few)|weeks?|months?|years?|days?)\b")
+# Venues we don't hold: there is nothing to count them from.
+_HELD = r"(?!\s+(?:(?:a|an|any|the)\s+)?(?:venue\s+)?(?:pdfs?|pric\w*|fees?))"     # "... a price for" = ones we hold
+_NOT_HELD = (rf"\bmissing from\b|\b(?:are|is) (?:we|tulle) (?:still )?missing\b{_HELD}|"
+             rf"\b(?:we(?: are|'re)|tulle is) (?:still )?missing\b{_HELD}|"
+             r"\bmissing (?:venues?|vendors?|listings?|photographers?|florists?|caterers?|planners?)\b(?!\s+fees?)|"
+             rf"\b(?:don'?t|do not|doesn'?t|does not) (?:we|tulle) (?:yet )?have\b{_HELD}|"
+             rf"\b(?:we|tulle) (?:don'?t|do not|doesn'?t|does not) (?:yet )?have\b{_HELD}|"
+             r"(?:\bnot|n't) (?:yet )?(?:listed\b|(?:on|in) (?:tulle|(?:the|our) (?:app|site|list|database)))")
+# "of those": the thing asked about is what the earlier answer counted.
+_REF = r"\b(?:those|these|them|ones|their)\b|\bof (?:that|which)\b"
+# Figures that are a set of listings a follow-up can narrow.
+_SETS = ("with_pdf", "without_pdf", "with_price", "without_price", "pdf_no_price", "missing", "with_fee", "without_fee",
+         "with_both", "pdf_no_fee", "price_no_fee")
+_SET_WORDS = {"with_pdf": "with a pricing PDF", "without_pdf": "with no pricing PDF", "with_price": "with a price on file",
+              "without_price": "with no price on file", "pdf_no_price": "with a pricing PDF but no price on file",
+              "missing": "missing a pricing PDF or a price", "with_fee": "with a venue fee on file",
+              "without_fee": "with no venue fee on file", "with_both": "with both a pricing PDF and a price on file",
+              "pdf_no_fee": "with a pricing PDF but no venue fee", "price_no_fee": "with a price on file but no venue fee"}
+_YES = {"yes", "yep", "yeah", "y"}
+_NO = {"no", "nope", "n"}
 US = "US"
 _NOT_STATES = ("International", "Mexico", "Canada", "Australia")
 
 
 class Cannot(Exception):
-    """Refuse with a reason; the reply starts "I can't count that yet"."""
+    """Refuse with a reason; the reply starts "I can't count that yet". meant = (typed, [what it may be]) when the
+    reason is a "did you mean" question."""
+    meant: tuple | None = None
 
 
 class NotListing(Exception):
@@ -157,7 +186,7 @@ def _norm(q: str) -> str:
     q = re.sub(r"<[^|>]+\|([^>]+)>", r"\1", q)
     q = re.sub(r"(?<!\w)w/o(?!\w)", "without", q, flags=re.I)
     q = re.sub(r"(?<!\w)w/\s*", "with ", q, flags=re.I)
-    return " ".join(q.split())
+    return _FILLER.sub("", " ".join(q.split()))
 
 
 def _cut(text: str, start: int, end: int) -> str:
@@ -277,12 +306,23 @@ def find_places(text: str, rows: list[dict], said: list[str] | None = None) -> t
                 text = _cut(text, *m.span(1))
             elif re.search(r"(?:\b(?:in|at)|,)$", before, re.I) or re.match(r"\s*(?:venues?|vendors?|listings?)\b",
                                                                             text[m.end():], re.I):
-                raise Cannot("did you mean Louisiana or Los Angeles? Write it in full")
+                e = Cannot("did you mean Louisiana or Los Angeles? Write it in full")
+                e.meant = (raw, ["Louisiana", "Los Angeles"])
+                raise e
             continue
         if code in _WORD_CODES:
+            before, after = text[: m.start()], text[m.end():]
             # one space: "in texas in total" leaves a gap where Texas was, and that "in" is not Indiana
-            if not re.search(r"(?:\bin |,\s*)$", text[: m.start()], re.I) \
-                    or re.match(r"\s+(?:a|an|the|total|all)\b", text[m.end():]):
+            after_in = re.search(r"\bin $", before, re.I) and not re.match(r"\s+(?:a|an|the|total|all)\b", after)
+            # "Tulsa, OK" (or a place already blanked, then a comma); "..., ok?" is not Oklahoma
+            stem = before.rstrip(" ,").lower()
+            after_city = re.search(r",\s*$", before) and (re.search(r"\s{2,},\s*$", before)
+                                                           or any(stem.endswith(c) for c in known_cities(rows))) \
+                and not (raw != raw.upper() and (re.match(r"\s*\?", after) or code in ("in", "or", "me", "hi"))) \
+                and not re.match(r"\s+(?:a|an|the|total|all)\b", after)
+            before_noun = re.match(rf"\s+{_NOUN}\b", after, re.I) and re.search(_BEFORE_NOUN, before, re.I) \
+                and (raw == raw.upper() or code in ("ok", "oh"))
+            if not (after_in or after_city or before_noun):
                 continue
         if raw != raw.upper():
             said.append(f"{raw} as {state}")
@@ -319,7 +359,9 @@ def _sure(typed: str, name: str) -> bool:
 def _near(typed: str, name: str, said: list[str]) -> str:
     """Take the near miss as `name` (and say so), or ask."""
     if not _sure(typed, name):
-        raise Cannot(f"I don't know \"{typed}\". Did you mean {name}? If so, ask again with that spelling")
+        e = Cannot(f"I don't know \"{typed}\". Did you mean {name}? Reply \"yes\", or ask again with the spelling you mean")
+        e.meant = (typed, [name])
+        raise e
     said.append(f"{typed} as {name}")
     return name
 
@@ -520,9 +562,16 @@ def parse(question: str, rows: list[dict], prior: dict | None = None, follow: bo
     `prior` = the request this one comes after in a thread. follow=True: it follows that one up ("and in ohio?"), so the
     figure carries over too. follow=False: a new question, which keeps only the place and category it doesn't name.
     Raises Cannot, or NotListing."""
+    asked = _norm(question).lower()
+    if re.search(_NOT_HELD, asked):
+        raise Cannot("I can't count venues or vendors we don't hold. I can count the ones we do hold that lack a price "
+                     "or a pricing PDF: ask \"which venues in Austin are missing a price or a PDF?\"")
     r = _read(question, rows)
     q, low, states, city, cats, subs = r["q"], r["low"], r["states"], r["city"], r["cats"], r["subs"]
     whole = q.lower()
+    if re.search(_WHEN, low):
+        raise Cannot("the PDF and listing tables carry no date added, so I can't count by when something was added. "
+                     "Ask without the time words for the count as it stands now")
     hint = suggest(states[0] if states else "", city)
     strict = bool(states or city or _COUNT_PHRASE.search(q) or _METRIC_WORD.search(q)
                   or re.search(rf"\b{_NEG}\b|{_BY_PHRASE}", whole))
@@ -546,6 +595,13 @@ def parse(question: str, rows: list[dict], prior: dict | None = None, follow: bo
     if not prior and re.search(r"\bof (?:those|these|them)\b|\bis that from\b|^\W*(?:and )?(?:which|how many) (?:of )?"
                                r"(?:those|these)\b", whole):
         raise no("I don't know which ones you mean; name them in the question")
+    ref = re.search(_REF, whole) if prior else None
+    if re.search(r"\b(?:have|has|with|without|got) (?:one|it|that)\b", whole) and prior:
+        raise no("I don't know what \"one\" or \"it\" is there; say the filter (a PDF, a price or a venue fee)")
+    if ref:
+        head = whole[: ref.start()]
+        if re.search(r"pdf|pric|\bfees?\b", head) and re.search(r",|\.|\band\b|\bor\b", head):
+            raise no("one question at a time, please")
     by = ""
     by_state = bool(re.search(r"\b(by|per|each|every) (?:the )?states?\b|\b(which|what) states?\b", whole))
     by_cat = bool(re.search(r"\b(by|per|each|every) (?:the )?categor(y|ies)\b|\b(which|what) categor(y|ies)\b", whole))
@@ -572,23 +628,64 @@ def parse(question: str, rows: list[dict], prior: dict | None = None, follow: bo
                      "Write the state's full name or a city: \"how many venues in Austin?\"")
         raise no(f"I don't know how to apply \"{word}\"", "Leave it out and " + hint[0].lower() + hint[1:])
     named_metric = bool(_METRIC_WORD.search(q) or re.search(rf"\b{_NEG}\b", whole) or re.search(r"\bboth\b", whole))
+    either = None
+    if re.search(r"\bor\b", low) and named_metric:
+        either = _union(whole)
     wants_list = bool(re.search(r"\b(which(?! states?| categor)|list|name|names|csv|export|spreadsheet)\b|\bshow me\b|"
                                 r"\bgive me\b|\bshow us\b", whole))
-    overall = bool(re.search(_OVERALL, whole))
-    if carry and not (states or city or cats or subs or by or named_metric or wants_list or overall
+    overall = bool(re.search(_OVERALL, whole)) and not ref
+    if carry and not (ref or states or city or cats or subs or by or named_metric or wants_list or overall
                       or re.search(r"\bis that from\b", whole)):
         raise NotListing()
+    if prior and (prior.get("lost") and not (states or city or overall or by == "state")):
+        raise no("I couldn't read the place in your last message, so say the place again, or say \"overall\"")
+    if prior and prior.get("lost_cat") and not (cats or subs or re.search(r"\b(vendors?|listings?)\b", whole)):
+        raise no("I couldn't tell which category your last message meant, so say it again")
+    within = list(prior.get("within") or []) if carry and not named_metric else []
+    keep = carry                                        # the earlier request whose figure is repeated
+    if ref:
+        if prior.get("metric") is None or not prior.get("fresh", True):
+            raise no("I can't tell which ones you mean after that last message; say the whole filter in one question")
+        sets = list(prior.get("within") or []) + ([prior["metric"]] if prior["metric"] in _SETS else [])
+        if not named_metric:
+            keep, within = prior, list(prior.get("within") or [])
+        elif sets and (prior["by"] or prior["metric"] not in _SETS + ("count",)):
+            raise no("I can't narrow that answer; say the whole filter in one question")
+        elif prior["metric"] not in _SETS + ("count",):
+            raise no("I can't narrow that answer; say the whole filter in one question")
+        else:
+            keep, within = None, sets
+        narrowed = sets or prior["metric"] == "typical_fee"
+        elsewhere = (narrowed or prior["state"] or prior["city"]) and (
+            (states and states[0] != prior["state"]) or (city and city.lower() != prior["city"].lower()))
+        other_kind = (narrowed or prior["category"]) and (
+            (cats and cats[0] != prior["category"]) or (subs and subs[0] != prior["sub"]))
+        if by and (narrowed or prior["state"] or prior["city"]):
+            raise no("I can't break down the ones I just counted; say the whole filter with \"by state\" or \"by category\"")
+        if elsewhere or other_kind:
+            raise no("\"those\" means the ones I just counted; for another place or category, say the whole filter")
+    if keep and not named_metric and keep["metric"] is None:
+        if not (_COUNT_PHRASE.search(q) and re.search(rf"\b{_NOUN}\b", whole)):
+            raise no("I couldn't answer your last message, so say what to count")
+        keep = None
     try:
-        metric = derive_metric(q) if named_metric or not carry else carry["metric"]
+        if either:
+            metric = either
+        else:
+            metric = derive_metric(q) if named_metric or not keep else keep["metric"]
     except Cannot as e:
         raise no(str(e)) from None
     category = cats[0] if cats else None
     sub = subs[0] if subs else ""
     state = states[0] if states else ""
     every_kind = bool(re.search(r"\b(vendors?|listings?)\b", whole))
+    if ref:                                             # "those vendors" are the ones counted, not every category
+        every_kind = False
+        if category is None:
+            category, sub = prior["category"], prior["sub"]
     kept_cat = kept_place = False
     if prior:
-        if category is None and not every_kind:
+        if (category is None or ref and not cats) and not every_kind:
             category, sub, kept_cat = prior["category"], prior["sub"], True
         if not state and not city and not overall and by != "state":
             state, city = prior["state"], prior["city"]
@@ -615,6 +712,9 @@ def parse(question: str, rows: list[dict], prior: dict | None = None, follow: bo
     priced = ("with_price", "without_price", "pdf_no_price", "missing", "with_both", "price_no_fee")
     if metric in priced and by != "category" and category not in PRICED_CATEGORIES:
         raise no("price on file is only defined for venues, photography and entertainment")
+    if within and (any("fee" in k for k in within) and category != "Venue"
+                   or any(k in priced for k in within) and category not in PRICED_CATEGORIES):
+        raise no("that filter doesn't apply to this category; say the whole question")
     if metric in ("typical_fee", "with_fee", "without_fee", "pdf_no_fee", "price_no_fee") and category != "Venue":
         raise no("the venue fee is for venues only")
     if metric == "typical_fee" and (state.startswith("country:") or state == "International"):
@@ -631,7 +731,24 @@ def parse(question: str, rows: list[dict], prior: dict | None = None, follow: bo
         still = ("Still " + (f"in {where}" if where else "on " + what) + (f" ({what})" if where and what else "")
                  + (" (say \"overall\" for everywhere)" if where else ""))
     return {"metric": metric, "category": category, "sub": sub, "state": state, "city": city, "by": by, "order": order,
-            "list": bool(listing), "said": r["said"], "still": still}
+            "list": bool(listing), "said": r["said"], "still": still, "within": within}
+
+
+def _union(whole: str) -> str:
+    """"or" between filters: the one reading that is safe is the union "no PDF or no price". Anything else is refused,
+    never read as "and"."""
+    parts = re.split(r"\bor\b", re.sub(rf"\b{_PDF}\b", "pdfword", whole))
+    if len(parts) == 2 and not re.search(r"\bfees?\b", whole):
+        a, b = parts
+        kinds = lambda x: [k for k, p in (("pdf", r"\bpdfword\b"), ("price", rf"\b{_PRICE}\b")) if re.search(p, x)]
+        ka, kb = kinds(a), kinds(b)
+        missing = re.search(r"\bmissing\b", a)          # "missing a price or a PDF"; "don't have a or b" may mean neither
+        both_said = re.search(rf"\b{_NEG}\b", a) and re.search(rf"\b{_NEG}\b", b)
+        bare = re.match(rf"\s*(?:(?:a|an|any|the)\s+)?(?:pdfword|{_PRICE})\b", b)
+        if len(ka) == 1 and len(kb) == 1 and ka != kb and (both_said or missing and bare):
+            return "missing"
+    raise Cannot("I can't count \"or\" that way. I can count venues missing a price or a PDF (either or both), or one "
+                 "filter at a time")
 
 
 def is_elliptic(question: str) -> bool:
@@ -641,11 +758,25 @@ def is_elliptic(question: str) -> bool:
         return False
     return bool(re.search(r"\b(how many|number of|count|what (?:percent\w*|percentage|share|proportion)|which|list|show)\b",
                           q, re.I)
-                and (_METRIC_WORD.search(q) or re.search(rf"\b(?:{_NEG}|{_NOUN})\b|\bis that from\b", q, re.I)))
+                and (_METRIC_WORD.search(q) or re.search(rf"\b(?:{_NEG}|{_NOUN})\b|\bis that from\b|{_WHEN}", q, re.I)))
 
 
 def resolve(question: str, rows: list[dict], ctx: dict | None = None) -> dict | None:
     """The request this message asks for, given the thread's earlier listings request. None = not a listings message."""
+    pending = ctx.get("pending") if ctx else None
+    if pending:                                         # the bot just asked "did you mean ...?"
+        reply = " ".join(re.sub(r"[^a-z ]", " ", _norm(question).lower()).split())
+        typed, names = pending["typed"], pending["names"]
+        pick = [n for n in names if reply in (n.lower(), "yes " + n.lower())]
+        if not pick and reply in _YES:
+            if len(names) > 1:
+                raise Cannot(f"which one: {' or '.join(names)}?")
+            pick = names
+        if pick:
+            text = re.sub(rf"(?<![\w]){re.escape(typed)}(?![\w])", pick[0], _norm(pending["text"]), flags=re.I)
+            return resolve(text, rows, pending["prior"])
+        if reply in _NO:
+            raise Cannot("what did you mean? Ask the whole question again with the state's full name or the city")
     if ctx and is_follow_up(question):
         return parse(question, rows, prior=ctx)
     if ctx and (is_listing_ask(question) or is_elliptic(question)):
@@ -655,18 +786,52 @@ def resolve(question: str, rows: list[dict], ctx: dict | None = None) -> dict | 
 
 def context(earlier: list[str], rows: list[dict]) -> dict | None:
     """The listings question a follow-up carries on from: the thread's earlier messages, read in order. A later message
-    that asked for something else clears it; one that was refused leaves it, and the answer says what was kept."""
+    that asked for something else clears it. A refused one hands on its place and category, but no figure and no set;
+    if it named a place or category that can't be read, the next question has to say it again."""
     ctx = None
     for text in earlier:
         try:
             req = resolve(text, rows, ctx)
             if req:
-                ctx = req
+                ctx = dict(req, fresh=True)
             elif _OTHER_CUE.search(text) or _HISTORY_CUE.search(text):
                 ctx = None
-        except (Cannot, NotListing):
-            pass
+            elif ctx:
+                ctx = dict(ctx, fresh=False, pending=None)
+        except (Cannot, NotListing) as e:
+            ctx = _after_refusal(text, rows, ctx, e)
     return ctx
+
+
+def _after_refusal(text: str, rows: list[dict], prev: dict | None, exc: Exception) -> dict | None:
+    whole = _norm(text).lower()
+    meant = getattr(exc, "meant", None)
+    try:
+        r, read = _read(text, rows), True
+    except Cannot:
+        r, read = {"states": [], "city": "", "cats": [], "subs": [], "low": ""}, False
+    states, city, cats, subs = r["states"], r["city"], r["cats"], r["subs"]
+    unread = bool(re.search(r"\b(?:near|around|outside)\b", whole)) or any(
+        w not in _VOCAB for w in re.findall(r"\b(?:in|at) +(?:the )?([a-z']+)", r["low"]))
+    if isinstance(exc, NotListing) and read and not (states or city or cats or subs or unread):
+        return dict(prev, fresh=False, pending=None) if prev else None
+    out = dict(prev or {"category": None, "sub": "", "state": "", "city": "", "by": "", "list": False})
+    out.update(metric=None, within=[], by="", list=False, fresh=False, pending=None)
+    if re.search(_OVERALL, whole):
+        out.update(state="", city="", lost=False)
+    elif not read or unread or len(states) > 1:
+        out.update(state="", city="", lost=True)
+    elif states or city:
+        out.update(state=states[0] if states else "", city=city, lost=False)
+    if len(cats) > 1 or len(subs) > 1:
+        out.update(category=None, sub="", lost_cat=True)
+    elif cats:
+        out.update(category=cats[0], sub=subs[0] if subs else "", lost_cat=False)
+    elif re.search(r"\b(vendors?|listings?)\b", whole):
+        out.update(category="", sub="", lost_cat=False)
+    if meant:
+        out["pending"] = {"text": text, "typed": meant[0], "names": meant[1], "prior": prev}
+    return out
 
 
 # --- reading a city out of an address ----------------------------------------------------------------------------
@@ -882,6 +1047,19 @@ def run(req: dict, rows: list[dict], pdfs: dict, whitelist: list[dict], rows_at:
         notes.append("Price on file is only defined for venues, photography and entertainment, so only those are shown.")
 
     pdf_n = {r.get("Vendor_ID"): len(shown_pdfs(pdfs, r.get("Vendor_ID"))) for r in base}
+    within = req.get("within") or []
+    for k in within:                                    # "of those": only the listings the earlier answer counted
+        keep = {"with_pdf": lambda r: pdf_n[r.get("Vendor_ID")], "without_pdf": lambda r: not pdf_n[r.get("Vendor_ID")],
+                "with_price": has_price, "without_price": lambda r: not has_price(r),
+                "with_fee": lambda r: (r.get("flt_min_venue_fee") or 0) > 0,
+                "without_fee": lambda r: not (r.get("flt_min_venue_fee") or 0) > 0,
+                "with_both": lambda r: pdf_n[r.get("Vendor_ID")] and has_price(r),
+                "pdf_no_fee": lambda r: pdf_n[r.get("Vendor_ID")] and not (r.get("flt_min_venue_fee") or 0) > 0,
+                "price_no_fee": lambda r: has_price(r) and not (r.get("flt_min_venue_fee") or 0) > 0,
+                "pdf_no_price": lambda r: pdf_n[r.get("Vendor_ID")] and not has_price(r),
+                "missing": lambda r: not pdf_n[r.get("Vendor_ID")] or not has_price(r)}[k]
+        base = [r for r in base if keep(r)]
+        where += " " + _SET_WORDS[k]
     with_pdf = [r for r in base if pdf_n[r.get("Vendor_ID")]]
     groups = {
         "count": base,
@@ -992,7 +1170,8 @@ def run(req: dict, rows: list[dict], pdfs: dict, whitelist: list[dict], rows_at:
             lines.append(f"…and {len(out_rows) - MAX_NAMES:,} more: all {len(out_rows):,} are in the file.")
 
     src = [f"Xano listings (table 11), read {_when(rows_at)}"]
-    if metric not in ("count", "typical_fee", "with_fee", "without_fee", "price_no_fee") or req.get("list"):
+    if metric not in ("count", "typical_fee", "with_fee", "without_fee", "price_no_fee") or req.get("list") \
+            or any("pdf" in k or k in ("with_both", "missing") for k in within):
         src.append(f"PDF files (table 10), read {_when(pdfs_at)}")
     how = [("Counted: " + (f"listings in category {category}" if category else "listings in every category")
             + " that couples can see (Validated_Data = 1, merged duplicates out)")]

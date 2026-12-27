@@ -75,7 +75,7 @@ def test_accepted_words_are_applied_or_refused():
 # 5 ----------------------------------------------------------------------------------------------------------------
 @pytest.mark.parametrize("follow,metric,state,n", [
     ("and in ohio?", "without_price", "Ohio", 0), ("what about ohio", "without_price", "Ohio", 0),
-    ("and florida?", "without_price", "Florida", 0), ("ok and which ones have no pdf?", "without_pdf", "Texas", 12),
+    ("and florida?", "without_price", "Florida", 0), ("ok and which ones have no pdf?", "without_pdf", "Texas", 11),     # round 3: of the ones with no price
     ("ohio?", "without_price", "Ohio", 0), ("what about photographers", "without_price", "Texas", 3)])
 def test_follow_ups_carry_the_earlier_question(follow, metric, state, n):
     ctx = L.context(["which venues in texas have no price?"], ROWS)
@@ -90,7 +90,8 @@ def test_follow_up_that_cannot_be_applied_refuses_and_chatter_is_left_alone():
         ask("and what about barns?", prior=ctx)
     with pytest.raises(L.NotListing):
         ask("ok thanks", prior=ctx)
-    assert L.context(["how many barn venues in texas?"], ROWS) is None
+    after = L.context(["how many barn venues in texas?"], ROWS)     # round 3: the place, but no figure
+    assert (after["state"], after["metric"]) == ("Texas", None)
 
 
 def test_follow_up_in_a_thread(tmp_path):
