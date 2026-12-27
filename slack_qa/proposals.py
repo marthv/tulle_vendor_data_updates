@@ -467,7 +467,7 @@ class Store:
             if note:
                 p["queue_note"] = note
             if checking:                   # its turn came and the pre-merge check runs: the card says so, and a restart can recover it
-                p["checking"] = {"at": _now(), "entry": entry}
+                p["checking"] = {"at": _now(), "entry": entry, "decided_at": p.get("decided_at") or ""}   # the last send BEFORE this turn
             if pid in q:
                 q.remove(pid)
             self._data["queue"] = q

@@ -49,6 +49,15 @@ def fingerprint_price(payload: dict) -> list:
     from proposals import fingerprint
     return fingerprint(payload)["price"]
 
+def _sent_since(marker: dict, p: dict) -> bool:
+    """True when this card was sent (moved to "applying") after the turn that left `marker` began. A marker without the stored
+    time was written by older code: then the send time is compared with the turn's start, and a tie counts as sent."""
+    at = str(p.get("decided_at") or "")
+    if "decided_at" in marker:
+        return at != str(marker.get("decided_at") or "")
+    return bool(at) and at >= str(marker.get("at") or "~")
+
+
 PIN_RECHECK_S = 600          # while merging is off for drift: how often the live functions are looked at again
 NOT_APPROVER = "Only approvers can apply or reject Tulle Bot changes, so nothing happened."
 FIXED_WARN = "no --full manifest on both sides: changes to rows that reference neither listing were NOT checked"   # owner 2026-11-28: the one warning that never pauses
@@ -938,15 +947,42 @@ class Interactions:
             seen = set()
             for p in lost:
                 seen.add(p["id"])
-                entry = dict((p.get("checking") or {}).get("entry") or {})
+                marker = p.get("checking") or {}
+                entry = dict(marker.get("entry") or {})
                 # M1 (outside check 2026-12-26): a card that is half done now but was NOT half done when its turn began had its merge
                 # sent before the bot died. That is not "nothing was sent": it takes the pause below, exactly as with the switch off.
-                half_sent = p.get("status") == "partial" and self.store.meta("merge_queue_sent") == p["id"]
+                # With keep-going the quiet retry is only for a turn that never reached the send, so it does not rest on the mark
+                # alone: the card's own send time counts too, and a card that turned half done during its turn was sent.
+                mark = self.store.meta("merge_queue_sent") == p["id"]
+                sent = mark or (keep and _sent_since(marker, p))
+                half_sent = p.get("status") == "partial" and (sent or (keep and entry.get("was") != "partial"))
                 if half_sent:                   # it goes back to the queue as half done: Resume or Cancel never make it an open card
                     entry.update(was="partial", cut=True)
+                    # A fresh Resume of a half-done merge compares nothing with an old approval. Keeping the old one here made Resume
+                    # do nothing when the price had moved (and been accepted) on the turn that was cut.
+                    entry.update(expect=None)
+                quiet = keep and not sent and not half_sent
+                if not quiet:
+                    import plain_msgs as pm
+                    name, link = pm.venue_name(p), pm.card_link(self.store.with_thread(p), pm.venue_name(p))
+                    reason, detail = pm.paused_restart_before(name, link), "Details: the bot restarted during the pre-merge check (merge_queue_checking)."
+                    if half_sent:               # its card waits in the queue, so Undo merge is only there after Cancel
+                        reason = (f"Paused: the merge of {name} stopped half-done. Some of it may have been changed. Look at the card: if it "
+                                  f"looks wrong, press Cancel, then Undo merge; otherwise Resume. {link}")
+                        detail = "Details: the bot restarted after the merge was sent (merge_queue_sent)."
+                    elif sent and keep:
+                        reason = (f"Paused before {name}: the bot restarted around the time it sent this merge. Look at the card, then "
+                                  f"press Resume to run it. {link}")
+                        detail = "Details: the bot restarted around the send (merge_queue_sent)."
+                    if keep:
+                        # stored BEFORE the card goes back to the queue: a second death in between must find either the marker or
+                        # the pause, never a queued card with neither (that one would be sent with nobody pressing anything).
+                        # Switch off keeps main's order.
+                        self.store.set_meta("merge_queue_paused", {"reason": reason, "detail": detail, "card": p["id"],
+                                                                   "at": self.clock().isoformat(timespec="seconds")})
                 q, why, _pos = self.store.enqueue(p["id"], {"pending", "dry_run", "partial"}, entry.get("user") or "", entry, front=True)
                 self._refresh(q)
-                if keep and not half_sent:      # K3 (owner 2026-12-26): nothing was sent; it is first in the queue again and is checked from scratch
+                if quiet:      # K3 (owner 2026-12-26): nothing was sent; it is first in the queue again and is checked from scratch
                     r = self.store.meta("merge_queue_restarts")
                     k = (int(r.get("n") or 0) if isinstance(r, dict) and r.get("card") == p["id"] else 0) + 1
                     self.store.set_meta("merge_queue_restarts", {"card": p["id"], "n": k})
@@ -954,13 +990,9 @@ class Interactions:
                         log.info("restart during the pre-merge check of %s (%s of %s): back at the front of the queue, no pause", p["id"], k, len(CANT_RETRY_S))
                         continue
                     self.store.set_meta("merge_queue_restarts", "")      # QA round 2: a pair that keeps restarting the bot must reach a person
-                import plain_msgs as pm
-                name, link = pm.venue_name(q or p), pm.card_link(self.store.with_thread(q or p), pm.venue_name(q or p))
-                reason, detail = pm.paused_restart_before(name, link), "Details: the bot restarted during the pre-merge check (merge_queue_checking)."
-                if half_sent:                   # its card waits in the queue, so Undo merge is only there after Cancel
-                    reason = (f"Paused: the merge of {name} stopped half-done. Some of it may have been changed. Look at the card: if it "
-                              f"looks wrong, press Cancel, then Undo merge; otherwise Resume. {link}")
-                    detail = "Details: the bot restarted after the merge was sent (merge_queue_sent)."
+                    import plain_msgs as pm
+                    name, link = pm.venue_name(q or p), pm.card_link(self.store.with_thread(q or p), pm.venue_name(q or p))
+                    reason, detail = pm.paused_restart_before(name, link), "Details: the bot restarted during the pre-merge check (merge_queue_checking)."
                 self._pause(reason, q or p, (q or p).get("channel"), None, detail=detail)
             if stale and v_card not in seen:
                 c = self.store.get(v_card) or {"id": v_card}
