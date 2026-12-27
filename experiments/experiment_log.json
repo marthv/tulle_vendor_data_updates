@@ -7978,6 +7978,67 @@
         },
         "locked_on": "2026-12-27"
       }
+    },
+    {
+      "id": "EXP-2027-01-hide-venue",
+      "category": "Search & Discovery",
+      "name": "Hide a venue and Viewed: live for all signed-in couples (usage tracking, no holdout)",
+      "status": "live",
+      "framework_version": 2,
+      "owner": "Vivek",
+      "launched_by": "Claude Code",
+      "tier": "ux",
+      "bucket": "search",
+      "in_rotation": false,
+      "themes": [
+        "discovery",
+        "hide venue",
+        "viewed"
+      ],
+      "tldr": "A launch to everyone, not a split test. Couples can hide a venue on Discovery (with undo and a hidden list), see what they viewed and open a Viewed list. We watch how often it is used and whether people come back to it.",
+      "what_changed": "Production 2026-12-27 18:46:42 UTC (WeWeb build 1557, deployment ae22c92a): per-card Hide with undo and the hidden list, the 'Viewed ... ago' label, the Viewed chip and list. 'Hide viewed' stays off: it filtered only the 12 venues on screen. All signed-in couples, free and paid, phone and desktop.",
+      "surfaces": [
+        "weweb:discovery"
+      ],
+      "audience": {
+        "segment": "signed-in couples on Discovery, free and paid",
+        "est_daily_exposed": 0,
+        "est_note": "Not measured yet."
+      },
+      "hypothesis": "If couples can put aside venues they have ruled out, then they use it again the next week, because their list gets shorter and more their own.",
+      "tests": "Do couples use Hide, and do they come back to it? Usage only: with no holdout it cannot show that hiding causes anyone to pay.",
+      "goal": "Proposed numbers, picks by the build session and not yet the owner's: KEEP if 5% or more of Discovery visitors hid at least one venue in week 2 AND 30% or more of week-1 hiders used it again in week 2; REMOVE if under 2% hid anything; between, run two more weeks. Viewed list read apart: keep at 5% opening it, remove under 2%.",
+      "primary_metric": "Share of people on Discovery who hid at least one venue in a week (base: unique people with viewed_page on an address containing /discovery; count people, not events, it fires twice per load). Internal accounts out.",
+      "metric": {
+        "key": "manual",
+        "params": {},
+        "direction": "up",
+        "baseline": null,
+        "mde_rel": null
+      },
+      "guardrails": [
+        {
+          "key": "manual",
+          "label": "Vendor opens and pricing PDF opens per Discovery visitor do not fall (before/after only; 10% is this session's pick)",
+          "max_drop_rel": 0.1
+        }
+      ],
+      "start_date": "2026-12-27",
+      "planned_days": 14,
+      "review_date": "2027-01-10",
+      "max_days": 28,
+      "reporting": "manual",
+      "assignment": {
+        "type": "rollout"
+      },
+      "rollback": "Set the variable hideVenueOnInProduction (cddb91b5) to false and publish. Nothing is deleted; hidden lists and viewed history stay on the account.",
+      "links": [
+        {
+          "label": "WeWeb production publish: build 1557, deployment ae22c92a",
+          "url": "https://www.tulletogether.app/discovery"
+        }
+      ],
+      "notes": "Events: venue_hidden, venue_unhidden, venue_unhidden_all, hidden_view_opened, viewed_list_opened, viewed_list_venue_clicked. Only venue_hidden carries the plan (access); split the others by joining on the person. Known faults at launch: header venue count does not drop (fix before the 14-day read); map pins and count keep hidden venues; desktop-map hides recorded as 'table'; no message when all 12 on a page are hidden; View Map covers the page arrows until scrolled; 'Viewed yesterday' vs 'Viewed today'; a rare failed re-hide stays hidden until reload. Viewed history starts empty at launch. Ships with arm C pass 2, the floating Table / Map button and voice input."
     }
   ],
   "changes": [
@@ -9290,6 +9351,38 @@
       ],
       "source": "manual",
       "ref": "Mixpanel board 11723504"
+    },
+    {
+      "date": "2026-12-27",
+      "what": "Hide venue and Viewed live for all signed-in couples 2026-12-27 18:46:42 UTC (WeWeb build 1557, deployment ae22c92a). No holdout. Changes what couples see on Discovery while the price, phone plans layout and onboarding tests run (all to 01-23).",
+      "affects": [
+        "EXP-2027-01-hide-venue",
+        "EXP-2026-12-price-anchors",
+        "EXP-2027-01-phone-plans-layout",
+        "EXP-2027-01-onboarding-abc"
+      ],
+      "source": "weweb",
+      "ref": "WeWeb build 1557"
+    },
+    {
+      "date": "2026-12-27",
+      "what": "Onboarding arm C, second pass (component 883c241), live 2026-12-27 18:46:42 UTC (WeWeb build 1557, deployment ae22c92a). Arm C sign-ups from before this time saw the first pass: read arm C split at this time.",
+      "affects": [
+        "EXP-2027-01-onboarding-abc"
+      ],
+      "source": "weweb",
+      "ref": "ww-planner-chat 883c241, WeWeb build 1557"
+    },
+    {
+      "date": "2026-12-27",
+      "what": "Voice input on in the Tulle Assistant (microphone, no on-screen notice) and a floating Table / Map button on Discovery on phones, replacing the in-row switch and map picture button; desktop map keeps the filter sidebar. Live 2026-12-27 18:46:42 UTC (WeWeb build 1557, deployment ae22c92a). Possible confounds for the price, phone plans layout and onboarding tests.",
+      "affects": [
+        "EXP-2026-12-price-anchors",
+        "EXP-2027-01-phone-plans-layout",
+        "EXP-2027-01-onboarding-abc"
+      ],
+      "source": "weweb",
+      "ref": "WeWeb build 1557; events rec_voice_tapped, rec_voice_permission, rec_voice_inserted"
     }
   ]
 }
