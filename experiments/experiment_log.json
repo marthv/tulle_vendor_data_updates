@@ -9147,6 +9147,16 @@
       ],
       "source": "xano",
       "ref": "Xano endpoint 93; tulletogether specs/2026-12-26-pdf-address-at-zero-views.md"
+    },
+    {
+      "date": "2026-12-26",
+      "what": "Onboarding A/B/C test STARTED 2026-12-27 03:05:36 UTC (10:05 pm Eastern on 12-26): Mixpanel flag onboarding_abc enabled on the owner's word, production 1545. New sign-ups only, split 34/33/33 by account id: A today's flow; B the venue cards at the end of onboarding open the venue (no tour); C one extra screen about other tools first. Event sign-ups and vendors left out. Arm event onboarding_abc_exposed {arm, price_arm}. Weekly reads about 01-09, 01-16, 01-23; CALL DATE 2027-01-23; payments read about 2027-02-06. BAR: at two weekly reads in weeks 2 to 4 an arm's plans page reach within 24 hours is at least 5 points above A, its pay taps are not below A's, and the rise is not only couples who hit the free PDF limit; no rollout before the payments read. Flags: an arm's finished_onboarding within 30 minutes 3 or more points below A (threshold proposed by the build session); B and C together paying under 0.6 times A. Undo: disable the flag. It has no experiments[] entry yet: the validator has no assignment type for a Mixpanel flag split.",
+      "affects": [
+        "EXP-2026-12-price-anchors",
+        "EXP-2027-01-phone-plans-layout"
+      ],
+      "source": "mixpanel",
+      "ref": "Mixpanel flag onboarding_abc; tulletogether specs/2026-12-26-onboarding-abc.md"
     }
   ]
 }
