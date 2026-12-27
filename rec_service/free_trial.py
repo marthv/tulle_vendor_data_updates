@@ -43,23 +43,46 @@ def limit():
     return max(0, config.ASSISTANT_FREE_QUESTIONS)
 
 
-def eligible(user):
-    """(refusal code, plan label) for an account the trial covers, else None."""
+# The experiment's two halves (owner 2026-12-27: half, logged, trackable). arm(uid) is pure, so a readout can re-derive
+# it for any account; _ARMS remembers the accounts this process saw as part of the test, for the events it sends.
+ARM_TEST, ARM_HOLDOUT, ARM_PROP = "free3", "holdout", "free_q_arm"
+_ARMS = {}
+
+
+def split(uid):
+    n = int(hashlib.sha256(("assistant-free-3:%d" % int(uid)).encode()).hexdigest(), 16) % 100
+    return ARM_TEST if n < config.ASSISTANT_FREE_QUESTIONS_PCT else ARM_HOLDOUT
+
+
+def arm_of(uid):
+    """'free3' | 'holdout' for an account seen as part of the test since the switch went on, else ''."""
+    try:
+        return _ARMS.get(int(uid), "") if limit() else ""
+    except (TypeError, ValueError):
+        return ""
+
+
+def _enrolled(user):
+    """(refusal code, plan label, arm) for an account in the experiment (either half), else None."""
     if not limit() or xano.has_forever(user) or user.get(assistant_access.VENDOR_FLAG_FIELD) is True:
         return None
     try:
         uid = int(user.get("id"))
     except (TypeError, ValueError):
         return None
-    share = config.ASSISTANT_FREE_QUESTIONS_PCT
-    if share < 100 and int(hashlib.sha256(("assistant-free-3:%d" % uid).encode()).hexdigest(), 16) % 100 >= share:
-        return None
     ok, code = assistant_access.verdict(user)
     if ok or code not in (assistant_access.MEMBERS_ONLY, assistant_access.REASON):
         return None
+    half = _ARMS[uid] = split(uid)
     if xano.has_paid_access(user):
-        return code, "short_plan"
-    return code, ("lapsed_plan" if user.get("date_until_access") else "free")
+        return code, "short_plan", half
+    return code, ("lapsed_plan" if user.get("date_until_access") else "free"), half
+
+
+def eligible(user):
+    """(refusal code, plan label) for an account that gets the free questions, else None."""
+    got = _enrolled(user)
+    return got[:2] if got and got[2] == ARM_TEST else None
 
 
 def _tally(uid):
@@ -196,12 +219,19 @@ def page_fields(left):
 def status_override(user):
     """Extra /rec/status keys. {} when not covered. Questions left: not locked. Used up: today's keys plus the count."""
     got = _peek(user)
+    half = arm_of(user.get("id"))          # both halves: the page can put it on its own plans-page events
+    tag = {ARM_PROP: half} if half else {}
     if not got:
-        return {}
+        if not half:
+            _enrolled(user)
+            half = arm_of(user.get("id"))
+            tag = {ARM_PROP: half} if half else {}
+        return tag
+    tag = {ARM_PROP: ARM_TEST}
     left = max(0, limit() - got[2])
     if not left:
-        return {"free_trial": {"left": 0, "limit": limit()}}
-    return dict(page_fields(left), assistant_access=True, assistant_locked=False, assistant_refusal=None)
+        return dict(tag, free_trial={"left": 0, "limit": limit()})
+    return dict(page_fields(left), assistant_access=True, assistant_locked=False, assistant_refusal=None, **tag)
 
 
 def _event(uid, name, props):
@@ -212,5 +242,6 @@ def _event(uid, name, props):
 
 
 def reset():
+    _ARMS.clear()
     with _LOCK:
         _TOTAL.clear(), _AUTO.clear(), _INFLIGHT.clear()

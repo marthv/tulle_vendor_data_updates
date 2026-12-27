@@ -24,6 +24,7 @@ def rows(monkeypatch):
     free_trial.reset()
     assistant_access.clear_cache()
     monkeypatch.setattr(config, "ASSISTANT_FREE_QUESTIONS", 3)
+    monkeypatch.setattr(config, "ASSISTANT_FREE_QUESTIONS_PCT", 100)   # the split has its own tests below
     monkeypatch.setattr(config, "ASSISTANT_MEMBERS_ONLY", True)
     monkeypatch.setattr(config, "ASSISTANT_FOREVER_ONLY", True)
     monkeypatch.setattr(config, "ASSISTANT_FOREVER_ONLY_FROM", "2026-12-14T00:00:00Z")
@@ -103,7 +104,7 @@ def test_status_not_locked_while_questions_remain(rows):
     s = free_trial.status_override(FREE)
     assert s["assistant_locked"] is False and s["paywall"] is False and s["questions_left"] == 3
     ask(FREE), ask(FREE), ask(FREE)
-    assert free_trial.status_override(FREE) == {"free_trial": {"left": 0, "limit": 3}}
+    assert free_trial.status_override(FREE) == {"free_q_arm": "free3", "free_trial": {"left": 0, "limit": 3}}
 
 
 def test_spend_cap_and_unreadable_count(rows, monkeypatch):
@@ -135,3 +136,19 @@ def test_the_routes(rows, monkeypatch):
     monkeypatch.setattr(config, "ASSISTANT_FREE_QUESTIONS", 0)
     assert c.post("/rec/refine", json={"message": "q", "messages": []}).status_code == 402
     assert c.post("/rec/tool", json={"tool": "estimate_cost"}).json()["assistant_locked"]
+
+
+def test_the_split_is_stable_and_near_half(monkeypatch):
+    monkeypatch.setattr(config, "ASSISTANT_FREE_QUESTIONS_PCT", 50)
+    ids = range(500_000, 502_000)          # made-up ids
+    halves = [free_trial.split(i) for i in ids]
+    assert halves == [free_trial.split(i) for i in ids]
+    assert 920 <= halves.count(free_trial.ARM_TEST) <= 1080
+
+
+def test_the_holdout_keeps_todays_lock_and_is_tagged(rows, monkeypatch):
+    user = dict(FREE)
+    monkeypatch.setattr(config, "ASSISTANT_FREE_QUESTIONS_PCT", 0)      # everyone is the comparison half
+    assert free_trial.eligible(user) is None
+    assert free_trial.status_override(user) == {"free_q_arm": "holdout"}
+    assert free_trial.arm_of(user["id"]) == "holdout"
