@@ -149,6 +149,10 @@ LOOKUP_NAME_FIXES = os.environ.get("REC_LOOKUP_NAME_FIXES", "0").strip() == "1"
 #   ANSWER_NAMED: a last check on a lookup by name (named_venue.py): never a wish or town as a venue, never another
 #     state's venue as the one asked for; "similar" venues are labelled so.
 ANSWER_NAMED = os.environ.get("REC_ANSWER_NAMED", "0").strip() == "1"
+#   ANSWER_COUNT: "all" / "ten" / "top 5" gets up to ten venues from the same search (answer_asks.py).
+ANSWER_COUNT = os.environ.get("REC_ANSWER_COUNT", "0").strip() == "1"
+#   ANSWER_VENUE_FIRST: nothing fits the budget -> the venue first, the caveat after (order only, nothing removed).
+ANSWER_VENUE_FIRST = os.environ.get("REC_ANSWER_VENUE_FIRST", "0").strip() == "1"
 # PAGE VENUE: the bubble's surface "bubble:/vendors/...?v=<vendor_idx>" + "this venue / this one / here" with no named
 #   venue -> the message is answered about that vendor (table 11 row id -> its name and place).
 PAGE_VENUE = os.environ.get("REC_PAGE_VENUE", "0").strip() == "1"

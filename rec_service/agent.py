@@ -28,6 +28,7 @@ from concurrent.futures import TimeoutError as FutureTimeout
 import anthropic
 from anthropic import beta_tool
 
+import answer_asks
 import budget_share
 import textsplit
 import context_questions
@@ -1398,15 +1399,15 @@ MORE_STEP = 3      # "Show 3 more" (beta feedback 2026-10-06): the button reveal
 MORE_MAX = 9
 
 
-def trim_picks(cards, pool):
+def trim_picks(cards, pool, limit=MAX_PICKS):
     """At most MAX_PICKS cards per answer (owner 2026-11-01: the grid is 3 wide, so a 4th pick sat alone under
     the others). The model is told 3; when it still sends more, the extras are cut here and put at the FRONT of
     the "Show 3 more" pool, so they are the first cards that button reveals (their model reason is dropped, as
     for every more-card). Returns (cards, pool, n_trimmed)."""
-    if len(cards) <= MAX_PICKS:
+    if len(cards) <= limit:
         return cards, list(pool), 0
-    cut = [c.get("vendor_id") for c in cards[MAX_PICKS:]]
-    return cards[:MAX_PICKS], cut + [v for v in pool if v not in cut], len(cut)
+    cut = [c.get("vendor_id") for c in cards[limit:]]
+    return cards[:limit], cut + [v for v in pool if v not in cut], len(cut)
 
 
 def more_cards(searched, seen, cards, prior):
@@ -1899,6 +1900,7 @@ def run(token, user, paid, messages, profile_override=None, memory_notes=None, o
     active = dict(active_filters or {})
     last_user = next((m["content"] for m in reversed(messages) if m.get("role") == "user"), "")
     last_user = last_user if isinstance(last_user, str) else ""
+    asked_n = answer_asks.asked_count(last_user) if config.ANSWER_COUNT else 0
     asked_back = bool(REFERS_BACK.search(last_user))
     prior_text = " ".join(m["content"] for m in messages[:-1]
                           if m.get("role") == "assistant" and isinstance(m.get("content"), str))
@@ -3228,6 +3230,7 @@ def run(token, user, paid, messages, profile_override=None, memory_notes=None, o
         if isinstance(last_user, str) and BREAKDOWN_ASK.search(last_user):
             context += ("\nBREAKDOWN REQUESTED: the couple's latest message asks for a cost breakdown - follow "
                         "COST BREAKDOWN (itemized \"• \" lines, about 220 words), whatever the length rules say.")
+    context += answer_asks.context_lines(asked_n, config.ANSWER_VENUE_FIRST, detail)
     if bfit:
         context += ("\nBUDGET FIT (this overrides every rule above that forbids saying a venue fits or is over their "
                     "budget, for these three phrases only): the couple asked which venues fit a number. Each venue from "
@@ -3647,7 +3650,10 @@ def run(token, user, paid, messages, profile_override=None, memory_notes=None, o
     picked = {c.get("vendor_id") for c in cards}
     primary = max(reversed(searches), key=lambda s: len(picked & set(s["ids"])), default=None)
     pool = primary["ids"] if primary else []
-    cards, pool, usage["picks_trimmed"] = trim_picks(cards, pool)
+    cards, pool, usage["picks_trimmed"] = trim_picks(cards, pool, asked_n or MAX_PICKS)
+    if asked_n and primary and not primary["filters"].get("category"):
+        cards = answer_asks.top_up(cards, pool, {**extra, **seen}, prior, asked_n)   # extra: results past the 8 the model sees
+        usage["asked_count"] = asked_n
     _cards_diag = {"dropped": False, "reason": "", "kept_over_advice": False}
     if config.CORE_V2 and cards:
         # round 3 (reviewer 2: 13 of 25 ordinary venue questions read as "advice" and lost their cards): the default is to KEEP the cards. A venue
@@ -3889,6 +3895,10 @@ def run(token, user, paid, messages, profile_override=None, memory_notes=None, o
         um = unmatched_name(timing, text, last_user, cards)
         if um:
             result["unmatched_name"] = um
+    if config.ANSWER_VENUE_FIRST:      # order only, so it can add no figure and remove no claim
+        result["text"] = answer_asks.venue_first(result["text"], [c.get("name") for c in cards])
+    if asked_n:
+        result["text"] = answer_asks.count_line(result["text"], len(cards), asked_n)
     usage["repeat_bounced"] = bool(guard.get("repeat_bounced"))
     usage["repeats_shown"] = guard.get("repeats_shown") or []
     return result, usage
