@@ -10,6 +10,7 @@ import time
 
 import config
 import knowledge
+import privacy
 from cards import esc as esc_text
 from llm import Claude
 from scrub import is_interpersonal, scrub_output
@@ -158,6 +159,7 @@ class Bot:
         self._pdf_index = None
         self._dm_seen: list = []              # (channel, ts) of DM commands already handled (BOT_DM_COMMANDS)
         self._dm_lock = threading.Lock()
+        self._typed = threading.local()     # per-message privacy guard (privacy.py)
 
     @property
     def feedback(self):
@@ -170,6 +172,7 @@ class Bot:
     def handle_safe(self, payload: dict) -> str:
         try:
             import dedupe_sweep
+            self._typed.guard = None
             with dedupe_sweep.person_click():             # a mention ("merge V1 and V2", "find duplicates") is a person's action: a running sweep waits
                 out = self.handle(payload)
         except Exception:  # noqa: BLE001 - background task: log, never raise
@@ -179,6 +182,7 @@ class Bot:
         return out
 
     def handle(self, payload: dict) -> str:
+        self._typed.guard = None
         if not config.enabled():
             return "disabled"
         ev = payload.get("event") or {}
@@ -209,6 +213,26 @@ class Bot:
             return self.on_scan(ev)
         return f"ignored:type:{etype}"
 
+    # --- privacy: a reply never repeats a typed name or email (privacy.py, spec 2026-12-27) ------------------
+    def guard_typed(self, ev: dict) -> None:
+        """Set up the guard for this message: the message itself plus what people wrote earlier in its thread."""
+        typed = [MENTION.sub(" ", ev.get("text") or "")]
+        if ev.get("thread_ts") and ev.get("thread_ts") != ev.get("ts"):
+            typed += [MENTION.sub(" ", m.get("text") or "") for m in
+                      self.slack.replies(ev["channel"], ev["thread_ts"]) if not m.get("bot_id")]
+        extract = getattr(self.claude, "person_names", None)
+
+        def listing_names():
+            d = self.feedback.directory
+            return [r.get("Name") for r in d.rows()] if d.fresh() else []      # never starts a load
+
+        self._typed.guard = privacy.Guard("\n".join(typed), extract=extract, listing_names=listing_names,
+                                          on_spend=self.state.add_spend)
+
+    def safe(self, text: str) -> str:
+        guard = getattr(self._typed, "guard", None)
+        return guard.clean(text) if guard else text
+
     # --- @-mention ---------------------------------------------------------------------------------------
     def on_mention(self, ev: dict, bot_uid: str | None) -> str:
         channel, text = ev["channel"], ev.get("text") or ""
@@ -216,6 +240,7 @@ class Bot:
         cmd = re.sub(r"[^a-z ]", "", MENTION.sub("", text).lower()).strip()
         if cmd in ("mute", "unmute", "status", "help", "rules", ""):
             return self.command(cmd or "help", channel, ev.get("user", ""), reply_ts)
+        self.guard_typed(ev)
         question = MENTION.sub("", text).strip()
         if RESUME_COMMAND.fullmatch(" ".join(question.lower().split()).strip(" .!`*_\"'")):
             from founder_actions import _interactions
@@ -326,9 +351,11 @@ class Bot:
             return None
         channel = ev["channel"]
         reply_ts = ev.get("thread_ts") or ev.get("ts")
+        this_guard = getattr(self._typed, "guard", None)    # say() also runs on the timer thread
+        guard = this_guard.clean if this_guard else (lambda t: t)
 
         def say(text):
-            self.slack.post_message(channel, "_Tulle Bot (automated, read-only):_ " + text, thread_ts=reply_ts,
+            self.slack.post_message(channel, "_Tulle Bot (automated, read-only):_ " + guard(text), thread_ts=reply_ts,
                                     sanitize=True)       # email-only filter: keeps Drive links intact
         import customer_lookup as cl
         user = ev.get("user", "")
@@ -1013,7 +1040,7 @@ class Bot:
         where = "#deployment (where the staging notes are posted)" if channel == config.deploy_channel() else "a channel"
         fb, usd = self.claude.feedback(question, f"Posted in {where}. Recent messages:\n" + "\n".join(ctx))
         self.state.add_spend(usd)
-        rule_text = (fb.get("rule") or "").strip()
+        rule_text = self.safe((fb.get("rule") or "").strip())      # stored and logged: no typed names in it
         if not fb.get("is_feedback") or not rule_text or is_interpersonal(rule_text):
             return None
         target = fb.get("target") if fb.get("target") in TARGET_LABEL else "both"
@@ -1226,6 +1253,7 @@ class Bot:
             return "scan:over-budget"
         if not self.limiter.allow(channel):
             return "scan:rate-limited"
+        self.guard_typed(ev)
         return self.answer(text, ev, mode="scan")
 
     # --- answer ------------------------------------------------------------------------------------------
@@ -1271,6 +1299,6 @@ class Bot:
         return f"{mode}:answered"
 
     def post(self, channel: str, text: str, thread_ts: str | None, footer: bool = True) -> dict:
-        msg = scrub_output(text)
+        msg = scrub_output(self.safe(text))
         msg = msg + "\n" + FOOTER if footer else "_Tulle Bot (automated):_ " + msg
         return self.slack.post_message(channel, msg, thread_ts=thread_ts)
