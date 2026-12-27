@@ -80,7 +80,7 @@ def test_a_refused_name_that_is_not_private_goes_to_the_owner_only(text):
     assert text.split()[0].lower() in owner.lower()
 
 
-@pytest.mark.parametrize("text", ["Oak and Ivy Barn", "Oak & Ivy Barn", "Pat and Sam", "my name is Pat"])
+@pytest.mark.parametrize("text", ["Oak and Ivy Barn", "Oak & Ivy Barn", "Pat and Sam"])
 @pytest.mark.parametrize("triage", ["1", "0"])
 def test_a_refused_notice_keeps_the_old_path(monkeypatch, text, triage):
     """With ASKED_FOR_LIST off and on, the same thing happens to a name the list refuses."""
@@ -92,6 +92,14 @@ def test_a_refused_notice_keeps_the_old_path(monkeypatch, text, triage):
         w.claude = types.SimpleNamespace(propose_fix=lambda t: ({"kind": "none"}, 0.0))
         got[flag] = (w.handle(ev(notice(text))), len(slack.posts))
     assert got["1"] == got["0"] and "to-list" not in got["1"][0]
+
+
+@pytest.mark.parametrize("triage", ["1", "0"])
+def test_private_text_in_a_notice_makes_no_card(monkeypatch, triage):
+    monkeypatch.setenv("FEEDBACK_VENUE_REQUESTS", triage)
+    w, slack, _store = watcher()
+    w.claude = types.SimpleNamespace(propose_fix=lambda t: ({"kind": "none"}, 0.0))
+    assert "to-list" in w.handle(ev(notice("my name is Pat"))) and slack.posts == []
 
 
 def test_an_owner_id_that_cannot_get_a_dm_keeps_the_card(monkeypatch):

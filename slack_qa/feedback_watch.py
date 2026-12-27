@@ -52,7 +52,7 @@ def _on_the_list(vr: dict) -> bool:
     """True when the weekly list will carry this request by name (to the team, or held for the owner). A name it refuses
     keeps the card, so a real venue never ends as a bare count."""
     import asked_for
-    return asked_for.listable(vr["name"])
+    return asked_for.private(asked_for.venue_name(vr["name"])) or asked_for.listable(vr["name"])
 
 
 class VendorDirectory:
