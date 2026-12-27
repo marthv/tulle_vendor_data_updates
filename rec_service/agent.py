@@ -3236,7 +3236,8 @@ def run(token, user, paid, messages, profile_override=None, memory_notes=None, o
                         "COST BREAKDOWN (itemized \"• \" lines, about 220 words), whatever the length rules say.")
     if config.ANSWER_VENUE_FIRST and detail == "full":     # the model's instruction only; its sentences are never moved
         context += ("\nIF NOTHING FITS THEIR BUDGET: the FIRST sentence names the closest venue and its figure from your tools. "
-                    "The half-of-budget starting point and any budget caveat come after it, never first.")
+                    "The half-of-budget starting point and any budget caveat come after it, never first. Never open with "
+                    "'No', 'None' or 'Nothing': the first words are 'The closest is' and the venue's name.")
     if bfit:
         context += ("\nBUDGET FIT (this overrides every rule above that forbids saying a venue fits or is over their "
                     "budget, for these three phrases only): the couple asked which venues fit a number. Each venue from "
