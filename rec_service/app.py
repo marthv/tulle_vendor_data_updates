@@ -848,7 +848,7 @@ def _trial_agent_args():
     t = free_trial.current()
     if not t or t.plan not in free_trial.SHORT_PLANS:
         return {}
-    return {"trial_plan": "report" if t.report else "printed"}
+    return {"trial_plan": "report" if t.report else "pdf_only"}
 
 
 def _counters(kind, paid, rows, counted_free, feedback_given, access=True, spent=True, row_tools=""):
@@ -1033,8 +1033,8 @@ def _run_guarded(kind, token, user, messages, chat_id=0, prior_ids=(), active_fi
         result["upsell_prompt"] = upsell.wall_prompt()
     if config.CORE_V2 and "chip_ids" in result:
         result = core_v2g.finalize(result)     # round 4: the Forever line never ends the reply; no question without chips; no orphan "Yes" chips
-    if free_trial.current() and free_trial.current().printed:     # after every tidy-up pass, so nothing moves the lines
-        result = trial_prices.add(result)
+    if free_trial.current() and free_trial.current().pdf_only:     # after every tidy-up pass, so nothing adds a figure back
+        result = trial_prices.pdf_only(result)
     if saved_lines:
         result["notes_saved"] = list(saved_lines) + list(result.get("notes_saved") or [])
     if reuse_fp is not None and not (tracker and tracker.cancelled()):
@@ -1389,7 +1389,9 @@ def _lookup_fast(token, user, text, last_assistant="", chat_id=0, tracker=None, 
     if config.ANSWER_NAMED:
         q["keep_exact"] = True
     t0 = time.time()
-    full = xano.beta_member(user) or _trial_report(user)    # FULL detail, exactly as agent.run's detail="full"
+    # FULL detail, exactly as agent.run's detail="full". A trial question follows the plan only: with
+    # REC_BETA_AUDIENCE=paid, beta_member is true for a 1-week plan too, which has no Price Report.
+    full = _trial_report(user) if free_trial.current(user) else xano.beta_member(user)
     try:
         prefer = agent._states_of(xano.profile_of(user))     # their wedding state breaks a "which one?" tie
     except Exception:
@@ -1636,8 +1638,8 @@ def _lookup_fast(token, user, text, last_assistant="", chat_id=0, tracker=None, 
         result = free_mode.sanitize_result(result, v2=config.CORE_V2, planning=config.COST_TOOLS_IN_CHAT)
         result.pop("price_redactions", None)
     result = free_trial.answer_filters(result)
-    if free_trial.current() and free_trial.current().printed:
-        result = trial_prices.add(result)
+    if free_trial.current() and free_trial.current().pdf_only:
+        result = trial_prices.pdf_only(result)
     if near:
         result["compare_with"] = near
     ms = int((time.time() - t0) * 1000)
@@ -1725,7 +1727,7 @@ def _source_fast(token, user, text, chat_id=0, tracker=None, history=()):
         return _stopped("refine", paid, access, rows, feedback_given)
     cards, chips = [], []
     if card and pdf_ok:
-        full = xano.beta_member(user)
+        full = _trial_report(user) if free_trial.current(user) else xano.beta_member(user)
         cards = [_lookup_card(card, None, full, 0, 0, "The pricing document the venue sent couples")[0]]
         text_out = ("Here is %s. Open its pricing PDF on the card to read the document itself, not a summary."
                     % (card.get("name") or "the venue"))
@@ -1751,6 +1753,8 @@ def _source_fast(token, user, text, chat_id=0, tracker=None, history=()):
     if _detail(paid, access) == "free":
         result = free_mode.sanitize_result(result)
         result.pop("price_redactions", None)
+    if free_trial.current() and free_trial.current().pdf_only:
+        result = trial_prices.pdf_only(result)
     ms = int((time.time() - t0) * 1000)
     _submit_usage(dict(base, status="ok", counted_as_free=counted_free, model="lookup",
                        input_tokens=0, cache_read_tokens=0, cache_write_tokens=0, output_tokens=0,
@@ -2084,6 +2088,7 @@ def _refine_in_chat(token, user, chat, text, background, tracker=None, quote=Non
     _chat_used(chat.get("id") if isinstance(chat, dict) else chat)
     t0 = time.time()
     history = xano.get_messages(chat["id"])
+    free_trial.carry_limit(history)
     pending = _pending_questions(history)
     answered, lines = _save_profile_answers(user, pending, text) if pending else ({}, [])
     last_t = next((t for t in reversed(history) if t.get("role") == "assistant"), {}) or {}
@@ -2424,7 +2429,7 @@ def chat_detail(chat_id: int, authorization: str = Header(None)):
                 t["cards"] = photo_first.strip_cards(t["cards"])
     if photo_first.on(user):   # a reopened chat looks like a new answer: short line + card facts
         access = xano.has_paid_access(user)
-        lvl = "free" if not access else _detail(xano.beta_member(user), True)
+        lvl = "free" if not access else _detail(xano.beta_member(user) and not free_trial.pdf_only(user), True)
         try:
             prof = xano.profile_of(user)
         except Exception:
@@ -2450,6 +2455,8 @@ def chat_detail(chat_id: int, authorization: str = Header(None)):
                     t["upsell_prompt"] = got["upsell_prompt"]
                 if got.get("not_found"):
                     t["not_found"] = got["not_found"]
+    if free_trial.pdf_only(user):   # a chat begun on a bigger plan: its figures are not re-shown without the Price Report
+        turns = [trial_prices.pdf_only(t) if t.get("role") == "assistant" else t for t in turns]
     for i, t in enumerate(turns):
         t.pop("more_cards", None)         # unrevealed extras stay on the server until a question is spent
         t.pop("filters", None)            # server-side search state
@@ -2480,6 +2487,7 @@ def _more_reply(history, access=True):
         return None
     picks = remaining[:agent.MORE_STEP]
     filters = _active_filters(history)
+    free_trial.carry_limit(history)
     # a free-trial question with a plan (a short plan) is "light": stored full-price cards lose their figures
     ticket = free_trial.current()
     priced = access and not (ticket and not ticket.report)
@@ -2494,8 +2502,8 @@ def _more_reply(history, access=True):
     # more_chips carries the last answer's chips forward - an action chip there would show twice in a row.
     chips = place_action_chip(chips, history, topups=CHIP_TOPUPS if access else free_mode.TOPUPS)
     out = free_trial.answer_filters({"text": text, "cards": picks})
-    if ticket and ticket.printed:
-        out = trial_prices.add(out)
+    if ticket and ticket.pdf_only:
+        out = trial_prices.pdf_only(out)
     return {"text": out["text"], "cards": out["cards"], "chips": [] if config.OPEN_ENDED else chips,
             "left": len(remaining) - len(picks)}
 

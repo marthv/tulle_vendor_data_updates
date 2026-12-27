@@ -36,7 +36,7 @@ class Ticket:
     def __init__(self, uid, used, auto_used, code, plan):
         self.uid, self.used, self.auto_used, self.code, self.plan = uid, used, auto_used, code, plan
         self.auto = False            # holds one of the uncounted places
-        self.price_limit = False     # no plan, and the question carries a price limit (nobody checks it for them)
+        self.price_limit = False     # no Price Report, and this chat carries a price limit (nobody checks it for them)
         self.event = None            # sent only once the counted row is saved
         self.done = self.counted = False
 
@@ -50,13 +50,13 @@ class Ticket:
         return self.plan == assistant_access.FOUR_WEEK
 
     @property
-    def printed(self):
-        """A current plan without the Price Report: the figures printed in a venue's PDF, no computed total."""
-        return self.plan in SHORT_PLANS and not self.report
+    def pdf_only(self):
+        """A current plan without the Price Report: they can open the pricing PDFs, and the answer carries no figure."""
+        return self.plan in PDF_PLANS
 
 
-SHORT_PLANS = (assistant_access.FOUR_WEEK, assistant_access.ONE_WEEK, assistant_access.NO_PURCHASE,
-               assistant_access.PLAN_UNREAD)
+PDF_PLANS = (assistant_access.ONE_WEEK, assistant_access.NO_PURCHASE, assistant_access.PLAN_UNREAD)
+SHORT_PLANS = (assistant_access.FOUR_WEEK,) + PDF_PLANS
 
 
 def limit():
@@ -141,6 +141,23 @@ def current(user=None):
     return t if t and (user is None or t.uid == int(user.get("id") or 0)) else None
 
 
+def pdf_only(user):
+    """Outside a question (a reopened chat): a trial account with a current plan that has no Price Report."""
+    got = eligible(user)
+    return bool(got and got[1] in PDF_PLANS)
+
+
+def carry_limit(history):
+    """A price limit said earlier in this chat still stands, so later answers in it admit it too."""
+    t = _TICKET.get()
+    if not t or t.report or t.auto:
+        return
+    for turn in history or ():
+        said = str(turn.get("text") or turn.get("content") or "").strip()
+        if turn.get("role") == "user" and not said.startswith(_AUTO_HEAD) and has_price_limit(said):
+            t.price_limit = True
+
+
 def is_open(user):
     """Questions remain (read routes stay usable and the page must not be told it is locked)."""
     got = _peek(user)
@@ -203,7 +220,7 @@ def question(user, text=""):
         raise HTTPException(402, dict(assistant_access.refusal(user, code), status=REASON, reason=REASON,
                                       free_trial={"left": 0, "limit": limit()}))
     ticket = Ticket(uid, used, auto, code, plan)
-    ticket.price_limit = plan not in SHORT_PLANS and not is_auto and has_price_limit(text)
+    ticket.price_limit = not ticket.report and not is_auto and has_price_limit(text)
     if is_auto:
         _take_uncounted(ticket)
     token = _TICKET.set(ticket)
@@ -254,7 +271,7 @@ def record(row):
         _TOTAL[t.uid] = max(_TOTAL.get(t.uid, 0), t.used) + 1
         number = _TOTAL[t.uid]
     t.event = {"plan": t.plan, "question_number": number,
-               "prices": "report" if t.report else "printed_pdf" if t.printed else "locked"}
+               "prices": "report" if t.report else "pdf_only" if t.pdf_only else "locked"}
     return True
 
 
@@ -280,9 +297,10 @@ def unsave(row):
 _AMOUNT = (r"(?:\$\s?\d[\d,.]*\s?[kK]?|\b\d[\d,.]*\s?(?:k|K|grand|thousand|dollars?)\b|"
            r"\b\d{1,3}(?:,\d{3})+\b|\b(?!20[2-3]\d\b)\d{4,6}\b)")
 _LIMIT_WORD = (r"\b(?:under|below|less than|no more than|not more than|up to|within|max(?:imum)?|cheaper than|budget\w*|"
-               r"spend(?:ing)?|afford\w*|fits?|price (?:range|limit|cap)|cap(?:ped)?)\b")
+               r"(?:nothing|not) more than|spend(?:ing)?|afford\w*|fits?|price (?:range|limit|cap)|cap(?:ped)?)\b")
 _HAS_LIMIT = re.compile(r"%s|%s.{0,25}?%s|%s.{0,25}?(?:%s|\bor (?:less|under|below)\b|\bmax\b)|"
-                        r"\b(?:in|within|under|fits?) (?:my|our|the) (?:budget|price range)\b"
+                        r"\b(?:in|within|under|for|fits?) (?:my|our|the) (?:budget|price range)\b|"
+                        r"\b(?:around|about|roughly) (?:\$\s?\d|\d[\d,.]*\s?(?:k|grand|thousand|dollars?)\b)"
                         % (r"\$\s?\d", _LIMIT_WORD, _AMOUNT, _AMOUNT, _LIMIT_WORD), re.I)
 LIMIT_LINE = ("I haven't checked these against your price limit. "
               "Each venue's pricing PDF shows what it charges.")

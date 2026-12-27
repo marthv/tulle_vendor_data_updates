@@ -53,7 +53,7 @@ def use_plan(monkeypatch, ty, until):
     return dict(SHORT, date_until_access=days(until), total_amount_paid=48)     # a discounted buy, under the old $50
 
 
-def test_four_week_is_full_one_week_is_printed_free_is_free(rows, monkeypatch):
+def test_four_week_is_full_one_week_is_pdf_only_free_is_free(rows, monkeypatch):
     four = use_plan(monkeypatch, "4 weeks", 26)
     with free_trial.question(four, "a venue") as t:
         assert t.report and app._detail(False, True) == "full" and app._trial_report(four)
@@ -61,12 +61,12 @@ def test_four_week_is_full_one_week_is_printed_free_is_free(rows, monkeypatch):
     free_trial.reset(), assistant_access.clear_cache()
     one = use_plan(monkeypatch, "1 week", 5)
     with free_trial.question(one, "a venue") as t:
-        assert t.printed and app._detail(False, True) == "light" and not app._trial_report(one)
-        assert app._trial_agent_args() == {"trial_plan": "printed"}
+        assert t.pdf_only and app._detail(False, True) == "light" and not app._trial_report(one)
+        assert app._trial_agent_args() == {"trial_plan": "pdf_only"}
     free_trial.reset(), assistant_access.clear_cache()
     for user in (FREE, LAPSED):
         with free_trial.question(user, "a venue") as t:
-            assert not t.report and not t.printed and app._detail(False, False) == "free"
+            assert not t.report and not t.pdf_only and app._detail(False, False) == "free"
 
 
 def test_show_more_keeps_full_cards_for_four_week_only(rows, monkeypatch):
@@ -74,7 +74,8 @@ def test_show_more_keeps_full_cards_for_four_week_only(rows, monkeypatch):
     monkeypatch.setattr(app, "_more_remaining", lambda h: [
         {"vendor_id": i, "name": "Venue %d" % i, "venue_fee_range": [4000, 4000]} for i in range(3)])
     monkeypatch.setattr(app, "_active_filters", lambda h: {})
-    monkeypatch.setattr(trial_prices, "add", lambda r: dict(r, text=r["text"] + " PRINTED") if seen.get("p") else r)
+    monkeypatch.setattr(trial_prices, "pdf_only", lambda r: dict(r, text=r["text"] + " PDFONLY",
+                        cards=[{}]) if seen.get("p") else r)
     four = use_plan(monkeypatch, "4 weeks", 26)
     with free_trial.question(four):
         assert app._more_reply([], True)["cards"][0]["venue_fee_range"] == [4000, 4000]
@@ -82,7 +83,7 @@ def test_show_more_keeps_full_cards_for_four_week_only(rows, monkeypatch):
     seen["p"] = True
     with free_trial.question(use_plan(monkeypatch, "1 week", 5)):
         out = app._more_reply([], True)
-    assert "venue_fee_range" not in out["cards"][0] and "PRINTED" in out["text"]
+    assert "venue_fee_range" not in out["cards"][0] and "PDFONLY" in out["text"]
 
 
 def test_neither_short_plan_is_told_prices_need_forever(rows, monkeypatch):
@@ -103,34 +104,6 @@ def test_budget_placement_is_kept_only_for_the_report_plan(rows, monkeypatch):
     free_trial.reset(), assistant_access.clear_cache()
     with free_trial.question(use_plan(monkeypatch, "1 week", 5), "which fit"):
         assert free_trial.answer_filters(said)["text"] == ""
-
-
-def test_printed_figures_come_from_one_space_and_add_no_total():
-    d = {"spaces": [{"space": "Loft", "Pricing_Year": "2027", "Admin_Service_Fee": 22},
-                    {"space": "Hall|Lawn", "Pricing_Year": "2027", "Venue_Fee_on_a_Peak_Season_Saturday": 6100,
-                     "Per_Person_Food_and_Beverage_on_a_Peak_Season_Saturday": 140}]}
-    s = trial_prices.line("Alder Hall", d)
-    assert s == ("• Alder Hall (Hall, 2027 pricing): venue fee $6,100 on a peak-season Saturday; "
-                 "food and drink $140 per guest at peak; service charge 22%.")
-    assert "total" not in s and trial_prices.line("Empty", {"spaces": [{"space": "x"}]}) == ""
-
-
-def test_a_space_with_no_year_is_not_dropped_as_older():
-    d = {"spaces": [{"space": "", "Pricing_Year": "2027", "Base_Menu_Fee_Per_Person": 200},
-                    {"space": "Hall", "Venue_Fee_on_a_Peak_Season_Saturday": 6100, "Venue_Fee_on_Lowest_Saturday": 5000},
-                    {"space": "Old", "Pricing_Year": "2024", "Venue_Fee_on_a_Peak_Season_Saturday": 1,
-                     "Venue_Fee_on_Lowest_Saturday": 1, "Ceremony_Fee": 1}]}
-    s = trial_prices.line("Alder Hall", d)
-    assert "$6,100" in s and "2027" not in s and "$1 " not in s
-
-
-def test_printed_block_goes_before_a_closing_question(monkeypatch):
-    monkeypatch.setattr(xano, "venue_details", lambda vid, with_amounts: {
-        "spaces": [{"Venue_Fee_on_a_Peak_Season_Saturday": 6100}]})
-    out = trial_prices.add({"text": "Alder Hall fits.\n\nWant more like it?", "cards": [
-        {"vendor_id": 1, "name": "Alder Hall", "price_band": {"label": "about $20K-$25K all-in for 100 guests"}}]})
-    assert out["text"].index("$6,100") < out["text"].index("Want more") and trial_prices.NOTE in out["text"]
-    assert "price_band" not in out["cards"][0]
 
 
 @pytest.mark.parametrize("text", [

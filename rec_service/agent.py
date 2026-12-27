@@ -3223,12 +3223,12 @@ def run(token, user, paid, messages, profile_override=None, memory_notes=None, o
     elif light:
         context += ("\nDETAIL: LIGHT. This couple is not on Forever: recommend on fit and comparisons only, "
                     "with no dollar figures (see DETAIL LEVEL). The full price breakdown in Tulle Assistant is part of the Forever plan.")
-        if trial_plan == "printed":
+        if trial_plan == "pdf_only":
             context += ("\nTHIS COUPLE'S PLAN (overrides every line about Forever): they have a current plan that opens "
-                        "every venue's pricing PDF. Tulle adds the figures printed in each shown venue's PDF under your "
-                        "reply, so write no dollar figure for a venue yourself. Never say exact prices come with Forever "
-                        "or need another plan, and never work out a total.")
-        if config.LIGHT_PRICE_BANDS:
+                        "every venue's pricing PDF but not the Tulle Price Report. Write no price figure, range or total "
+                        "for any venue: tell them to open the venue's pricing PDF. Never say exact prices come with "
+                        "Forever or need another plan.")
+        if config.LIGHT_PRICE_BANDS and trial_plan != "pdf_only":
             context += ("\nPRICE BANDS (this overrides 'no vendor figures' for bands only): each venue may carry a "
                         "price_band. You MAY quote a venue's price_band label exactly as written (e.g. \"about "
                         "$30K-$35K all-in for 125 guests, before tax and tip\") - at most one band per venue, never a "
