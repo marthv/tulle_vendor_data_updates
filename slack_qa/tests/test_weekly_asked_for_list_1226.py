@@ -177,19 +177,22 @@ def test_switch_off_is_today_and_never_reads_the_log(chans, monkeypatch):
     assert "add-to-list card" in post["text"] and b.store.meta(asked_for.META) is None
 
 
-def test_switch_on_one_list_with_both_sources_and_all_of_it(chans, monkeypatch):
+def test_switch_on_one_list_with_both_sources_is_read_by_the_owner_first(chans, monkeypatch):
     monkeypatch.setenv("ASKED_FOR_LIST", "1")
     words = ["alder", "birch", "cedar", "dogwood", "elm", "fir", "gingko", "hazel", "ironwood", "juniper"]
     log = [row(f"{a} {b} pavilion", 91000 + i) for i, (a, b) in enumerate((a, b) for a in words for b in words)]
     log += [row(f"{a} {b} longwinded conservatory gardens", 92000) for a in words for b in words]
     b = bot([notice("Zorblat Barn")], log)
     assert trends.run_digest(b, NOW).endswith(":ok")
-    first, rest = b.slack.posts[0], b.slack.posts[1:]
-    everything = "\n".join(p["text"] for p in b.slack.posts)
-    assert rest and all(p["thread_ts"] == "1.1" for p in rest) and all(len(p["text"]) <= 3900 for p in b.slack.posts)
-    assert everything.count(" couple") >= 201 and "Zorblat Barn" in everything
-    assert "Most-requested vendors" not in everything and "add-to-list card" not in first["text"]
-    assert len(b.store.meta(asked_for.META)["shown"]) == 201
+    owner = config.owner_user_id()
+    team = [p for p in b.slack.posts if p["channel"] != owner]
+    held = [p for p in b.slack.posts if p["channel"] == owner]
+    everything = "\n".join(p["text"] for p in team)
+    # one account each: none of the 201 names is shown to the team, only how many are waiting
+    assert "pavilion" not in everything and "conservatory" not in everything and "Zorblat" not in everything
+    assert "201 asked-for names are waiting" in everything
+    assert "Most-requested vendors" not in everything and "add-to-list card" not in team[0]["text"]
+    assert len(held) == 5 and all(len(p["blocks"]) <= 50 for p in held) and "101 more did not fit" in held[0]["text"]
 
 
 def test_failed_post_does_not_move_last_week(chans, monkeypatch):
