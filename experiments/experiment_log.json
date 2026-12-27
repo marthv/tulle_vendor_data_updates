@@ -9116,6 +9116,37 @@
       "affects": [],
       "source": "wordpress",
       "ref": "tulletogether specs/2026-12-25-marketing-site-fixes.md Log, 2026-12-25 late evening"
+    },
+    {
+      "date": "2026-12-26",
+      "what": "WeWeb production 1535, live 2026-12-26 18:46:57 UTC (1:46 pm Eastern), published by the owner. The new tour's first card now reads 'Venues here have real pricing PDFs from couples. Open any card after this tour.', and venue pages send two new measuring events, venue_pdf_list_seen and venue_left (no screen change). Nothing was split.",
+      "affects": [
+        "EXP-2026-12-price-anchors",
+        "EXP-2027-01-phone-plans-layout"
+      ],
+      "source": "weweb",
+      "ref": "WeWeb v1535; tulletogether specs/2026-12-26-tour-card-tap.md"
+    },
+    {
+      "date": "2026-12-26",
+      "what": "WeWeb production 1545, live 2026-12-27 02:16:55 UTC (9:16 pm Eastern on 12-26), published by the owner. (1) Plans page cards changed while the price test and the phone layout test run: info buttons on 1 Week and 4 Weeks, 4 Weeks and Forever lists cut to what is extra under 'Everything in ...' lines, the 1 Week PDF line now 'Unlimited Pricing PDFs', 18px ticks. Prices and pay links unchanged on both price sides; the phone rows side shows the same cards under the rows. A Tulle Assistant example is built in but off (flag assistant_plans_sample disabled). (2) Onboarding A/B/C is wired in but OFF (flag onboarding_abc disabled, not started). (3) finished_onboarding now fires when the three venues show, not after the last button, so that funnel step reads slightly differently from this time; vendors send vendor_finished_onboarding instead. (4) Price Report member date table has column lines.",
+      "affects": [
+        "EXP-2026-12-price-anchors",
+        "EXP-2027-01-phone-plans-layout",
+        "EXP-2026-12-price-report-total-first"
+      ],
+      "source": "weweb",
+      "ref": "WeWeb v1545; tulletogether specs/2026-12-26-onboarding-abc.md; ww-planner-chat e90ef7d; ww-price-report 875cdc3"
+    },
+    {
+      "date": "2026-12-26",
+      "what": "Leak fix live 2026-12-26 23:41:18 UTC (Xano endpoint 93): a free account with zero views now gets a plans link (src=pdf_limit) in place of the PDF file address, so a walled free couple's PDF tap on a phone lands on the plans page. Independently re-read and kept live (per the coordination session). Adds plans page arrivals from that tap from this time, both price sides.",
+      "affects": [
+        "EXP-2026-12-price-anchors",
+        "EXP-2027-01-phone-plans-layout"
+      ],
+      "source": "xano",
+      "ref": "Xano endpoint 93; tulletogether specs/2026-12-26-pdf-address-at-zero-views.md"
     }
   ]
 }
