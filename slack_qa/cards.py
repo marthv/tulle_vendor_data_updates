@@ -27,8 +27,7 @@ KIND_LABEL = {"merge": "Merge duplicate vendors", "vendor_edit": "Vendor data fi
               "visibility": "Hide or show a vendor", "pdf_hide": "Hide a repeated PDF",
               "pdf_report": "Wrong PDF report"}
 # button words for kinds that say it in their own words: (approve, reject)
-BUTTON_WORDS = {"pdf_hide": ("Hide the extra copy", "Leave as is"),
-                "pdf_report": ("Approve: hide this PDF", "Reject")}
+BUTTON_WORDS = {"pdf_hide": ("Hide the extra copy", "Leave as is")}
 ACTION_APPROVE, ACTION_REJECT, ACTION_UNDO, ACTION_RECHECK = "tb_approve", "tb_reject", "tb_undo", "tb_recheck"
 ACTION_DETAILS = "tb_details"
 ACTION_REBUILD = "tb_rebuild"                                    # pdf_hide card in "unknown": re-run the price rebuild (ep578 hide_rebuild)
@@ -230,7 +229,7 @@ def render(p: dict, extra_blocks: list[dict] | None = None, confirm_text: str | 
         if dry_run_for(p):
             blocks.append(_context(":test_tube: Dry run is on: approving records the decision and shows what would "
                                    "happen. Nothing is written until dry run is switched off."))
-        yes, no = BUTTON_WORDS.get(kind, ("Approve and apply", "Reject"))
+        yes, no = BUTTON_WORDS.get(kind, ("Approve: hide this PDF" if kind == "pdf_report" else "Approve and apply", "Reject"))
         buttons = [_btn(ACTION_APPROVE, p["id"], yes, "primary", confirm=ask),
                    _btn(ACTION_REJECT, p["id"], no, None if kind in BUTTON_WORDS else "danger")][1 if waiting else 0:]
         if kind == "pdf_report":
