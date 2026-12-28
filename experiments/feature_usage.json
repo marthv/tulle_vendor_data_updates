@@ -22,7 +22,7 @@
     {
       "id": "USAGE-2026-12-next-day-email",
       "plain_name": "Next-day email with three venues",
-      "kind": "usage",
+      "kind": "ab",
       "one_line_test": "Does a next-day 'Your pricing PDFs are ready' email with three venues bring new couples back? Half are held out.",
       "one_line_result": "Not read yet. Sending since late on 12-27.",
       "result_as_of": "2026-12-27",
@@ -32,7 +32,7 @@
     {
       "id": "USAGE-2026-12-welcome-body",
       "plain_name": "Welcome email body: 'Start here' version",
-      "kind": "usage",
+      "kind": "ab",
       "one_line_test": "Does a 'Start here' welcome email body get more clicks than today's body? Half of new sign-ups get each.",
       "one_line_result": "Not read yet. Started late on 12-27; read on clicks, about 45 days.",
       "result_as_of": "2026-12-27",

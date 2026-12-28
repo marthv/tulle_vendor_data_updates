@@ -6484,7 +6484,7 @@
       "report_source": "Brevo",
       "category": "Email & feedback",
       "name": "Welcome email subject: 'Your 3 free pricing PDFs are ready' vs 'Welcome to Tulle Together'",
-      "status": "live",
+      "status": "concluded",
       "framework_version": 2,
       "tier": "ux",
       "bucket": "onboarding",
@@ -6547,10 +6547,15 @@
         "stop_p": 0.1,
         "max_loss": 0.005
       },
-      "results": [],
-      "decision": "",
+      "results": [
+        {
+          "date": "2026-12-27",
+          "note": "Ended 02:54 UTC 12-28 (B share set to 0 in function 72). Original kept on the owner's call."
+        }
+      ],
+      "decision": "Owner call 2026-12-27: test ended, original subject 'Welcome to Tulle Together' kept. The 3-free-PDFs subject was ahead on clicks (4.0% against 3.1%), not proven; he moved that pitch to a separate next-day email.",
       "outcome": null,
-      "decided_on": null,
+      "decided_on": "2026-12-27",
       "owner": "owner",
       "launched_by": "T3 (owner yes 2026-11-25)",
       "exposure": {
@@ -7620,7 +7625,12 @@
         "tulletogether .claude/decisions_2026-12-21/run/signup-consent/STAGING_CHECK_SWITCH_ON_2026-12-24.md",
         "https://mixpanel.com/project/3963130/app/boards#id=11722684"
       ],
-      "results": [],
+      "results": [
+        {
+          "date": "2026-12-27",
+          "note": "Owner 12-27: the mobile number box stays unless sign-up is about 10 points lower for NEW visitors (by browser) at the 01-07 read; texting is planned within a month or two. Interim 12-27: behind on every count, none conclusive."
+        }
+      ],
       "stat_sig": "not computed",
       "decision": "",
       "outcome": null,
@@ -9640,6 +9650,26 @@
       ],
       "source": "manual",
       "ref": "OPEN_ITEMS 2026-12-28"
+    },
+    {
+      "date": "2026-12-28",
+      "what": "Price-test server feed switched on 06:22 UTC (Xano task 29, hourly): Mixpanel now gets server_plans_viewed and server_plan_purchased for all couples, backfilled to the test start 2026-12-26 05:00 UTC. The price-test board's viewer and buyer counts stop undercounting from this point; read the test from the server events.",
+      "affects": [
+        "EXP-2026-12-price-anchors",
+        "EXP-2027-01-phone-plans-layout"
+      ],
+      "source": "manual",
+      "ref": "OPEN_ITEMS 2026-12-28"
+    },
+    {
+      "date": "2026-12-27",
+      "what": "Plans page: a rating line ('4.6 out of 5 from N ratings') and shortened trust copy went to production about 04:47 UTC 12-28. Not tracked in Mixpanel yet.",
+      "affects": [
+        "EXP-2026-12-price-anchors",
+        "EXP-2027-01-phone-plans-layout"
+      ],
+      "source": "manual",
+      "ref": "OPEN_ITEMS 2026-12-27"
     }
   ]
 }
