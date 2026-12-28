@@ -163,10 +163,10 @@ def location_card(watcher, listing: dict, details: str, visible: list[dict]) -> 
         same = bool(m2) and m1.group(1, 2) == tuple(x for x in m2.group(1, 2)) and z1 == z2
         state = wp.STATES[st]
         state_same = old_state.strip().lower() in (state, st.lower())
-        if said and state not in said:
+        if same and state_same:
+            verdict = "match"                      # the file prints what we store, whatever the report says
+        elif said and state not in said:
             seen.append("• the report and the file point to different states")
-        elif same and state_same:
-            verdict = "match"
         else:
             verdict = "other"
             if not state_same:
