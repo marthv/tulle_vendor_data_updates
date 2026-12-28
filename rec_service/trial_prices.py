@@ -3,6 +3,7 @@ rely on the model. A 1-week buyer (owner 2026-12-27: "Keep it high level for the
 "Quote everything the reader finds") then gets a short summary, written by code from our reading of each shown venue's
 pricing PDF, and no estimated total (that is the Price Report). Access with no purchase on file, or a plan we could not
 read, gets no figure: only the line saying to open the PDF."""
+import re
 from concurrent.futures import ThreadPoolExecutor
 
 import free_mode
@@ -19,14 +20,36 @@ NO_TOTAL = "An estimated total for your date and guest count is not part of this
 NO_DATA = "I don't have any prices read from its pricing PDF. See the PDFs listed on its venue page."
 MAX_VENUES = 4
 _PEAK, _LOW = "_on_a_Peak_Season_Saturday", "_on_Lowest_Saturday"
+_PER = re.compile(r"\bper[\s-]*(?:person|guest|head|plate)\b|\bpp\b", re.I)
+SMALL_MINIMUM = 400       # at or under this a "minimum" not typed per person has no unit we can trust: left out
+# the model saying it cannot give a figure, which reads as a contradiction above the summary's figures
+_WHAT = r"\b(?:price|prices|pricing|fee|fees|figures?|costs?|rates?|numbers?|amounts?|total|quote)\b"
+_REFUSAL = re.compile(
+    r"\bI(?: am|['’]m)? ?(?:can(?:no|['’])t|can not|won['’]t|unable to|not able to)\s+(?:\w+\s+)?"
+    r"(?:give|share|show|quote|provide|tell|list|display|state|say|include)\b[^.!?]*" + _WHAT +
+    r"|\bI (?:don['’]t|do not) (?:currently )?have\b[^.!?]*" + _WHAT +
+    r"|" + _WHAT + r"[^.!?]*\b(?:isn['’]t|aren['’]t|is not|are not)\s+(?:something I (?:can|am able)|"
+    r"(?:available )?(?:for me|to me))", re.I)
+
+
+def _no_refusals(text):
+    lines = []
+    for line in str(text or "").split("\n"):
+        parts = re.split(r"(?<=[.!?])\s+", line)
+        kept = [p for p in parts if p.rstrip().endswith("?") or "price limit" in p or not _REFUSAL.search(p)]
+        if kept or not line.strip():
+            lines.append(" ".join(kept))
+    return "\n".join(lines).strip()
 
 
 def _clean(text):
     """(text without any sentence that carries a price, sentences removed)."""
     kept, removed = free_mode._sanitize_core(text)
+    ticket = free_trial.current()
+    own = ticket.own if ticket else ()
     lines = []
     for line in kept.split("\n"):
-        parts = [p for p in free_mode._sentences(line) if not free_trial._BARE.search(p)]
+        parts = [p for p in free_mode._sentences(line) if not free_mode.has_amount(p, own)]
         removed += len(free_mode._sentences(line)) - len(parts)
         lines.append(" ".join(parts))
     return "\n".join(lines).strip(), removed
@@ -86,6 +109,8 @@ def summary(name, details):
     spaces = (details or {}).get("spaces") or []
     newest = max((str(s.get("Pricing_Year") or "") for s in spaces), default="")
     spaces = [s for s in spaces if str(s.get("Pricing_Year") or "") in ("", newest)]   # no year stated is not "older"
+    if any(not s.get("Pricing_Year") for s in spaces):
+        newest = ""            # a figure from an undated space must not sit under another space's year
     lines = []
     fee = _span(_nums(spaces, "Venue_Fee" + _PEAK, "Venue_Fee" + _LOW))
     if fee:
@@ -93,8 +118,9 @@ def summary(name, details):
     head = _span(_nums(spaces, "Per_Person_Food_and_Beverage" + _PEAK, "Per_Person_Food_and_Beverage" + _LOW))
     mins = {True: [], False: []}          # a per-guest minimum is never said as a total, or the other way round
     for s in spaces:
-        per = str(s.get("FB_Spend_Min_Type") or "").strip().lower().startswith("per person")
-        mins[per] += _nums([s], "Food_and_Beverage_Min" + _PEAK, "Food_and_Beverage_Min" + _LOW)
+        per = bool(_PER.search(str(s.get("FB_Spend_Min_Type") or "")))
+        mins[per] += [v for v in _nums([s], "Food_and_Beverage_Min" + _PEAK, "Food_and_Beverage_Min" + _LOW)
+                      if per or v > SMALL_MINIMUM]
     food = ["%s per guest" % head] if head else []
     if mins[False]:
         food.append("minimum %s" % _span(mins[False]))
@@ -136,7 +162,10 @@ def _one(card):
     try:
         if not xano.listed_venue(card["vendor_id"]):
             return None
-        return summary(card.get("name") or "This venue", xano.venue_details(card["vendor_id"], with_amounts=True))
+        details = xano.venue_details(card["vendor_id"], with_amounts=True, with_currency=True)
+        if any(str(s.get("Currency") or "").strip().upper() not in ("", "USD") for s in (details or {}).get("spaces") or []):
+            return None            # our lines say "$": another currency gets the pointer only
+        return summary(card.get("name") or "This venue", details)
     except Exception as e:     # never fail an answer over this
         print("trial_prices: summary failed:", repr(e)[:160])
         return None
@@ -166,7 +195,10 @@ def pdf_only(result, summaries=False):
         out["widgets"] = free_mode.widgets(result["widgets"])
     n = _venues(result.get("cards") or [])
     found = _summaries(out.get("cards") or []) if summaries else []
-    if n or removed or had or found:
+    if any(priced for _, priced in found):
+        text = _no_refusals(text)
+    ticket = free_trial.current()
+    if n or removed or had or found or (ticket and ticket.cut):
         if found:
             block = "\n".join([HEAD + ":"] + [b for b, _ in found])
             check = CHECK + " " if any(priced for _, priced in found) else ""

@@ -36,7 +36,7 @@ def reader(monkeypatch):
     """The reader's data and table 11's visibility, per vendor id. Returns the knobs."""
     knobs = {"spaces": {}, "hidden": set(), "fail": set(), "asked": []}
 
-    def details(vid, with_amounts=False):
+    def details(vid, with_amounts=False, with_currency=False):
         knobs["asked"].append(vid)
         if vid in knobs["fail"]:
             raise RuntimeError("xano down")

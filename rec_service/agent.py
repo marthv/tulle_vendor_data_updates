@@ -1046,8 +1046,15 @@ def price_band(v):
     return None
 
 
-def _light_card(v):
-    band = price_band(v) if config.LIGHT_PRICE_BANDS else None
+def _bands_on():
+    """Price bands for a LIGHT card: REC_LIGHT_PRICE_BANDS, and never on a free-question answer for an account with
+    no price access, whatever that setting says."""
+    t = free_trial.current()
+    return config.LIGHT_PRICE_BANDS and not (t and not t.report)
+
+
+def _light_card(v, bands=None):
+    band = price_band(v) if (_bands_on() if bands is None else bands) else None
     out = {k: val for k, val in v.items()
            if k not in ("venue_fee_range", "food_minimum", "estimate_label", "estimate_total", "estimate_guests", "food_minimum_note")}
     if band:
@@ -1201,7 +1208,8 @@ def _florist_view(fp, level):
     if fp.get("min_spend"):
         out["has_minimum_spend"] = True
     tot = fp.get("typical_total")
-    if tot:
+    t = free_trial.current()
+    if tot and not (t and not t.report):
         lo, hi = _band_edges(tot)
         out["price_band"] = {"low": lo, "high": hi,
                              "label": "typical wedding florals about %s-%s" % (_band_k(lo), _band_k(hi))}
@@ -2043,6 +2051,8 @@ def run(token, user, paid, messages, profile_override=None, memory_notes=None, o
     # ("Anything under $10,000?") - each venue the search returns gets a verdict word worked out HERE from its pricing.
     bfit = None
     trial = bool(free_trial.current())     # read here: tool calls may run on threads that do not carry it
+    no_prices = trial and light            # a trial account without price access: no bands, no streamed draft
+    bands = config.LIGHT_PRICE_BANDS and not no_prices
     if config.FREE_BUDGET_FIT and light and not trial:
         _tgt = free_mode.budget_target(last_user, budget)
         if _tgt and budget_share.tie_of(_tgt, last_user)[0] == "category":
@@ -2359,7 +2369,7 @@ def run(token, user, paid, messages, profile_override=None, memory_notes=None, o
             if vd:
                 v = dict(v, budget_fit=vd)
             if light:
-                v = _light_card(v)
+                v = _light_card(v, bands)
             if v.get("vendor_id"):
                 seen[v["vendor_id"]] = v
                 if v["vendor_id"] not in searched:
@@ -2403,7 +2413,7 @@ def run(token, user, paid, messages, profile_override=None, memory_notes=None, o
                 out[_order[0]]["lowest_estimate_of_these"] = True
         for v in rest:                      # after the top 8, so "Show 3 more" keeps search order
             if v.get("vendor_id") and v["vendor_id"] not in seen:
-                extra[v["vendor_id"]] = _light_card(v) if light else v
+                extra[v["vendor_id"]] = _light_card(v, bands) if light else v
                 if v["vendor_id"] not in searched:
                     searched.append(v["vendor_id"])
         ids = [v["vendor_id"] for v in out if v.get("vendor_id")] + [v["vendor_id"] for v in rest if v.get("vendor_id")]
@@ -2487,7 +2497,7 @@ def run(token, user, paid, messages, profile_override=None, memory_notes=None, o
             back = []
             for v in hidden_matches[:3]:
                 c = card(v, None)
-                c = _light_card(c) if light else c
+                c = _light_card(c, bands) if light else c
                 if c.get("vendor_id"):
                     seen[c["vendor_id"]] = c
                     seen_again_ok.add(c["vendor_id"])
@@ -2703,7 +2713,7 @@ def run(token, user, paid, messages, profile_override=None, memory_notes=None, o
         if config.PHOTO_FIRST:   # a florist / planner the couple named that we don't list
             _note_unmatched(timing, keyword, last_user, r.get("vendors") or [], None)
         out = []
-        level = "free" if free else ("light" if light else "full")
+        level = "free" if (free or no_prices) else ("light" if light else "full")
         priced = cat == "Flowers" and any(_florist_view(v.get("florist_pricing"), level) for v in r["vendors"])
         for i, v in enumerate(r["vendors"]):
             card = _listing_card(v, level)
@@ -2792,7 +2802,7 @@ def run(token, user, paid, messages, profile_override=None, memory_notes=None, o
             if i < len(raws):
                 c = card(c, raws[i])
             if light:
-                c = _light_card(c)
+                c = _light_card(c, bands)
             seen[c["vendor_id"]] = c
             row = {k: c.get(k) for k in ("vendor_id", "name", "state", "address", "category", "venue_type",
                                          "max_capacity_seated", "venue_fee_range") if k in c}
@@ -3137,7 +3147,7 @@ def run(token, user, paid, messages, profile_override=None, memory_notes=None, o
                 if not vid:
                     continue
                 if vid not in seen:
-                    extra[vid] = _light_card(v) if light else v
+                    extra[vid] = _light_card(v, bands) if light else v
                 if vid not in searched:
                     searched.append(vid)
                 d["entry"]["ids"].append(vid)
@@ -3232,7 +3242,7 @@ def run(token, user, paid, messages, profile_override=None, memory_notes=None, o
             context += ("\nThe app itself adds, under your answer, what has been read from each shown venue's pricing PDF. "
                         "Still write no figure. Show every venue you talk about or compare as a card, keep your words "
                         "short, and never say you cannot share or do not have their prices.")
-        if config.LIGHT_PRICE_BANDS and not trial_plan.startswith("pdf_only"):
+        if bands and not trial_plan.startswith("pdf_only"):
             context += ("\nPRICE BANDS (this overrides 'no vendor figures' for bands only): each venue may carry a "
                         "price_band. You MAY quote a venue's price_band label exactly as written (e.g. \"about "
                         "$30K-$35K all-in for 125 guests, before tax and tip\") - at most one band per venue, never a "
@@ -3497,7 +3507,7 @@ def run(token, user, paid, messages, profile_override=None, memory_notes=None, o
              "router_ms": router.get("ms"), "router_cost_usd": router.get("cost_usd") or 0}
     # Streamed answer text (2026-10-31): only with a tracker to publish to, and never for a couple with no plan (free
     # mode redacts prices on the FINISHED answer; a half-written line could show one). Off = the call is unchanged.
-    stream_on = bool(config.STREAM_TEXT and progress is not None and not free)
+    stream_on = bool(config.STREAM_TEXT and progress is not None and not free and not no_prices)
     runner = client.beta.messages.tool_runner(
         **({"stream": True} if stream_on else {}),
         model=config.MODEL,
@@ -3654,7 +3664,7 @@ def run(token, user, paid, messages, profile_override=None, memory_notes=None, o
                 seen[vid] = _listing_card(c)
             elif c:
                 c = card(c, raw_pricing_or_none(c.get("vendor_id") or vid))   # kept vendor's id if vid was merged
-                seen[vid] = _light_card(c) if light else c
+                seen[vid] = _light_card(c, bands) if light else c
             if (c or {}).get("vendor_id") not in (None, vid):
                 merged_to.add(c["vendor_id"])
         if vid in seen and seen[vid].get("vendor_id") in merged_to and any(

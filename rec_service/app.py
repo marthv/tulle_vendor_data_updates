@@ -1010,6 +1010,7 @@ def _run_guarded(kind, token, user, messages, chat_id=0, prior_ids=(), active_fi
         _log_stopped(base, ev_kind, user, paid, access, usage)
         return _stopped(kind, paid, access, rows, feedback_given)
     redactions = None
+    result = free_trial.price_guard(result)     # before any sentence split can part a sign from its number
     if _detail(paid, access) == "free":   # price-free mode: price guard on text, cards and chips (code, not only the prompt)
         # REC_FREE_BUDGET_FIT: the three verdict phrases survive (only in a sentence with no figure at all).
         result = free_mode.sanitize_result(result, allow_verdicts=bool(usage.get("budget_fit")), v2=config.CORE_V2, planning=config.COST_TOOLS_IN_CHAT)
@@ -2398,6 +2399,10 @@ def chat_detail(chat_id: int, authorization: str = Header(None)):
     if not chat:
         raise HTTPException(404, "conversation not found")
     turns = xano.get_messages(chat["id"])
+    if free_trial.no_prices(user):   # trial: a stored turn goes through today's price removal again
+        own = free_trial.own_amounts(turns)
+        turns = [free_trial.strip_amounts(t, own, skip=trial_prices._ours) if t.get("role") == "assistant" else t
+                 for t in turns]
     if not xano.has_paid_access(user):   # e.g. a lapsed member's old chats: no prices once the plan ends
         turns = [dict(t, text=trial_prices.without_ours(t.get("text"))) if t.get("role") == "assistant"
                  and trial_prices.HEAD in str(t.get("text") or "") else t for t in turns]   # a 1-week summary goes whole

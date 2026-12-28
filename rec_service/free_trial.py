@@ -17,6 +17,7 @@ from fastapi import HTTPException
 
 import assistant_access
 import config
+import free_mode
 import guards
 import xano
 
@@ -39,6 +40,8 @@ class Ticket:
         self.price_limit = False     # no Price Report, and this chat carries a price limit (nobody checks it for them)
         self.event = None            # sent only once the counted row is saved
         self.done = self.counted = False
+        self.cut = False             # an amount was taken out of this answer
+        self.own = set()             # numbers the couple typed: theirs to hear back, never a venue's price
 
     def left(self):
         return max(0, limit() - self.used - (1 if self.counted else 0))
@@ -161,12 +164,25 @@ def pdf_only(user):
 def carry_limit(history):
     """A price limit said earlier in this chat still stands, so later answers in it admit it too."""
     t = _TICKET.get()
+    if t:
+        t.own |= own_amounts(history)
     if not t or t.report or t.auto:
         return
     for turn in history or ():
         said = str(turn.get("text") or turn.get("content") or "").strip()
         if turn.get("role") == "user" and not said.startswith(_AUTO_HEAD) and has_price_limit(said):
             t.price_limit = True
+
+
+def own_amounts(history):
+    return free_mode.own_amounts(str(t.get("text") or t.get("content") or "")
+                                 for t in history or () if t.get("role") == "user")
+
+
+def no_prices(user):
+    """A trial account with no price access: every plan here but the one that shows the Price Report."""
+    got = eligible(user)
+    return bool(got and got[1] != assistant_access.FOUR_WEEK)
 
 
 def is_open(user):
@@ -232,6 +248,7 @@ def question(user, text=""):
                                       free_trial={"left": 0, "limit": limit()}))
     ticket = Ticket(uid, used, auto, code, plan)
     ticket.price_limit = not ticket.report and not is_auto and has_price_limit(text)
+    ticket.own = free_mode.own_amounts([text])
     if is_auto:
         _take_uncounted(ticket)
     token = _TICKET.set(ticket)
@@ -352,11 +369,50 @@ def drop_forever_price_claims(text):
     return "\n".join(out).strip()
 
 
+PDF_HINT = "Open the pricing PDF to see this venue's prices."
+
+
+def strip_amounts(result, own=(), skip=None):
+    """The answer (or stored turn) without any amount of money in its text, card lines and chips. skip(paragraph):
+    a paragraph the code wrote itself, left as it is. Unchanged input comes back unchanged."""
+    out, removed, paras = dict(result), 0, []
+    for p in str(result.get("text") or "").split("\n\n"):
+        if skip and skip(p):
+            paras.append(p)
+            continue
+        kept, n = free_mode.drop_amounts(p, own)
+        removed += n
+        if kept or not n:
+            paras.append(kept)
+    if removed:
+        text = "\n\n".join(paras).strip()
+        out["text"] = text or ("Here's what I found." if result.get("cards") else PDF_HINT)
+    for key in ("cards", "more_cards"):
+        if result.get(key):
+            out[key] = [dict(c, **{f: ("" if f == "reason" else free_mode.drop_amounts(c[f], own)[0])
+                                   for f in ("reason", "description") if c.get(f) and free_mode.has_amount(c[f], own)})
+                        for c in result[key]]
+    if result.get("chips"):
+        out["chips"] = [c for c in result["chips"] if not free_mode.has_amount(c, own)]
+    return out
+
+
+def price_guard(result):
+    """A trial answer for an account with no price access: no amount in any form. Everyone else: as it is."""
+    t = _TICKET.get()
+    if not t or t.report:
+        return result
+    out = strip_amounts(result, t.own)
+    t.cut = t.cut or out.get("text") != result.get("text")   # trial_prices still owes this answer its PDF pointer
+    return out
+
+
 def answer_filters(result):
     """The trial's last pass over a finished answer (text and card lines), after the price-free guard."""
     t = _TICKET.get()
     if not t:
         return result
+    result = price_guard(result)
     def clean(s):
         if not t.report:                  # no Price Report: no computed verdict against their budget
             s = drop_budget_claims(s)

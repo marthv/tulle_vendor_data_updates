@@ -259,6 +259,147 @@ def sanitize_text_v2(text, allow_verdicts=False):
     return core_v2f.upsell_after_answer(clean), removed
 
 
+# ---------------------------------------------------------------- free-question trial: every form an amount takes
+# Used only for a trial account with no price access (free_trial.no_prices), on top of the guard above. Any sentence,
+# card reason or chip holding an amount goes. Guest counts, capacities, years, dates, distances, times and
+# percentages are not amounts (the guard above has its own, older percent rule).
+
+_ONES = (r"(?:one|two|three|four|five|six|seven|eight|nine|ten|eleven|twelve|thirteen|fourteen|fifteen|sixteen|seventeen|"
+         r"eighteen|nineteen)")
+_TENS = r"(?:twenty|thirty|forty|fifty|sixty|seventy|eighty|ninety)"
+_BIG = r"(?:thirteen|fourteen|fifteen|sixteen|seventeen|eighteen|nineteen|%s(?:[- ]%s)?)" % (_TENS, _ONES)
+_NUMW = r"(?:%s|%s|a few|few|a couple(?: of)?|couple of|several|half a|a)" % (_TENS, _ONES)
+_NUM = r"(?:\d[\d,.]*|%s)" % _NUMW
+_UNIT = (r"(?:guests?|people|persons?|ppl|seats?|seated|standing|attendees|couples?|reviews?|ratings?|photos?|images?|"
+         r"miles?|mi|km|kilomet\w*|met(?:er|re)s?|minutes?|mins?|hours?|hrs?|feet|foot|ft|sq|sqft|square|acres?|"
+         r"years?|yrs?|days?|weeks?|months?|rooms?|suites?|vehicles?|cars?|spaces?|chairs?|tables?|venues?|weddings?|"
+         r"pdfs?|photographers?|vendors?|steps|floors?|capacity)\b")
+# what may stand between a number and the unit that makes it ordinary: "1,500 to 2,000 seated guests"
+_TO_UNIT = re.compile(r"\+?(?:\s*(?:-|–|—|to|and|or)\s*%s(?:[- ]%s)?(?:\s*(?:thousand|hundred))?)?\+?[\s-]*(?:of\s+)?"
+                      r"(?:(?:seated|standing|total|wedding)\s+)?%s" % (_NUM, _NUMW, _UNIT), re.I)
+_COUNTED = re.compile(r"(?:\bguests?(?: count| minimum| maximum| capacity| list)?|\bcapacity|\bseats?|\bholds?|"
+                      r"\baccommodates?|\bzip(?: code)?|\broute|\bhighway|\bsuite|\bestablished|\bsince)"
+                      r"(?:\s+(?:is|of|at|up to|about|around))*\s*:?\s*$", re.I)
+_MONTH = (r"(?:January|February|March|April|May|June|July|August|September|October|November|December|"
+          r"Jan|Feb|Mar|Apr|Jun|Jul|Aug|Sept?|Oct|Nov|Dec)")
+_DATES = re.compile(r"\b%s\.? \d{1,2}(?:st|nd|rd|th)?,? (?:19|20)\d\d\b|\b\d{1,2}/\d{1,2}/\d{2,4}\b|"
+                    r"\b(?:19|20)\d\d-\d\d-\d\d\b" % _MONTH)
+_PRICE_NEAR = re.compile(r"\b(?:fees?|costs?|costing|prices?|priced|pricing|rates?|rents?|renting|rentals?|charges?|"
+                         r"charged|deposit|minimum|packages?|starts?|starting|totals?|quotes?|quoted|runs?|pay|pays|"
+                         r"paying|spend|budget|per (?:guest|person|head|plate|hour)|a head|goes for)\b", re.I)
+_PRICE_LEAD = re.compile(r"(?:\b(?:fees?|costs?|price|rate|rent|rental|charges?|deposit|minimum|total)\s*"
+                         r"(?:(?:is|are|of|at|from|starts at|starting at|runs|:)\s*)|\b(?:starts at|starting at|goes for|"
+                         r"costs|you pay|you'd pay)\s+)(?:(?:about|around|just|only|roughly|from|approx\.?)\s+)?$", re.I)
+_RANGE_LEAD = re.compile(r"\b(?:up to|between|from|around|about|roughly|closer to|nearly|over|under|approx\.?|is|are|just|only|for|"
+                         r"comes? (?:to|in at))\s+$", re.I)
+_YEAR_AFTER = re.compile(r"\s*(?:season|wedding|pricing|prices?|rates?|dates?|calendar)\b", re.I)
+_PER_AFTER = re.compile(r"\s*(?:\+\+\s*)?(?:(?:per|each|a|an)[- ](?:guest|person|head|plate|hour|chair set)\b|"
+                        r"/\s?(?:guest|person|head|pp|hr|hour)\b|pp\b|for each\b)", re.I)
+_DIGITS_ANY = re.compile(r"(?<![\w.,/#])(?<!\d:)\d{1,3}(?:,\d{3})+(?![\d,])|(?<![\w.,/#])(?<!\d:)\d+(?:\.\d+)?(?![\d:])")
+_PLAIN_AMOUNT = re.compile(
+    r"[$€£¥₹]\s?\d|\d\s?[$€£]"                                          # $9  9,800$
+    r"|\b(?:usd|eur|gbp|cad|aud|nzd|chf)\s?\d"                          # USD 9,800
+    r"|\b\d[\d,.]*[- ]?(?:k|grand|dollars?|euros?|pounds? sterling|bucks|usd|eur|gbp|cad|aud|nzd|chf)\b"
+    r"|\b%s[- ](?:dollars?|euros?|bucks)\b"
+    r"|\b(?:three|four|five|six)[- ]figures?\b" % _NUMW, re.I)
+_SPELLED = re.compile(r"\b(?:%s[- ](?:and[- ])?){0,3}(?:%s|\d[\d.]*)[- ](thousand|grand|hundred)s?\b" % (_NUMW, _NUMW), re.I)
+_SPELLED_SMALL = re.compile(r"\b%s\b" % _BIG, re.I)
+
+
+def _probe(text):
+    """The text as a reader sees it: no markdown marks or tags, no line break between a sign and its number."""
+    t = re.sub(r"</?[A-Za-z][^>]*>", "", str(text or ""))
+    t = re.sub(r"[*_~`]+", "", t).replace("\xa0", " ")
+    return re.sub(r"\s+", " ", t).strip()
+
+
+def join_signs(text):
+    """"$\n9,800" / "$**9,800" -> "$9,800", so the sentence split cannot part a sign from its number."""
+    return re.sub(r"([$€£]|\b(?:USD|EUR|GBP)\b)[\s*_~`]*(?=\d)", r"\1", str(text or ""))
+
+
+def own_amounts(texts):
+    """The numbers the couple typed themselves ("30,000", "30k")."""
+    out = set()
+    for text in texts or ():
+        for m in re.finditer(r"(\d[\d,]*(?:\.\d+)?)\s?(k\b|thousand|grand)?", str(text or ""), re.I):
+            try:
+                n = float(m.group(1).replace(",", ""))
+            except ValueError:
+                continue
+            out.add(n * 1000 if m.group(2) else n)
+    return out
+
+
+def _without_own(text, own):
+    """Their own number, said as their budget, is not a venue's price."""
+    def mask(m):
+        n = float(m.group("n").replace(",", "")) * (1000 if m.group("k") else 1)
+        return "your budget" if n in own else m.group(0)
+    num = r"\$?(?P<n>\d[\d,]*(?:\.\d+)?)\s?(?P<k>k\b|thousand\b|grand\b)?"
+    for pat in (r"\b(?:your|our) (?:\w+ )?budget (?:of |is |at |around |about |: ?)?%s(?![\d,])" % num,
+                r"\b(?:your|the|a|our) %s (?:\w+ )?budget\b" % num):
+        text = re.sub(pat, mask, text, flags=re.I)
+    return text
+
+
+def has_amount(text, own=()):
+    """True when the text states an amount of money in any form."""
+    t = _probe(text)
+    if not t:
+        return False
+    if own:
+        t = _without_own(t, own)
+    t = _DATES.sub(" a date ", t)
+    if _PLAIN_AMOUNT.search(t):
+        return True
+    priced = bool(_PRICE_NEAR.search(t))
+    for m in _SPELLED.finditer(t):
+        if m.group(1).lower() == "grand" and not re.match(r"\s*(?:$|[.,;:!?)-]|for\b|to\b|per\b|a head\b|and\b|or\b|on\b|in\b)",
+                                                          t[m.end():], re.I):
+            continue                                                    # "one grand ballroom"
+        if m.group(1).lower() == "hundred" and not priced:
+            continue
+        if not _TO_UNIT.match(t, m.end()):
+            return True
+    for m in _SPELLED_SMALL.finditer(t):
+        if not _TO_UNIT.match(t, m.end()) and (_PER_AFTER.match(t, m.end()) or _PRICE_LEAD.search(t[:m.start()])):
+            return True
+    for m in _DIGITS_ANY.finditer(t):
+        raw, before, after = m.group(0), t[:m.start()], t[m.end():]
+        if re.match(r"\s?(?:%|percent\b|per ?cent\b|(?:am|pm)\b|a\.m\b|p\.m\b|o'clock|(?:st|nd|rd|th)\b)", after, re.I):
+            continue
+        if _TO_UNIT.match(t, m.end()) or _COUNTED.search(before):
+            continue
+        if "," in raw:
+            return True
+        digits = len(raw.split(".")[0])
+        if _PER_AFTER.match(t, m.end()) and digits >= 2:
+            return True
+        lead = bool(_PRICE_LEAD.search(before))
+        if digits >= 4:
+            if re.fullmatch(r"(?:19|20)\d\d", raw) and (not lead or _YEAR_AFTER.match(after)):
+                continue                                                # a year
+            if priced or _RANGE_LEAD.search(before) or not re.search(r"[A-Za-z]", before + after):
+                return True
+        elif digits >= 2 and lead:
+            return True
+    return False
+
+
+def drop_amounts(text, own=()):
+    """(text, removed): the text without any sentence that states an amount. Line breaks are kept."""
+    lines, removed = [], 0
+    for line in join_signs(text).split("\n"):
+        parts = [p for p in re.split(r"(?<=[.!?])(?<!approx\.)(?<!est\.)(?<!avg\.)(?<!min\.)\s+", line) if p.strip()]
+        kept = [p for p in parts if not has_amount(p, own)]
+        removed += len(parts) - len(kept)
+        if kept or not parts:
+            lines.append(" ".join(kept) if len(kept) < len(parts) else line)
+    out = "\n".join(lines)
+    return (re.sub(r"\n{3,}", "\n\n", out).strip() if removed else out), removed
+
+
 # ---------------------------------------------------------------- cards
 
 # Everything a free card may carry. Anything else (venue_fee_range, food_minimum, at_a_glance, price_from,

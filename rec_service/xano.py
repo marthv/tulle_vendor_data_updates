@@ -1285,7 +1285,7 @@ def hidden_pdf_ids(vendor_id, pdf_ids):
     return hidden
 
 
-def venue_details(vendor_id, with_amounts):
+def venue_details(vendor_id, with_amounts, with_currency=False):
     """Facts we already extracted but the PI panel doesn't show: per-space menu/bar per person, off-peak
     (lowest Saturday) prices, peak months, other fees, preferred vendors, outdoor ceremony space - from
     table 36 (latest extraction per PDF) - plus Google rating/reviews from table 11's google_data_cache.
@@ -1314,6 +1314,8 @@ def venue_details(vendor_id, with_amounts):
     spaces = []
     for r in list(latest.values())[:6]:
         sp = {"space": r.get("Venue_Space_Name") or ""}
+        if with_currency and r.get("Currency"):     # table 36 holds it for non-USD readings only
+            sp["Currency"] = r["Currency"]
         for f in plain:
             if r.get(f) not in (None, "", 0):
                 sp[f] = r[f]
