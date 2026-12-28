@@ -398,7 +398,7 @@ EXEMPT = {  # the couple's own data / bookkeeping: no Assistant answer text, no 
     "/rec/answer-feedback", "/rec/plan", "/rec/plan/add", "/rec/plan/remove", "/rec/wedding", "/rec/wedding/book",
     "/rec/wedding/unbook", "/rec/wedding/item", "/rec/event",
     # not Assistant routes
-    "/health", "/openapi.json", "/docs", "/docs/oauth2-redirect", "/redoc"}
+    "/rec/screen", "/health", "/openapi.json", "/docs", "/docs/oauth2-redirect", "/redoc"}
 # Connector tools: every one must go through mcp_server._run (which asks assistant_access.verdict).
 MCP_TOOLS = {"get_my_wedding", "get_my_profile", "list_saved_vendors", "find_vendor", "budget_status"}
 

@@ -43,6 +43,7 @@ Conversations live in Xano rec_chats (42) / rec_messages (43); durable notes the
 about the couple live in rec_memory (80) and are fed into every later conversation.
 """
 from typing import Optional
+import contextvars
 import datetime as dt
 import copy
 import json
@@ -52,7 +53,7 @@ import threading
 
 from concurrent.futures import ThreadPoolExecutor
 
-from fastapi import BackgroundTasks, FastAPI, Header, HTTPException
+from fastapi import BackgroundTasks, FastAPI, Header, HTTPException, Response
 from fastapi.middleware.cors import CORSMiddleware
 from pydantic import BaseModel, Field, field_validator
 
@@ -122,7 +123,8 @@ def _start_service_prices_warm():
 # Every request still needs a valid user token; CORS only decides which pages may call us.
 app.add_middleware(CORSMiddleware, allow_origins=config.ALLOWED_ORIGINS,
                    allow_origin_regex=r"https://([a-z0-9-]+\.)*weweb(-preview)?\.(io|app)",
-                   allow_methods=["GET", "POST"], allow_headers=["Authorization", "Content-Type"])
+                   allow_methods=["GET", "POST"], allow_headers=["Authorization", "Content-Type"],
+                   max_age=7200)   # the browser's "may I call you?" round trip is kept 2 h (Chrome's cap), not 10 min
 
 
 
@@ -177,6 +179,22 @@ OPENING_ASK = ("Recommend 3 venues for us based on our profile, and tell us the 
                "for where we are in planning.")
 HISTORY_TURNS = 8
 _POOL = ThreadPoolExecutor(max_workers=8)
+_STATUS_POOL = ThreadPoolExecutor(max_workers=24)   # page-load and pre-answer reads: never queued behind answers in _POOL
+_REQUEST_T0 = contextvars.ContextVar("rec_request_t0", default=None)
+
+
+def _read(fn, *args, timings=None, name=""):
+    """Start one Xano read on _STATUS_POOL, with the request's context (surface, photo-first and the like)."""
+    ctx = contextvars.copy_context()
+
+    def run():
+        t = time.time()
+        try:
+            return ctx.run(fn, *args)
+        finally:
+            if timings is not None:
+                timings[name] = int((time.time() - t) * 1000)
+    return _STATUS_POOL.submit(run)
 
 
 def _save_counted(row):
@@ -872,7 +890,7 @@ def _counters(kind, paid, rows, counted_free, feedback_given, access=True, spent
                           c["free_refines_left"], guards.free_feedback_required(paid, used, feedback_given), used))
     t = free_trial.current()
     if t:
-        c.update(free_trial.page_fields(t.left()))
+        c.update(free_trial.page_fields(t.left(), t.uid))
     return c
 
 
@@ -909,6 +927,19 @@ def _free_views(user):
         return int(user.get("FreeViewsRemaining"))
     except (TypeError, ValueError):
         return 0
+
+
+def _wait_props(t_model, tracker):
+    """Where a couple's wait goes outside the model (2026-12-28): server time before the model started, and when the
+    first streamed words were ready for the page to fetch. Both from the request's arrival; absent when not known."""
+    t0 = _REQUEST_T0.get()
+    if not t0:
+        return {}
+    out = {"pre_model_ms": int((t_model - t0) * 1000)}
+    at = getattr(tracker, "first_text_at", None) if tracker else None
+    if isinstance(at, float):
+        out["first_text_ms"] = int((at - t0) * 1000)
+    return out
 
 
 def _run_guarded(kind, token, user, messages, chat_id=0, prior_ids=(), active_filters=None, tracker=None,
@@ -986,6 +1017,7 @@ def _run_guarded(kind, token, user, messages, chat_id=0, prior_ids=(), active_fi
             inflight = opening_reuse.INFLIGHT.begin(user["id"], reuse_fp)
         # Detail: full members get figures; a non-member with a plan gets fit, not numbers ("light"); no plan at
         # all gets no price of any kind ("free", 2026-10-14).
+        t_model = time.time()
         result, usage = agent.run(token, user, access, messages, memory_notes=notes, user_context=user_context,
                                   detail=_detail(paid, access),
                                   prior_vendor_ids=prior_ids, active_filters=active_filters,
@@ -1067,6 +1099,7 @@ def _run_guarded(kind, token, user, messages, chat_id=0, prior_ids=(), active_fi
         "upsell_prompt": upsell.REASON if price_q else "", "profile_questions": [q["id"] for q in qs],
         "profile_answers_saved": len(saved_lines or ()),
         "reused": False,   # opening reuse (2026-10-27): true only on _reused_opening's event
+        **_wait_props(t_model, tracker),
         "free_refines_left": guards.free_refines_left(paid, used, feedback_given), "model": usage["model"],
         # Per-step timing (2026-10-16 speed pass): where the wait goes.
         "prefetch_ms": usage.get("prefetch_ms"), "model_turns": len(usage.get("turns") or []),
@@ -2087,11 +2120,13 @@ def _save_profile_answers(user, pending, text):
     return answers, [n["note"] for n in added if n.get("note")]
 
 
-def _refine_in_chat(token, user, chat, text, background, tracker=None, quote=None, fit_chip=False, voice=None):
+def _refine_in_chat(token, user, chat, text, background, tracker=None, quote=None, fit_chip=False, voice=None,
+                    history=None):
     """One typed question inside a stored conversation: server-held history in, both turns saved after."""
     _chat_used(chat.get("id") if isinstance(chat, dict) else chat)
     t0 = time.time()
-    history = xano.get_messages(chat["id"])
+    if history is None:
+        history = xano.get_messages(chat["id"])
     free_trial.carry_limit(history)
     pending = _pending_questions(history)
     answered, lines = _save_profile_answers(user, pending, text) if pending else ({}, [])
@@ -2176,6 +2211,7 @@ def _recent_chat(user_id):
 
 @app.post("/rec/refine")
 def refine(body: RefineBody, background: BackgroundTasks, authorization: str = Header(None)):
+    _REQUEST_T0.set(time.time())
     token, user = _auth(authorization)
     try:
         with free_trial.question(user, body.message):
@@ -2291,6 +2327,8 @@ def _refine(token, user, body, background, tracker):
                     msgs[-1] = Turn(role="user", content=new)
                 body = body.model_copy(update={"message": new, "messages": msgs})
     if body.chat_id:
+        # the history is read beside the ownership check, and used only if that check passes
+        f_history = _read(xano.get_messages, body.chat_id)
         chat = xano.get_chat(user["id"], body.chat_id)
         if not chat:
             raise HTTPException(404, "conversation not found")
@@ -2298,7 +2336,7 @@ def _refine(token, user, body, background, tracker):
         if not text:
             raise HTTPException(400, "message required")
         return _refine_in_chat(token, user, chat, text, background, tracker, quote=body.quote, fit_chip=body.ctx_arm == "context",
-                               voice=_voice_of(body))
+                               voice=_voice_of(body), history=f_history.result())
     # No chat_id (the page asks before any opening has created a conversation). Until 2026-10-12 this ran
     # statelessly and saved nothing: user 827's 3 rated questions were lost and each one started from scratch,
     # so a state named in one question was forgotten by the next. Now: continue the user's conversation from
@@ -4047,24 +4085,52 @@ def planner_event(body: EventBody, authorization: str = Header(None)):
     return {"ok": True}
 
 
+@app.get("/rec/screen")
+def screen(response: Response, u: str = ""):
+    """Before sign-in is checked: should the page draw the free-question screen for this account id, and which half
+    (free_trial.screen). Reads nothing from Xano; never cached. It opens nothing: every question is still decided from the
+    signed-in account."""
+    response.headers["Cache-Control"] = "no-store"
+    return free_trial.screen(u[:12])
+
+
 @app.get("/rec/status")
 def status(authorization: str = Header(None)):
+    t0 = time.time()
     _, user = _auth(authorization)
+    ms = {"auth": int((time.time() - t0) * 1000)}
     paid = xano.beta_member(user)
     access = xano.has_paid_access(user)
-    rows = xano.user_usage(user["id"])
-    fb = _feedback_given(user["id"]) if paid or not config.FOREVER_ONLY else True
+    # The reads run together, each once (they ran one after another: 4.4 to 6.8 s measured 2026-12-28).
+    f_rows = _read(xano.user_usage, user["id"], timings=ms, name="usage")
+    f_fb = _read(_feedback_given, user["id"], timings=ms, name="feedback") if paid or not config.FOREVER_ONLY else None
+    f_mem = _read(_memory_row, user["id"], timings=ms, name="memory")
+    f_pick = _read(_pick_status, user, timings=ms, name="pick")
+    f_cat = (_read(_saved_by_category, user, timings=ms, name="saved")
+             if config.COMPARE_ANY_CATEGORY and compare.arm(user.get("id")) == "compare" else None)
+    # Only warms assistant_access's own cache (the payment log); what it answers is asked again below.
+    f_access = _read(assistant_access.verdict, user, timings=ms, name="access")
+    rows = f_rows.result()
+    fb = f_fb.result() if f_fb else True
+    memory = f_mem.result()
+    pick = f_pick.result()
+    by_category = f_cat.result() if f_cat else None
+    try:
+        f_access.result()
+    except Exception as e:      # the real check below decides, exactly as without the warm-up
+        print("status access warm-up:", repr(e)[:160])
     beta_left = guards.beta_questions_left(paid, rows, fb)
     free_left = guards.free_refines_left(paid, rows, fb)
     forever_left = guards.forever_left_today(paid, rows, xano.today())
-    return {"paid": paid, "has_access": access, "upsell": "forever", "forever": xano.has_forever(user),
+    out = {"paid": paid, "has_access": access, "upsell": "forever", "forever": xano.has_forever(user),
             "beta_questions_left": beta_left, "beta_feedback_after": config.BETA_FEEDBACK_AFTER,
             "forever_only": config.FOREVER_ONLY, "free_mode": not config.FOREVER_ONLY,
             "forever_left_today": forever_left,
             "forever_daily_limit": config.PAID_DAILY_REFINES, "free_limit": config.FREE_REFINES, "free_refines_left": free_left,
             **_tier_fields(paid, access, fb, beta_left, forever_left, free_left,
                            guards.free_feedback_required(paid, rows, fb), rows),
-            "enabled": not config.KILL_SWITCH, "memory_notes": _memory_notes(user["id"]),
+            "enabled": not config.KILL_SWITCH,
+            "memory_notes": [n.get("note") for n in memory.get("notes") or [] if n.get("note")],
             "cost_tools_in_chat": config.COST_TOOLS_IN_CHAT,
             # Railway search rollout (2026-10-26): this user's stable bucket, so the split can be checked live.
             "search_arm": railway_search.arm(user.get("id")), "railway_search_pct": config.RAILWAY_SEARCH_PCT,
@@ -4077,20 +4143,22 @@ def status(authorization: str = Header(None)):
             # Whole-wedding proposal (2026-11-15): true = this account is assigned; the page shows "Plan my wedding".
             "whole_wedding": whole_wedding.assigned(user.get("id")), "ww_arm": whole_wedding.arm(user.get("id")),
             # Side-by-side compare (2026-11-22): "compare" shows the button; "control" = the test's other half; "off".
-            "compare_arm": compare.arm(user.get("id")), **_pick_status(user),
+            "compare_arm": compare.arm(user.get("id")), **pick,
             # Venue card lines (2026-11-25). Totals only for couples entitled to the venue page's figures (ep230's own rule): a
             # 1-week card can carry a total when REC_BETA_AUDIENCE is "paid".
             "card_facts": config.on_for(config.CARD_FACTS, user.get("id")),
             "card_totals": bool(paid and xano.pi_entitled(user) and config.on_for(config.CARD_TOTALS, user.get("id"))),
-            "prefs_asked": prefs.asked(_memory_row(user["id"]).get("notes") or []),
+            "prefs_asked": prefs.asked(memory.get("notes") or []),
             # Photo-first Assistant + compare in any category (2026-11-26): keys present only when the switch is on.
             **({"photo_first": True} if photo_first.on(user) else {}),
             # Photo-first 50/50 (2026-11-27): this account's arm, 'photo_first' | 'control' | 'off' (switch off or pct 0).
             "photo_first_arm": photo_first.arm(user.get("id")),
-            **({"compare_any_category": True, "saved_by_category": _saved_by_category(user)}
+            **({"compare_any_category": True, "saved_by_category": by_category}
                if config.COMPARE_ANY_CATEGORY and compare.arm(user.get("id")) == "compare" else {}),
             # REC_ASSISTANT_FOREVER_ONLY (2026-12-13): keys present only while the switch is on; the page reads assistant_locked.
-            **assistant_access.status_keys(user), **free_trial.status_override(user)}
+            **assistant_access.status_keys(user), **free_trial.status_override(user, usage=rows)}
+    print("status_timing total=%d %s" % (int((time.time() - t0) * 1000), " ".join("%s=%d" % kv for kv in sorted(ms.items()))))
+    return out
 
 
 def _saved_by_category(user):

@@ -88,6 +88,7 @@ class Tracker:
 
     def __init__(self, entry):
         self._e = entry
+        self.first_text_at = None      # time.time() of the first streamed words (timing only)
 
     def set(self, label):
         """Show a new label; step goes up only when the label actually changes."""
@@ -104,6 +105,8 @@ class Tracker:
         with _lock:
             if self._e["state"] == "running":
                 self._e["text"] = (partial or "")[:TEXT_MAX]
+                if partial and self.first_text_at is None:
+                    self.first_text_at = time.time()
 
     def cancelled(self):
         with _lock:

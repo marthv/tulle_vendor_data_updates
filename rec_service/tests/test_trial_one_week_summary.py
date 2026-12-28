@@ -93,9 +93,10 @@ def test_one_week_gets_the_summary_and_the_pointer(account, reader, monkeypatch)
     out = model_answer(monkeypatch, account(ONE_WEEK))
     text = out["text"]
     for want in ("Alder Hall", "2027 pricing", "$3,900 to $8,400", "$120 per guest", "minimum $9,000",
-                 "$75 per guest", "$38 per guest", "$900", "22%", "minimum 80", "up to 200", "semi-inclusive",
-                 "Open pricing PDF"):
+                 "$900", "minimum 80", "up to 200", "semi-inclusive", "Open pricing PDF"):
         assert want in text, (want, text)
+    for cut in ("$75", "$38", "22%", "service charge", "menu $", "Menu $", "bar $", "Bar $"):   # left to the PDF
+        assert cut not in text, (cut, text)
     assert text.index("Open pricing PDF") < text.index("Want more like it?")
 
 

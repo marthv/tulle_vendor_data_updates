@@ -44,7 +44,7 @@ class Ticket:
         self.own = set()             # numbers the couple typed: theirs to hear back, never a venue's price
 
     def left(self):
-        return max(0, limit() - self.used - (1 if self.counted else 0))
+        return max(0, limit(self.uid) - self.used - (1 if self.counted else 0))
 
 
     @property
@@ -67,26 +67,47 @@ PDF_PLANS = (assistant_access.ONE_WEEK, assistant_access.NO_PURCHASE, assistant_
 SHORT_PLANS = (assistant_access.FOUR_WEEK,) + PDF_PLANS
 
 
-def limit():
-    return max(0, config.ASSISTANT_FREE_QUESTIONS)
+def _preview(uid):
+    """A listed test account (REC_ASSISTANT_FREE_PREVIEW_IDS): covered while the switch is off, and only that account."""
+    try:
+        return int(uid) in config.ASSISTANT_FREE_PREVIEW_IDS
+    except (TypeError, ValueError):
+        return False
+
+
+def limit(uid):
+    """Free questions for this account. No account given = 0, so a call that forgets the account opens nothing."""
+    if uid is None:
+        return 0
+    on = max(0, config.ASSISTANT_FREE_QUESTIONS)
+    return on or (PREVIEW_QUESTIONS if _preview(uid) else 0)
 
 
 # The experiment's two halves (owner 2026-12-27: half, logged, trackable). The half comes from the account id alone
 # (split), so it survives a restart and a purchase. While the switch is on every server event carries it: who was
 # actually in the test is decided by the exposure events, never by having the property. _ARMS is for the page's tag.
 ARM_TEST, ARM_HOLDOUT, ARM_PROP = "free3", "holdout", "free_q_arm"
+ARM_PREVIEW = "preview"       # a listed test account: behaves as the test half, and reports leave it out
+PREVIEW_QUESTIONS = 3
 _ARMS = {}
 
 
 def split(uid):
+    if _preview(uid):
+        return ARM_TEST
     n = int(hashlib.sha256(("assistant-free-3:%d" % int(uid)).encode()).hexdigest(), 16) % 100
     return ARM_TEST if n < config.ASSISTANT_FREE_QUESTIONS_PCT else ARM_HOLDOUT
 
 
+def _label(uid):
+    """The half as written on events: a listed test account is its own label, so it is never counted as the test."""
+    return ARM_PREVIEW if _preview(uid) else split(uid)
+
+
 def arm_of(uid):
-    """'free3' | 'holdout' for an account seen as part of the test since the switch went on, else ''."""
+    """'free3' | 'holdout' | 'preview' for an account seen as part of the test since the switch went on, else ''."""
     try:
-        return _ARMS.get(int(uid), "") if limit() else ""
+        return _ARMS.get(int(uid), "") if limit(uid) else ""
     except (TypeError, ValueError):
         return ""
 
@@ -94,14 +115,14 @@ def arm_of(uid):
 def event_arm(uid):
     """The half stamped on an event: from the account id alone, so a buyer keeps it after a restart. '' = switch off."""
     try:
-        return split(uid) if limit() else ""
+        return _label(uid) if limit(uid) else ""
     except (TypeError, ValueError):
         return ""
 
 
 def _enrolled(user):
     """(refusal code, plan label, arm) for an account in the experiment (either half), else None."""
-    if not limit() or xano.has_forever(user) or user.get(assistant_access.VENDOR_FLAG_FIELD) is True:
+    if not limit(user.get("id")) or xano.has_forever(user) or user.get(assistant_access.VENDOR_FLAG_FIELD) is True:
         return None
     try:
         uid = int(user.get("id"))
@@ -110,7 +131,8 @@ def _enrolled(user):
     ok, code = assistant_access.verdict(user)
     if ok or code not in (assistant_access.MEMBERS_ONLY, assistant_access.REASON):
         return None
-    half = _ARMS[uid] = split(uid)
+    half = split(uid)
+    _ARMS[uid] = _label(uid)
     if xano.has_paid_access(user):
         return code, assistant_access.current_plan(user), half
     return code, ("lapsed_plan" if user.get("date_until_access") else "free"), half
@@ -122,22 +144,23 @@ def eligible(user):
     return got[:2] if got and got[2] == ARM_TEST else None
 
 
-def _tally(uid):
-    """(counted questions, auto messages) from the usage rows and this process. Raises when the rows cannot be read."""
-    rows = [r for r in xano.user_usage(uid) if r.get("status") == "ok"]
+def _tally(uid, usage=None):
+    """(counted questions, auto messages) from the usage rows and this process. Raises when the rows cannot be read.
+    usage: this request's rows, already read."""
+    rows = [r for r in (xano.user_usage(uid) if usage is None else usage) if r.get("status") == "ok"]
     asked = sum(1 for r in rows if r.get("kind") == KIND
                 and str(r.get("tools") or "") not in guards.FREE_CLARIFY_TOOLS_DYM)
     auto = sum(1 for r in rows if r.get("kind") == AUTO_KIND)
     return max(asked, _TOTAL.get(uid, 0)), max(auto, _AUTO.get(uid, 0))
 
 
-def _peek(user):
+def _peek(user, usage=None):
     """(code, plan, used) or None (not covered, or the count is unreadable = no free question)."""
     got = eligible(user)
     if not got:
         return None
     try:
-        used = _tally(int(user["id"]))[0]
+        used = _tally(int(user["id"]), usage)[0]
     except Exception as e:
         print("free_trial: count unreadable:", repr(e)[:160])
         return None
@@ -188,7 +211,7 @@ def no_prices(user):
 def is_open(user):
     """Questions remain (read routes stay usable and the page must not be told it is locked)."""
     got = _peek(user)
-    return bool(got and got[2] < limit())
+    return bool(got and got[2] < limit(user.get("id")))
 
 
 def covered(user):
@@ -200,7 +223,7 @@ def may_read_chat(user, chat):
     """A trial account may reopen only a conversation begun at or after its first trial question, while questions remain:
     older chats (made with a plan) stay hidden as today."""
     got = _peek(user)
-    if not got or got[2] >= limit():
+    if not got or got[2] >= limit(user.get("id")):
         return False
     try:
         first = min(int(r["created_at"]) for r in xano.user_usage(int(user["id"]))
@@ -231,13 +254,13 @@ def question(user, text=""):
     with _LOCK:
         used, auto = max(used, _TOTAL.get(uid, 0)), max(auto, _AUTO.get(uid, 0))
         busy = _INFLIGHT.get(uid, 0)
-        state = "used" if used >= limit() else "busy" if used + busy >= limit() else "ok"
+        state = "used" if used >= limit(uid) else "busy" if used + busy >= limit(uid) else "ok"
         if state == "ok":
             _INFLIGHT[uid] = busy + 1
     if state == "busy":
         raise HTTPException(409, {"status": "busy", "text": "Still answering your last question."})
     if state == "used":
-        _event(uid, "rec_free_trial_paywall", {"reason": "after_%d_questions" % limit(), "where": "fourth_ask",
+        _event(uid, "rec_free_trial_paywall", {"reason": "after_%d_questions" % limit(uid), "where": "fourth_ask",
                                                "plan": plan})
         try:
             xano.log_usage({"user_id": uid, "kind": "refine", "chat_id": 0, "model": config.MODEL, "tier": "free",
@@ -245,7 +268,7 @@ def question(user, text=""):
         except Exception as e:
             print("free_trial: refusal log failed:", repr(e)[:160])
         raise HTTPException(402, dict(assistant_access.refusal(user, code), status=REASON, reason=REASON,
-                                      free_trial={"left": 0, "limit": limit()}))
+                                      free_trial={"left": 0, "limit": limit(uid)}))
     ticket = Ticket(uid, used, auto, code, plan)
     ticket.price_limit = not ticket.report and not is_auto and has_price_limit(text)
     ticket.own = free_mode.own_amounts([text])
@@ -445,17 +468,31 @@ def drop_budget_claims(text):
     return "\n".join(out).strip()
 
 
-def page_fields(left):
+def page_fields(left, uid):
     """The page-state keys for a trial account (over app._tier_fields): a count, and no lock or paywall."""
     return {"tier": "free", "questions_left": left, "free_refines_left": left, "feedback_required": False,
             "feedback_suggested": False, "free_feedback_required": False, "paywall": False, "free_daily_mode": False,
             "free_daily_limit": None, "free_phase": None, "free_initial_limit": None,
-            "free_trial": {"left": left, "limit": limit()}}
+            "free_trial": {"left": left, "limit": limit(uid)}}
 
 
-def status_override(user):
-    """Extra /rec/status keys. {} when not covered. Questions left: not locked. Used up: today's keys plus the count."""
-    got = _peek(user)
+def screen(uid):
+    """What the page may draw before anything is read from Xano: is the free-question screen on for this account id, and
+    which half is it in. Reads nothing. The server still decides every question from the signed-in account."""
+    off = {"on": False, "half": ""}
+    try:
+        uid = int(uid)
+    except (TypeError, ValueError):
+        return off
+    if uid <= 0 or config.KILL_SWITCH or not limit(uid):
+        return off
+    return dict({"on": True, "half": "test" if split(uid) == ARM_TEST else "holdout"}, **({"preview": True} if _preview(uid) else {}))
+
+
+def status_override(user, usage=None):
+    """Extra /rec/status keys. {} when not covered. Questions left: not locked. Used up: today's keys plus the count.
+    usage: this request's usage rows, already read (status reads them once)."""
+    got = _peek(user, usage)
     half = arm_of(user.get("id"))          # both halves: the page can put it on its own plans-page events
     tag = {ARM_PROP: half} if half else {}
     if not got:
@@ -464,11 +501,12 @@ def status_override(user):
             half = arm_of(user.get("id"))
             tag = {ARM_PROP: half} if half else {}
         return tag
-    tag = {ARM_PROP: ARM_TEST}
-    left = max(0, limit() - got[2])
+    uid = user.get("id")
+    tag = {ARM_PROP: ARM_PREVIEW if _preview(uid) else ARM_TEST}
+    left = max(0, limit(uid) - got[2])
     if not left:
-        return dict(tag, free_trial={"left": 0, "limit": limit()})
-    return dict(page_fields(left), assistant_access=True, assistant_locked=False, assistant_refusal=None, **tag)
+        return dict(tag, free_trial={"left": 0, "limit": limit(uid)})
+    return dict(page_fields(left, uid), assistant_access=True, assistant_locked=False, assistant_refusal=None, **tag)
 
 
 def _event(uid, name, props):

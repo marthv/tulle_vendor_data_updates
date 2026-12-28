@@ -592,5 +592,8 @@ SUPPORT_CONTACT = os.environ.get("REC_SUPPORT_CONTACT", "").strip()
 # Free Assistant questions for accounts without Forever (owner 2026-12-27), free_trial.py. 0 = off (the default).
 ASSISTANT_FREE_QUESTIONS = int(os.environ.get("REC_ASSISTANT_FREE_QUESTIONS", "0") or 0)
 ASSISTANT_FREE_QUESTIONS_PCT = int(os.environ.get("REC_ASSISTANT_FREE_QUESTIONS_PCT", "50") or 0)   # share of accounts, by id hash
+# Listed test accounts (comma-separated user ids): they get 3 free questions while the switch above is 0, forced into the
+# test half and labelled "preview" so reports leave them out. Empty (the default) = nobody. Never list a vendor account.
+ASSISTANT_FREE_PREVIEW_IDS = _int_set(os.environ.get("REC_ASSISTANT_FREE_PREVIEW_IDS", ""))
 # RESERVED, not wired: "real prices" in free answers waits for the owner's ruling (it also needs a Xano change).
 ASSISTANT_FREE_REAL_PRICES = os.environ.get("REC_ASSISTANT_FREE_REAL_PRICES", "0") == "1"

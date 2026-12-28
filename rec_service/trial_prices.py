@@ -128,13 +128,9 @@ def summary(name, details):
         food.append("minimum %s per guest" % _span(mins[True]))
     if food:
         lines.append("Food and drink " + ", ".join(food))
-    extra = ["%s %s per guest" % (w, _span(_nums(spaces, f))) for w, f in
-             (("menu", "Base_Menu_Fee_Per_Person"), ("bar", "Base_Bar_Package_Per_Person")) if _nums(spaces, f)]
+    extra = []      # service charge, menu and bar prices are left to the PDF (cut 2026-12-28)
     if _nums(spaces, "Ceremony_Fee"):
         extra.append("ceremony fee %s" % _span(_nums(spaces, "Ceremony_Fee")))
-    service = [v for v in _nums(spaces, "Admin_Service_Fee") if v <= 40]   # a percentage; anything larger is not one
-    if service:
-        extra.append("service charge %s%%" % _span(service, money=False).replace(" to ", "% to "))
     priced = bool(fee or food or extra)
     if priced and any(s.get("Additional_Fees_Description") for s in spaces):
         extra.append("other fees are listed in the PDF")
