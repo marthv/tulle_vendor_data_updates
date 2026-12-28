@@ -24,9 +24,11 @@ MAX_FALLBACK = 3000
 
 FOOTER = "Proposed by Tulle Bot. Only approvers can apply this."
 KIND_LABEL = {"merge": "Merge duplicate vendors", "vendor_edit": "Vendor data fix", "task": "New task",
-              "visibility": "Hide or show a vendor", "pdf_hide": "Hide a repeated PDF"}
+              "visibility": "Hide or show a vendor", "pdf_hide": "Hide a repeated PDF",
+              "pdf_report": "Wrong PDF report"}
 # button words for kinds that say it in their own words: (approve, reject)
-BUTTON_WORDS = {"pdf_hide": ("Hide the extra copy", "Leave as is")}
+BUTTON_WORDS = {"pdf_hide": ("Hide the extra copy", "Leave as is"),
+                "pdf_report": ("Approve: hide this PDF", "Reject")}
 ACTION_APPROVE, ACTION_REJECT, ACTION_UNDO, ACTION_RECHECK = "tb_approve", "tb_reject", "tb_undo", "tb_recheck"
 ACTION_DETAILS = "tb_details"
 ACTION_REBUILD = "tb_rebuild"                                    # pdf_hide card in "unknown": re-run the price rebuild (ep578 hide_rebuild)
@@ -173,7 +175,7 @@ def render(p: dict, extra_blocks: list[dict] | None = None, confirm_text: str | 
                         if extra_blocks is None else extra_blocks)
         confirm_text = (price.get("confirm_text") or payload.get("confirm_text")) if confirm_text is None else confirm_text
     else:
-        extra_blocks, confirm_text = [], None
+        extra_blocks, confirm_text = [], (payload.get("confirm") or None) if kind == "pdf_report" else None
     plain = p.get("plain")
     if plain:
         happens = plain["happens"]
@@ -231,6 +233,10 @@ def render(p: dict, extra_blocks: list[dict] | None = None, confirm_text: str | 
         yes, no = BUTTON_WORDS.get(kind, ("Approve and apply", "Reject"))
         buttons = [_btn(ACTION_APPROVE, p["id"], yes, "primary", confirm=ask),
                    _btn(ACTION_REJECT, p["id"], no, None if kind in BUTTON_WORDS else "danger")][1 if waiting else 0:]
+        if kind == "pdf_report":
+            if payload.get("no_approve"):
+                buttons = [_btn(ACTION_REJECT, p["id"], "Close, no change")]
+            buttons.append(_btn("tb_wp_edit", p["id"], "Edit: choose the PDF"))
         losers = list(payload.get("losers") or [])
         if kind == "merge" and payload.get("snapshots") and not waiting:
             buttons += [_btn(ACTION_SWAP if n == 1 else f"{ACTION_SWAP}:{n}", f"{p['id']}|{n}", "Keep the duplicate instead" if len(losers) == 1 else
@@ -260,9 +266,11 @@ def render(p: dict, extra_blocks: list[dict] | None = None, confirm_text: str | 
             buttons.append(_btn(ACTION_UNDO, p["id"], "Undo again", confirm=UNDO_CONFIRM))     # ep578 v3 allows a re-run
         if status in ("applied", "partial") and kind == "merge" and p.get("undoable", True):
             buttons.append(_btn(ACTION_UNDO, p["id"], "Undo merge", confirm=UNDO_CONFIRM))
-        # a change made for a founder without a click: Undo puts the old value back (only when something did change)
-        if status == "applied" and kind in ("vendor_edit", "visibility") and payload.get("direct_by") and p.get("result"):
+        # Undo puts the old value back, on a clicked card or a founder's no-click one (only when something did change)
+        if status == "applied" and kind in ("vendor_edit", "visibility") and p.get("result"):
             buttons.append(_btn(ACTION_UNDO, p["id"], "Undo", confirm=UNDO_LISTING_CONFIRM))
+        if status == "applied" and kind == "pdf_report":
+            buttons.append(_btn(ACTION_UNDO, p["id"], "Undo", confirm=UNDO_HIDE_CONFIRM))
         if status == "applied" and kind == "pdf_hide":
             buttons.append(_btn(ACTION_UNDO, p["id"], "Undo hide", confirm=UNDO_HIDE_CONFIRM))
     pdf = (payload.get("pdf_check") or {}) if kind == "merge" else {}
@@ -356,7 +364,7 @@ def outcome_line(p: dict) -> str:
     if st == "undoing":
         undo = f"<@{p['undo_by']}>" if p.get("undo_by") else who
         return f":hourglass_flowing_sand: Undoing… (up to a minute) asked for by {undo}."
-    if st == "undone" and p.get("kind") in ("vendor_edit", "visibility"):
+    if st == "undone" and p.get("kind") in ("vendor_edit", "visibility", "pdf_report"):
         undo = f"<@{p['undo_by']}>" if p.get("undo_by") else who
         return f":leftwards_arrow_with_hook: Undone by {undo}. {res}"
     if st == "undone" and p.get("kind") == "pdf_hide":

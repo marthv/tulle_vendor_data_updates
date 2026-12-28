@@ -25,7 +25,8 @@ log = logging.getLogger("slack_qa.interactions")
 ACTIONS = (cards.ACTION_APPROVE, cards.ACTION_REJECT, cards.ACTION_UNDO, cards.ACTION_RECHECK, cards.ACTION_REBUILD, cards.ACTION_DETAILS,
            cards.ACTION_PDF_HIDE, cards.ACTION_PDF_KEEP, cards.ACTION_PDF_RECHECK, cards.ACTION_PRICE_RECHECK,
            cards.ACTION_SWAP, cards.ACTION_ALLOW, cards.ACTION_QUEUE_CANCEL, cards.ACTION_QUEUE_RESUME, cards.ACTION_LIST_APPROVE,
-           cards.ACTION_SWEEP_ALL, cards.ACTION_SWEEP_ONE, cards.ACTION_SWEEP_DISMISS, cards.ACTION_SWEEP_NO)
+           cards.ACTION_SWEEP_ALL, cards.ACTION_SWEEP_ONE, cards.ACTION_SWEEP_DISMISS, cards.ACTION_SWEEP_NO,
+           "tb_wp_edit", "tb_wp_pick")
 
 
 def _took(text, t0: float) -> str:
@@ -90,12 +91,18 @@ def parse_body(body: bytes) -> dict | None:
         return None
 
 
+def _pdf_report_status(p):
+    import wrong_pdf
+    return wrong_pdf.status(p["payload"])
+
+
 def _status_fns():
     return {"merge": lambda p: appliers.merge_status(p["payload"], p["id"]),
             "vendor_edit": lambda p: appliers.vendor_edit_status(p["payload"]),
             "task": lambda p: appliers.task_status(p["payload"], p["id"]),
             "visibility": lambda p: appliers.visibility_status(p["payload"]),
-            "pdf_hide": lambda p: appliers.pdf_hide_status(p["payload"], p["id"])}
+            "pdf_hide": lambda p: appliers.pdf_hide_status(p["payload"], p["id"]),
+            "pdf_report": _pdf_report_status}
 
 
 class Interactions:
@@ -174,7 +181,7 @@ class Interactions:
         aid, pid = act.get("action_id"), act.get("value") or ""
         if aid and aid.startswith(cards.ACTION_SWAP + ":"):   # "tb_swap:2": one id per button, same action
             aid = cards.ACTION_SWAP
-        for base in (cards.ACTION_SWEEP_ONE, cards.ACTION_SWEEP_NO):   # "tb_sweep_one:7": Slack needs a different id per button in a message
+        for base in (cards.ACTION_SWEEP_ONE, cards.ACTION_SWEEP_NO, "tb_wp_pick"):   # "tb_sweep_one:7": Slack needs a different id per button in a message
             if aid and aid.startswith(base + ":"):
                 aid = base
         pid, _, flag_n = pid.partition("|")             # "<id>|<n>" only on the duplicate-PDF buttons
@@ -203,6 +210,11 @@ class Interactions:
         if not p:
             self._ephemeral(chan, user, "I can't find that proposal any more.", thread)
             return "missing"
+        if aid == "tb_wp_pick":                                  # pressed on the file list under the card, not on the card
+            if not config.feedback_wrong_pdf() or msg_ts != (p.get("payload") or {}).get("chooser_ts"):
+                return "ignored:message-mismatch"
+            import wrong_pdf
+            return wrong_pdf.pick(self, p, flag_n, user, chan)
         if p.get("ts") and msg_ts and p.get("ts") != msg_ts:     # a card's id can't be replayed from another message
             return "ignored:message-mismatch"
         if p.get("status") in ("applying", "undoing") and _age(p.get("status_at")) > config.stale_apply_min() * 60:
@@ -223,6 +235,13 @@ class Interactions:
             return "allow:" + ("on" if p2["payload"]["allow"].get(flag_n) else "off")
         if aid == cards.ACTION_SWAP:
             return self._swap(p, flag_n, user, chan, thread)
+        if aid == "tb_wp_edit":
+            if p.get("kind") != "pdf_report" or not config.feedback_wrong_pdf():
+                return "ignored:edit"
+            import wrong_pdf
+            return wrong_pdf.chooser(self, p, chan, thread)
+        if p.get("kind") == "pdf_report" and aid == cards.ACTION_APPROVE:
+            return self._approve_report(p, user, chan, thread)
         if aid == cards.ACTION_REJECT:
             return self._reject(p, user, chan, thread)
         if aid == cards.ACTION_UNDO:
@@ -234,6 +253,28 @@ class Interactions:
         if aid == cards.ACTION_QUEUE_CANCEL:
             return self._cancel(p, user, chan, thread)
         return self._approve(p, user, chan, thread, act.get("block_id") or "")
+
+    def _approve_report(self, p, user, chan, thread) -> str:
+        import wrong_pdf
+        if p.get("status") != "pending":
+            self._ephemeral(chan, user, f"That one is already {p.get('status')}.", thread)
+            return "noop:" + str(p.get("status"))
+        why = wrong_pdf.approve_gate(self, p)
+        if why:
+            self._ephemeral(chan, user, why, thread)
+            return "refused:wrong-pdf"
+        out = self._approve(p, user, chan, thread)
+        if out == "approved:applied":
+            self.store.audit("apply", self.store.get(p["id"]), user)
+        self._say_result(self.store.get(p["id"]), chan)
+        return out
+
+    def _say_result(self, p, chan) -> None:
+        """One result line in the report's thread; the Undo button is on the card."""
+        if p and p.get("status") in ("applied", "undone"):
+            more = " Undo is on the card above." if p["status"] == "applied" else ""
+            self.slack.post_message(chan, f"{p.get('result_text', '')}{more}", thread_ts=p.get("thread_ts") or p.get("ts"),
+                                    sanitize=True)
 
     def _asked_for(self, payload: dict, aid: str, hid: str) -> str:
         """Show / Keep private on a held asked-for name. The owner only; it changes what the next weekly list says."""
@@ -778,6 +819,11 @@ class Interactions:
         is back (present, merged_into blank). A PDF-hide undo: every hidden PDF row is visible again (Show_PDF not false)."""
         import xano_search
         try:
+            if p.get("kind") == "pdf_report":
+                pl = p.get("payload") or {}
+                rows = xano_search.search(self.xano, 10, "Vendor_ID", [pl["vendor_id"]])
+                back = any(r.get("id") == pl["pdf_row_id"] and r.get("Show_PDF") is not False for r in rows)
+                return back, "" if back else "the PDF is still hidden"
             if p.get("kind") == "pdf_hide":
                 ids = [str(i) for i in ((p.get("result") or {}).get("hide_pdf_ids") or
                                         [h.get("pdf_id") for h in ((p.get("payload") or {}).get("hide") or [])]) if i]
@@ -798,9 +844,21 @@ class Interactions:
         return (not bad), (f"still not back: {', '.join(bad)}" if bad else "")
 
     def _undo(self, p, user, chan, thread) -> str:
-        if p.get("kind") in ("vendor_edit", "visibility") and (p.get("payload") or {}).get("direct_by"):
-            return self._undo_listing(p, user, chan, thread)
-        if p.get("kind") not in ("merge", "pdf_hide"):
+        if p.get("kind") in ("vendor_edit", "visibility") and p.get("result"):
+            return self._undo_listing(p, user, chan, thread)     # only a card that changed something has a result
+        if p.get("kind") == "pdf_report" and p.get("status") == "applied":
+            import wrong_pdf
+            pl = p.get("payload") or {}
+            try:
+                row = next((r for r in wrong_pdf.pdf_rows(self.xano, pl["vendor_id"]) if r.get("id") == pl["pdf_row_id"]), None)
+            except Exception:  # noqa: BLE001
+                row = None
+            if not row or row.get("Show_PDF") is not False:
+                why = ("Undo not done: that PDF is already shown again, or has moved, since this card hid it. Nothing was "
+                       "changed.")
+                self._note_refused(p, why, chan, user, thread)
+                return "undo:refused"
+        if p.get("kind") not in ("merge", "pdf_hide", "pdf_report"):
             return "ignored:undo-not-merge"
         was = p.get("status")
         again = was == "undone" and bool((p.get("result") or {}).get("warnings"))      # ep578 v3: undo may be run again
@@ -832,12 +890,19 @@ class Interactions:
             p, _ = self.store.transition(p["id"], {"undoing"}, was if was in ("applied", "partial", "undone") else "applied",
                                          user, result_text=(p.get("result_text") or "") + f" (Undo: {res['text']})")
         self._refresh(p)
+        if p.get("kind") == "pdf_report":
+            self.store.audit("undo", p, user)
+            self._say_result(p, chan)
         self.pump()                        # the queue waits while an undo runs
         return "undo:" + ("unknown" if res.get("unknown") else "ok" if res.get("ok") else "failed")
 
     def _undo_listing(self, p, user, chan, thread) -> str:
         """Undo a change a founder's request made without a click: put the old value (or the old visibility) back through the
         same endpoint, with the same drift guard: a value someone has changed since is left alone."""
+        if p.get("status") == "applied" and self._changed_later(p):
+            self._note_refused(p, "Undo not done: a later card changed the same value on this listing. Undo that one "
+                                  "first. Nothing was changed.", chan, user, thread)
+            return "undo:refused"
         p, why = self.store.transition(p["id"], {"applied"}, "undoing", user)
         if why:
             self._ephemeral(chan, user, why, thread)
@@ -854,13 +919,38 @@ class Interactions:
         if res.get("unknown"):
             p, _ = self.store.transition(p["id"], {"undoing"}, "unknown", user, result_text=res.get("text", ""),
                                          unknown_from="undoing")
+        elif res.get("ok") and not res.get("dry_run") and self._still_new(p):
+            p, _ = self.store.transition(p["id"], {"undoing"}, "applied", user, result_text=(p.get("result_text") or "") +
+                                         " (Undo: the read-back still shows the changed value. Press Undo again or check.)")
+            res = dict(res, ok=False)
         elif res.get("ok") and not res.get("dry_run"):
             p, _ = self.store.transition(p["id"], {"undoing"}, "undone", user, result_text="Undone. " + res.get("text", ""))
+            self.store.audit("undo", p, user)
         else:
             p, _ = self.store.transition(p["id"], {"undoing"}, "applied", user,
                                          result_text=(p.get("result_text") or "") + f" (Undo: {res.get('text', '')})")
         self._refresh(p)
         return "undo:" + ("unknown" if res.get("unknown") else "ok" if res.get("ok") and not res.get("dry_run") else "failed")
+
+    def _changed_later(self, p) -> bool:
+        key = lambda q: (q.get("kind"), (q.get("payload") or {}).get("vendor_id"), (q.get("payload") or {}).get("field"))
+        return any(key(q) == key(p) and (q.get("seq") or 0) > (p.get("seq") or 0) and q.get("result") is not None
+                   and q.get("status") in ("applied", "applying", "unknown", "undoing") for q in self.store.all())
+
+    def _still_new(self, p) -> bool:
+        """True only when a read says the value the card wrote is still there after the undo."""
+        try:
+            st = self.status_fns[p["kind"]](p)
+        except Exception:  # noqa: BLE001
+            return False
+        return st.get("state") == "applied"
+
+    def _note_refused(self, p, why, chan, user, thread) -> None:
+        with self.store._lock:
+            self.store._data["proposals"][p["id"]]["result_text"] = why
+            self.store._save()
+        self._refresh(self.store.get(p["id"]))
+        self._ephemeral(chan, user, why, thread)
 
     def _rebuild(self, p, user, chan, thread) -> str:
         """"Rebuild again" on a hide card whose price rebuild did not finish: one ep578 hide_rebuild call, then say what happened.
@@ -884,7 +974,7 @@ class Interactions:
             st = {"state": "unknown", "text": f"The check failed ({type(e).__name__})."}
         was_undo = p.get("unknown_from") == "undoing"
         state = st.get("state")
-        if was_undo and p.get("kind") in ("vendor_edit", "visibility") and state == "none":
+        if was_undo and p.get("kind") in ("vendor_edit", "visibility", "pdf_report") and state == "none":
             state = "undone"              # the old value is live again: the undo landed
         if state == "none" and p.get("kind") == "merge" and not was_undo and _age(p.get("decided_at")) < \
                 config.merge_recheck_grace():

@@ -264,6 +264,14 @@ def vendor_edit_secret() -> str:       # VENDOR_EDIT_SECRET: same `secret` the T
     return _s("VENDOR_EDIT_SECRET")
 
 
+def feedback_wrong_pdf() -> bool:       # FEEDBACK_WRONG_PDF=1 (default OFF): the wrong-PDF card in #feedback threads (wrong_pdf.py; needs FEEDBACK_WATCH=1)
+    return _flag("FEEDBACK_WRONG_PDF", False)
+
+
+def wrong_pdf_dry_run() -> bool:        # WRONG_PDF_DRY_RUN=0 -> Approve / Undo on that card calls Xano /pdf/report_hide (NOT CREATED YET)
+    return _dry("WRONG_PDF_DRY_RUN")
+
+
 def task_dry_run() -> bool:            # TASK_DRY_RUN=0 -> Approve files a GitHub issue
     return _dry("TASK_DRY_RUN")
 

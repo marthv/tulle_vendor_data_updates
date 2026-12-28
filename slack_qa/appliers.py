@@ -456,4 +456,10 @@ def pdf_hide_status(payload: dict, proposal_id: str = "") -> dict:
     return dup_pdf_proposals.status(payload, proposal_id)
 
 
-APPLIERS = {"merge": merge, "vendor_edit": vendor_edit, "task": task, "visibility": visibility, "pdf_hide": pdf_hide}
+def pdf_report(payload: dict, user: str, proposal_id: str, dry_run: bool = True, mode: str = "apply") -> dict:
+    """Hide one PDF a couple reported, or undo that (wrong_pdf.py)."""
+    import wrong_pdf
+    return wrong_pdf.apply(payload, user, proposal_id, dry_run, mode=mode)
+
+
+APPLIERS = {"pdf_report": pdf_report, "merge": merge, "vendor_edit": vendor_edit, "task": task, "visibility": visibility, "pdf_hide": pdf_hide}

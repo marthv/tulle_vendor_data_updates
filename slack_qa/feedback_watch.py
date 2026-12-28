@@ -138,6 +138,11 @@ class FeedbackWatcher:
     def handle(self, ev: dict) -> str:
         if not config.feedback_watch():
             return "feedback:watch-off"
+        if config.feedback_wrong_pdf():
+            import wrong_pdf                       # no model call; None = not a PDF report, the usual path runs
+            done = wrong_pdf.handle(self, ev, post_text(ev))
+            if done:
+                return done
         listing = config.asked_for_list_will_post()
         if config.feedback_venue_requests() or listing:
             import trends

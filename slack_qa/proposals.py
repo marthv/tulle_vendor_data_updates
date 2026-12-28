@@ -79,7 +79,8 @@ def _now() -> str:
 def default_dry_run(kind: str) -> bool:
     return {"merge": config.merge_dry_run, "vendor_edit": config.vendor_edit_dry_run,
             "task": config.task_dry_run, "visibility": config.visibility_dry_run,
-            "pdf_hide": config.pdf_hide_dry_run}.get(kind, lambda: True)()
+            "pdf_hide": config.pdf_hide_dry_run,
+            "pdf_report": config.wrong_pdf_dry_run}.get(kind, lambda: True)()
 
 
 class Store:
@@ -116,7 +117,7 @@ class Store:
         p = {"id": pid, "kind": kind, "title": title, "what": what, "why": why, "touches": touches,
              "next_steps": next_steps, "payload": payload, "key": key, "source": source,
              "dry_run": default_dry_run(kind) if dry_run is None else bool(dry_run),
-             "status": "pending", "created_at": _now(), "status_at": _now()}
+             "status": "pending", "created_at": _now(), "status_at": _now(), "seq": time.time_ns()}
         if plain:
             p["plain"] = plain
         if kind == "merge":
@@ -211,6 +212,14 @@ class Store:
             m[k] = (m.get(k) or 0) + by
             self._save()
             return m[k]
+
+    def audit(self, event: str, p: dict, user: str) -> None:
+        """One line per write or undo: who, what, before and after, and the card it came from."""
+        pl = p.get("payload") or {}
+        keys = ("vendor_id", "pdf_id", "pdf_row_id", "field", "old_value", "new_value", "action", "report", "effect")
+        name = "wrong_pdf_audit" if p.get("kind") == "pdf_report" else "listing_undo_audit"
+        self._log({"event": name, "what": event, "id": p["id"], "user": user, "source": p.get("source", ""),
+                   **{k: pl[k] for k in keys if k in pl}})
 
     # --- transitions --------------------------------------------------------------------------------
     CHANGED = "The card changed while you were clicking."
