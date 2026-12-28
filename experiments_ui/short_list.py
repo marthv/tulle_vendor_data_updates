@@ -55,7 +55,9 @@ def safe_mixpanel_url(value) -> str | None:
         return None
     if parts.scheme != "https" or host != "mixpanel.com" or port is not None or parts.username or parts.password:
         return None
-    if "\\" in url or not parts.path.startswith(f"/project/{MIXPANEL_PROJECT}/"):
+    if "\\" in url or ".." in parts.path or "%2e" in parts.path.lower():
+        return None
+    if not parts.path.startswith(f"/project/{MIXPANEL_PROJECT}/"):
         return None
     return url
 

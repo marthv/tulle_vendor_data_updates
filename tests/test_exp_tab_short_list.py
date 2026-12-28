@@ -143,6 +143,9 @@ def test_good_links_pass(url):
     "//mixpanel.com/project/3963130/app/boards",
     "https://mixpanel.com/project/3963130/app/boards id=1",
     "https://docs.google.com/spreadsheets/d/abc",
+    "https://mixpanel.com/project/3963130/../999/app/boards#id=1",          # resolves to another project
+    "https://mixpanel.com/project/3963130/%2e%2e/999/app/boards#id=1",
+    "https://mixpanel.com/project/3963130/%2E%2E/999/app/boards#id=1",
 ])
 def test_bad_links_are_not_links(url):
     assert sl.safe_mixpanel_url(url) is None
