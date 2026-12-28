@@ -8043,7 +8043,7 @@
     {
       "id": "EXP-2026-12-assistant-free-3",
       "name": "3 free Assistant questions for half of couples without Forever",
-      "status": "live",
+      "status": "reverted",
       "category": "Assistant",
       "bucket": "payment_funnel",
       "tier": "money",
@@ -8192,7 +8192,12 @@
       ],
       "owner": "Vivek",
       "launched_by": "Vivek",
-      "results": [],
+      "results": [
+        {
+          "date": "2026-12-28",
+          "note": "Switched OFF at about 05:12 UTC on the owner's word, 18 minutes after switch-on (04:54 UTC): on his phone a real test-half account saw a long blank Assistant page, then the locked card, and no Discovery entry, so the test was not reaching couples and the page was slower. No readout: discard this window. To relaunch as a new start once the page is responsive and the entry shows (owner: 'tomorrow let's make sure it's very responsive, and then we can run the test'). Server setting REC_ASSISTANT_FREE_QUESTIONS=0. The WeWeb build still waits for the status reply for accounts without Forever until the page variable freeQuestionsLive is set false and published."
+        }
+      ],
       "plain_name": "3 free Assistant questions for half of couples without Forever",
       "launch_lock": {
         "hash": "fc09b9608f139aa9",
@@ -9579,6 +9584,17 @@
       ],
       "source": "manual",
       "ref": "specs: Assistant once they arrive, 2026-12-27"
+    },
+    {
+      "date": "2026-12-28",
+      "what": "Assistant 3 free questions test switched off about 05:12 UTC after 18 minutes (not reaching couples on the page; slow load). Accounts without Forever still wait about 2 to 3 s longer for the locked Assistant card until the page change is reverted or fixed.",
+      "affects": [
+        "EXP-2026-12-price-anchors",
+        "EXP-2027-01-phone-plans-layout",
+        "EXP-2027-01-onboarding-abc"
+      ],
+      "source": "manual",
+      "ref": "OPEN_ITEMS 2026-12-28"
     }
   ]
 }
