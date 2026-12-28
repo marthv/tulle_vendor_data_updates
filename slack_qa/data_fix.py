@@ -26,9 +26,11 @@ NO_ID = re.compile(r"reported an issue with (?P<vendor>[^\n(]{3,120}?)\s*\.?\s*D
 STATE_WORD = "|".join(sorted(wp.STATES.values(), key=len, reverse=True))
 LOC_RX = re.compile(r"(?:wrong|incorrect)\s+(?:state|city|town|address|location)|(?:address|location|state|city)\s+(?:is\s+|listed\s+is\s+)?"
                     r"(?:wrong|incorrect|off)|(?:is|it'?s)\s+(?:actually\s+)?(?:located\s+)?in\s+(?:" + STATE_WORD + r")\b|"
-                    r"\bnot\s+in\s+\w+|\bon\s+the\s+map\b|wrong\s+pin|shows?\s+up\s+in\b|\b(?:near\s+me|too\s+far|far\s+from)\b",
+                    r"\bnot\s+in\s+(?-i:[A-Z][a-z]+)|\bon\s+the\s+map\b|wrong\s+pin|shows?\s+up\s+in\b|\b(?:near\s+me|too\s+far|far\s+from)\b",
                     re.I)
 VAGUE = re.compile(r"\b(?:near\s+me|near\s+us|too\s+far|far\s+from)\b", re.I)
+NOT_ITS = re.compile(r"\b(?:office|corporate|headquarters|hq|mailing|owne[dr]|managed?|management|llc|inc|group|hospitality|"
+                     r"caterer|catering|hotel|partner|nearby)\b", re.I)          # an address under such a line is not the venue's own
 PIN_ONLY = re.compile(r"\b(?:pin|map)\b", re.I)
 PRICE_RX = re.compile(r"(?:price|prices|pricing|cost|fee|rate|minimum|quote)[^.]{0,60}(?:wrong|incorrect|old|outdated|out\s+of\s+date|"
                       r"increased|changed|higher|lower|not\s+accurate|inaccurate)|(?:wrong|incorrect|old|outdated)\s+"
@@ -43,12 +45,16 @@ FIELDS = {"Venue_Fee_on_a_Peak_Season_Saturday": ("venue fee, peak Saturday", r"
           "Hourly_Rate": ("hourly rate", r"per hour|hourly|/\s?h(?:ou)?r")}
 AMOUNT = re.compile(r"\$\s?(\d[\d,]*(?:\.\d\d)?)")
 YEAR = re.compile(r"\b20[2-3]\d\b")
+# the only words a price line or the heading above it may have, besides the stored space's or the listing's own name
+PLAIN = set("""saturday saturdays rental venue fee site facility price prices pricing rate rates peak season wedding weddings the a an
+for of our per person guest hour hourly hr pp package food beverage drink and minimum min is usd plus tax""".split())
 TOUCHES = ("*A correction would touch:* the price row (table 36 Extracted PDF Data) and its copy in venue_pricing (table "
            "37); the listing's filter figures flt_min_venue_fee, flt_max_venue_fee, flt_min_ppfb, flt_max_ppfb, "
            "flt_min_fbmin, flt_max_fbmin and flt_glance (fn21); venue_spaces (table 62, fn54); market and state benchmarks "
-           "and so the percentile position (fn55 / fn20, nightly); price by date (fn178, fn180); the saved list and "
-           "comparison prices (ep74, ep149); search results, map and the Railway index (ep119, ep121, ep318); and what the "
-           "Price Report (fn56 via ep230 / ep231, stored 4 h) and the Assistant (stored 12 h) then show.")
+           "and so the percentile position (fn55 / fn20, and fn49 for photography and entertainment, nightly); price by date (fn178, fn180); the saved list and "
+           "comparison prices (ep74, ep149); search results, map and the Railway index (ep119, ep121, ep318); the sign-up "
+           "preview (ep309), the price rows on the listing (ep142, ep173) and the vendor portal (ep246, ep254); and what the "
+           "Price Report (fn56 via ep230, and ep231 stored 4 h) and the Assistant (stored 12 h) then show.")
 
 
 def classify(details: str) -> str | None:
@@ -99,7 +105,7 @@ def handle(watcher, ev: dict, text: str) -> str | None:
     if kind == "location":
         if VAGUE.search(details) and not re.search(rf"\b(?:{STATE_WORD}|state|city|address)\b", details, re.I):
             return ask(f"the report on {vid} doesn't say what is wrong. Which state, city or address should it be?")
-        city = lambda r: (str(r.get("Address") or "").split(",")[-2].strip().lower() if str(r.get("Address") or "").count(",") >= 2 else "")
+        city = lambda r: dedupe.city(str(r.get("Address") or ""))
         for r in same:
             if r.get("Vendor_ID") != vid and city(r) and city(r) != city(listing) and re.search(rf"\b{re.escape(city(r))}\b", details, re.I):
                 return ask(f"the city in the report matches {esc(r.get('Vendor_ID'))}, not {vid}, and both have this name. "
@@ -131,11 +137,19 @@ def _card(listing: dict, what: str, seen: list[str], lines: list[str], payload: 
 
 
 # --- location ----------------------------------------------------------------------------------------------------
+def _states_said(details: str, stored: set) -> set:
+    """States the report says the venue IS in ("not in X" and the stored one, when another is named too, are left out)."""
+    said = {s for s in wp.STATES.values() if re.search(rf"(?<!not in )\b{s}\b", details, re.I)}
+    said |= {wp.STATES[c] for c in re.findall(r"(?:\b[Ii]n|\b[Bb]e|\b[Tt]o|,)\s+([A-Z]{2})\b", details) if c in wp.STATES}
+    return (said - stored) or said
+
+
 def location_card(watcher, listing: dict, details: str, visible: list[dict]) -> dict:
     name = str(listing.get("Name") or "")
     core = set(w for w in wp._words(name) if w not in wp.GENERIC) or set(wp._words(name))
     old_addr, old_state = str(listing.get("Address") or ""), str(listing.get("State") or "")
     seen = [f"• listing: State “{esc(old_state or '(empty)')}”, Address “{esc(old_addr or '(empty)')}”"]
+    stored = {wp.STATES.get(t.strip().upper(), t.strip().lower()) for t in old_state.split(",") if t.strip()}
     found, others = {}, 0
     for r in visible[:4]:
         got = wp.file_text(r)
@@ -143,30 +157,37 @@ def location_card(watcher, listing: dict, details: str, visible: list[dict]) -> 
             seen.append(f"• {wp.label(r)}: I could not read its text")
             continue
         for n, page in enumerate(got["text"].split("\f"), 1):
-            for street, town, st, zip_ in FULL_ADDR.findall(page):
+            for hit in FULL_ADDR.finditer(page):
+                street, town, st, zip_ = hit.groups()
+                above = [x for x in page[:hit.start()].split("\n") if x.strip()][-2:]      # the lines the address stands under
                 if st not in wp.STATES:
                     continue
                 addr = f"{' '.join(street.split())}, {' '.join(town.split())}, {st} {zip_}"
-                if core <= set(wp._words(page)):
+                if above and core <= set(wp._words(above[-1])) and not NOT_ITS.search(" ".join(above)):
                     found.setdefault(addr, (st, f"{wp.label(r)} page {n}"))
                 else:
                     others += 1
-                    seen.append(f"• {wp.label(r)} page {n} has an address, but this venue's name is not on that page")
+                    seen.append(f"• {wp.label(r)} page {n} has an address, but not directly under this venue's name")
     seen += [f"• {w} prints “{esc(a)}”" for a, (_s, w) in list(found.items())[:4]]
     seen.append("• not checked: the venue's website, and the map pin (I can't turn a pin into a state)")
-    said = {s for s in wp.STATES.values() if re.search(rf"(?<!not in )\b{s}\b", details, re.I)}
+    said = _states_said(details, stored)
     changes, verdict = [], "unsure"
     if len(found) == 1 and not others:
         addr, (st, _w) = next(iter(found.items()))
-        key = lambda a: (re.match(r"\s*(\d+)\s+(\w+)", a or ""), re.findall(r"\b\d{5}\b", a or "")[-1:])
+        key = lambda a: (re.match(r"\s*(\d+)\s+(\w+)", (a or "").lower()), re.findall(r"\b\d{5}\b", a or "")[-1:])
         (m1, z1), (m2, z2) = key(addr), key(old_addr)
         same = bool(m2) and m1.group(1, 2) == tuple(x for x in m2.group(1, 2)) and z1 == z2
         state = wp.STATES[st]
-        state_same = old_state.strip().lower() in (state, st.lower())
+        state_same = state in stored
+        town = dedupe.city(addr)
+        agrees = state in said or bool(town and re.search(rf"\b{re.escape(town)}\b", details, re.I)) or \
+            bool(re.search(rf"\b{m1.group(1)}\s+{m1.group(2)}\b", details, re.I))
         if same and state_same:
             verdict = "match"                      # the file prints what we store, whatever the report says
         elif said and state not in said:
             seen.append("• the report and the file point to different states")
+        elif not agrees:
+            seen.append("• the report does not name the place this file prints, and the file may be out of date")
         else:
             verdict = "other"
             if not state_same:
@@ -182,10 +203,10 @@ def location_card(watcher, listing: dict, details: str, visible: list[dict]) -> 
     if verdict == "other" and changes:
         lines = ["*Proposal:*"] + [f"• {c['field']}: before “{esc(c['old_value'] or '(empty)')}”, after “{esc(c['new_value'])}”" for c in changes]
         lines += [f"Also changes: the state filter and searches by state, and the address on the venue's page. {pin} "
-                  "Searches can show the old value for a few hours.", "*Confidence:* likely (the venue's own file)"]
+                  "Searches can show the old value for up to a day.", "*Confidence:* likely (the venue's own file)"]
     elif verdict == "match":
-        lines = ["*Proposal:* no change. The venue's own file prints the stored address, so the report looks wrong. " + pin,
-                 "*Confidence:* likely. Use Edit to type a value if you know better."]
+        lines = ["*Proposal:* none. The file prints the address we already store, but it may be older than a move, so I can't "
+                 "tell whether the report is right. Use Edit to type a new value. " + pin, "*Confidence:* cannot tell"]
     else:
         lines = ["*Proposal:* none. I can't tell what the right location is from what we hold. Use Edit to type it. " + pin,
                  "*Confidence:* cannot tell"]
@@ -290,15 +311,26 @@ def pdf_lines(text: str) -> tuple[list[dict], list[str]]:
     """Every line with a $ amount: {page, line, amounts, year}. year = the last year printed above it."""
     out, year, years = [], "", []
     for n, page in enumerate(text.split("\f"), 1):
+        head = ""                                     # the last short heading above that says more than price words
         for line in page.split("\n"):
-            hit = YEAR.findall(line)
+            hit = YEAR.findall(AMOUNT.sub(" ", line))
             if hit:
                 year = hit[-1]
                 years += hit
             amounts = [float(a.replace(",", "")) for a in AMOUNT.findall(line)]
             if amounts:
-                out.append({"page": n, "line": line, "amounts": amounts, "year": year})
+                out.append({"page": n, "line": line, "amounts": amounts, "year": year, "head": head})
+            elif 0 < len(line.split()) <= 6 and not line.rstrip().endswith(".") and set(re.findall(r"[a-z]+", line.lower())) - PLAIN:
+                head = line
     return out, sorted(set(years))
+
+
+def plainly(x: dict, col: str, own: set) -> bool:
+    """The line and its heading name nothing but this price: no deposit, other room, other day, season or discount."""
+    words = lambda s: set(re.findall(r"[a-z]+", s.lower()))
+    if col.endswith("Saturday") and not words(x["line"]) & {"saturday", "saturdays"}:
+        return False
+    return not (words(x["line"]) | words(x["head"])) - PLAIN - own
 
 
 def price_card(xano, listing: dict, visible: list[dict]) -> dict:
@@ -320,7 +352,9 @@ def price_card(xano, listing: dict, visible: list[dict]) -> dict:
                 continue
             about = [x for x in found if re.search(words, x["line"], re.I)]
             if years:                                              # several years printed: read the latest only
-                about = [x for x in about if x["year"] in ("", years[-1])]
+                about = [x for x in about if x["year"] == years[-1]]
+            own = {w for p in mine if p.get(col) not in (None, "", 0) for w in wp._words(p.get("Venue_Space_Name") or "")} | \
+                set(wp._words(listing.get("Name")))
             read = f", {years[-1]} figures (the file prints {' and '.join(years)})" if len(years) > 1 else ""
             sat = [x for x in about if re.search(r"saturday", x["line"], re.I)]
             about = sat or about
@@ -329,7 +363,8 @@ def price_card(xano, listing: dict, visible: list[dict]) -> dict:
             quote = "; ".join(f"page {x['page']}: “{_clean(x['line'])}”" for x in about[:3])
             if len(stored) == 1 and amounts == stored:
                 seen.append(f"{head}; the file matches ({quote})")
-            elif len(stored) == 1 and len(amounts) == 1 and stored[0] / 2 <= amounts[0] <= stored[0] * 2:
+            elif len(stored) == 1 and len(amounts) == 1 and stored[0] / 2 <= amounts[0] <= stored[0] * 2 \
+                    and all(plainly(x, col, own) for x in about):
                 seen.append(f"{head}; {quote}")
                 proposals.append(f"Proposed correction: {_money(stored[0])} -> {_money(amounts[0])} ({what}{read})")
             else:

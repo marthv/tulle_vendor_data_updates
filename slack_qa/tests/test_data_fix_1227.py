@@ -92,7 +92,7 @@ def test_a_report_that_is_itself_wrong_changes_nothing(monkeypatch, tmp_path):
     w = W(monkeypatch, tmp_path, text=STORED)
     w.report("V1", LOC)
     p = w.card()
-    assert "tb_approve" not in w.buttons(p) and "the report looks wrong" in w.text(p)
+    assert "tb_approve" not in w.buttons(p) and "looks wrong" not in w.text(p) and "can't tell" in w.text(p)
 
 
 @pytest.mark.parametrize("text", [

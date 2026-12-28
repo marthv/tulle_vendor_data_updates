@@ -1023,7 +1023,7 @@ class Interactions:
             st = {"state": "unknown", "text": f"The check failed ({type(e).__name__})."}
         was_undo = p.get("unknown_from") == "undoing"
         state = st.get("state")
-        if was_undo and p.get("kind") in ("vendor_edit", "visibility", "pdf_report") and state == "none":
+        if was_undo and p.get("kind") in ("vendor_edit", "visibility", "pdf_report", "location_fix") and state == "none":
             state = "undone"              # the old value is live again: the undo landed
         if state == "none" and p.get("kind") == "merge" and not was_undo and _age(p.get("decided_at")) < \
                 config.merge_recheck_grace():
