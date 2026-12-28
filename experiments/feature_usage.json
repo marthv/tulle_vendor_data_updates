@@ -1,0 +1,43 @@
+{
+  "_about": "Rows for the short Experiments list (experiments_ui/short_list.py) for features that have no entry in experiment_log.json. Same optional fields as a registry entry: kind (ab | usage), one_line_test (under 140 characters), one_line_result (under 160) with result_as_of (YYYY-MM-DD), mixpanel_url (a board or report in Mixpanel project 3963130; null until one exists, the row then says 'no report yet'), report_source (where it is read when there is no Mixpanel link, e.g. Brevo). When a feature gets its own registry entry, move these fields there and delete the row here. No names, emails or private links: this repository is public.",
+  "rows": [
+    {
+      "id": "USAGE-2026-12-plans-rating-line",
+      "plain_name": "Plans page rating line",
+      "kind": "usage",
+      "one_line_test": "Do couples notice and tap the rating line (stars and 'out of 5 from N ratings') on the plans page?",
+      "one_line_result": "Not read yet. Went out with the 12-28 production publish.",
+      "result_as_of": "2026-12-28",
+      "mixpanel_url": null
+    },
+    {
+      "id": "USAGE-2026-12-assistant-voice-input",
+      "plain_name": "Voice input in the Tulle Assistant",
+      "kind": "usage",
+      "one_line_test": "Do couples use the microphone to ask the Tulle Assistant a question?",
+      "one_line_result": "Not read yet. Live since 12-27.",
+      "result_as_of": "2026-12-27",
+      "mixpanel_url": null
+    },
+    {
+      "id": "USAGE-2026-12-next-day-email",
+      "plain_name": "Next-day email with three venues",
+      "kind": "usage",
+      "one_line_test": "Does a next-day 'Your pricing PDFs are ready' email with three venues bring new couples back? Half are held out.",
+      "one_line_result": "Not read yet. Sending since late on 12-27.",
+      "result_as_of": "2026-12-27",
+      "mixpanel_url": null,
+      "report_source": "Brevo"
+    },
+    {
+      "id": "USAGE-2026-12-welcome-body",
+      "plain_name": "Welcome email body: 'Start here' version",
+      "kind": "usage",
+      "one_line_test": "Does a 'Start here' welcome email body get more clicks than today's body? Half of new sign-ups get each.",
+      "one_line_result": "Not read yet. Started late on 12-27; read on clicks, about 45 days.",
+      "result_as_of": "2026-12-27",
+      "mixpanel_url": null,
+      "report_source": "Brevo"
+    }
+  ]
+}

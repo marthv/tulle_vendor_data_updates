@@ -482,9 +482,36 @@ def render_calls_due(registry, snapshot, can_write, author):
                             st.error(f"Not saved: {error}")
 
 
+# ── Short list (owner 2026-12-28): the tab's default view. Two groups (A/B tests, Feature usage), one row each:
+# the plain name, one line on what is tested, one line on the result so far, and the Mixpanel link. The full tab
+# below is unchanged and sits behind the Details switch. EXP_TAB_SIMPLE=0 switches the short list off, which
+# leaves the tab exactly as it was. A deep link (?exp=<id>) skips the short list and opens the full tab.
+def _short_list_first(focus) -> bool:
+    """Draw the short list. True when the caller should stop there (Details is closed)."""
+    try:
+        from experiments_ui import short_list
+        if focus or not short_list.simple_on():
+            return False
+    except Exception:  # noqa: BLE001 - the short list must never take the tab down
+        return False
+    try:
+        try:
+            reg = _load()
+        except (OSError, ValueError):
+            reg = None
+        page = short_list.render_html(short_list.build_groups(reg, short_list.load_usage_rows()))
+    except Exception as exc:  # noqa: BLE001
+        st.caption(f"The short list could not be shown ({type(exc).__name__}); showing the full tab.")
+        return False
+    st.markdown(page, unsafe_allow_html=True)
+    return not st.toggle("Details (full cards, calls due, health checks)", key="exp_simple_details")
+
+
 def render_experiments_tab(focus=None):
     """focus: an experiment id from ?exp= (dashboard.py); that experiment opens at the top."""
     focus = clean_exp_id(focus)
+    if _short_list_first(focus):
+        return None
     if os.environ.get("EXP_TAB_V2", "1") == "0":
         if focus:
             try:
