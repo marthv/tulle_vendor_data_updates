@@ -216,7 +216,7 @@ class Store:
     def audit(self, event: str, p: dict, user: str) -> None:
         """One line per write or undo: who, what, before and after, and the card it came from."""
         pl = p.get("payload") or {}
-        keys = ("vendor_id", "pdf_id", "pdf_row_id", "field", "old_value", "new_value", "action", "report", "effect")
+        keys = ("vendor_id", "pdf_id", "pdf_row_id", "field", "old_value", "new_value", "action", "report", "effect", "verdict", "picked")
         name = "wrong_pdf_audit" if p.get("kind") == "pdf_report" else "listing_undo_audit"
         self._log({"event": name, "what": event, "id": p["id"], "user": user, "source": p.get("source", ""),
                    **{k: pl[k] for k in keys if k in pl}})

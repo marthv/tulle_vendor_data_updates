@@ -899,6 +899,10 @@ class Interactions:
     def _undo_listing(self, p, user, chan, thread) -> str:
         """Undo a change a founder's request made without a click: put the old value (or the old visibility) back through the
         same endpoint, with the same drift guard: a value someone has changed since is left alone."""
+        if p.get("status") == "applied" and p.get("kind") == "visibility" and self._not_as_left(p):
+            self._note_refused(p, "Undo not done: this listing was changed outside the bot since, so it "
+                                  "is not as this card left it. Nothing was changed.", chan, user, thread)
+            return "undo:refused"
         if p.get("status") == "applied" and self._changed_later(p):
             self._note_refused(p, "Undo not done: a later card changed the same value on this listing. Undo that one "
                                   "first. Nothing was changed.", chan, user, thread)
@@ -936,6 +940,14 @@ class Interactions:
         key = lambda q: (q.get("kind"), (q.get("payload") or {}).get("vendor_id"), (q.get("payload") or {}).get("field"))
         return any(key(q) == key(p) and (q.get("seq") or 0) > (p.get("seq") or 0) and q.get("result") is not None
                    and q.get("status") in ("applied", "applying", "unknown", "undoing") for q in self.store.all())
+
+    def _not_as_left(self, p) -> bool:
+        """True when a read says the listing is no longer hidden / shown the way this card left it. A read that cannot be made
+        does not block: ep279 then answers "already ..." if there is nothing to put back."""
+        try:
+            return self.status_fns[p["kind"]](p).get("state") == "none"
+        except Exception:  # noqa: BLE001
+            return True
 
     def _still_new(self, p) -> bool:
         """True only when a read says the value the card wrote is still there after the undo."""

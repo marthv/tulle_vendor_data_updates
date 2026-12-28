@@ -127,7 +127,26 @@ def _domain(s: str) -> str:
     return d if "." in d else ""
 
 
-def check(listing: dict, got: dict, printed: list[str]) -> dict:
+def held_elsewhere(listing: dict, pages: list[str], others: list[dict]) -> str:
+    """A line naming the OTHER venue we hold that this file belongs to, or "". The only evidence a hide is offered on:
+    page 1 carries another venue's whole name, or the file prints another listing's street and ZIP."""
+    mine = set(_words(listing.get("Name")))
+    page1 = f" {' '.join(_words(pages[0]))} "
+    text = "\f".join(pages)
+    for o in others:
+        if o.get("Vendor_ID") == listing.get("Vendor_ID") or "venue" not in str(o.get("Category") or "").lower():
+            continue
+        words = _words(o.get("Name"))
+        at = STREET.search(str(o.get("Address") or ""))
+        zip_ = re.search(r"\b\d{5}\b(?=[^\d]*$)", str(o.get("Address") or ""))
+        if at and zip_ and re.search(rf"\b{at.group(1)}\s+{at.group(2)}", text, re.I) and zip_.group(0) in text:
+            return f"it prints the street address of another venue we list: {esc(o.get('Name'))} ({esc(o.get('Vendor_ID'))})"
+        if len(words) > 1 and not set(words) <= mine and set(words) - GENERIC and f" {' '.join(words)} " in page1:
+            return f"page 1 names another venue we list: {esc(o.get('Name'))} ({esc(o.get('Vendor_ID'))})"
+    return ""
+
+
+def check(listing: dict, got: dict, printed: list[str], others: list[dict] = ()) -> dict:
     """{"verdict": match | other | not_sheet | broken | unsure, "saw": [lines for the card]}. `printed` = the venue names
     our earlier price reading stored for this file (used to support "match" only, never to hide on)."""
     name = str(listing.get("Name") or "")
@@ -171,28 +190,24 @@ def check(listing: dict, got: dict, printed: list[str]) -> dict:
     if where:
         saw.append(("it prints " if not elsewhere else "it prints only ") + where)
     saw.append("it has prices ($ amounts)" if money else "I found no $ amounts in it")
+    other = "" if on_street or on_domain else held_elsewhere(listing, pages, others)
     if on_street or on_domain:
         verdict = "match"
-    elif elsewhere and not (full or part):
+    elif other and (elsewhere or not full):
+        saw.append(other)
         verdict = "other"
-    elif elsewhere:
-        # the name is there but the place is another state: a second site that shares the name, or a head office
-        verdict = "other" if mine and theirs else "unsure"
-    elif full or part:
+    elif full and not elsewhere:
         verdict = "match"
-    elif street and places and mine and theirs:        # another address AND another web domain
-        saw.append("this venue's name is nowhere in it")
-        verdict = "other"
     else:
-        saw.append("this venue's name is nowhere in it, and nothing in it says whose it is")
+        # the name being absent, one shared word, or an address in another state proves nothing on its own
         verdict = "unsure"
-    if not (full or part) and verdict == "other" and not any("nowhere" in s for s in saw):
-        saw.insert(0, "this venue's name is nowhere in it")
-    return {"verdict": verdict, "saw": saw, "money": money}
+    if not full:
+        saw.insert(0, "I could not find this venue's name in the file")
+    return {"verdict": verdict, "saw": saw, "money": money, "named": full}
 
 
-def check_for(kind: str, listing: dict, got: dict, printed: list[str]) -> dict:
-    c = check(listing, got, printed)
+def check_for(kind: str, listing: dict, got: dict, printed: list[str], others: list[dict] = ()) -> dict:
+    c = check(listing, got, printed, others)
     if kind == "not_sheet" and got["state"] == "text" and len(got["text"].strip()) >= 80 and not c.get("money"):
         c = dict(c, verdict="not_sheet")
     if kind == "wont_open" and got["state"] == "text":
@@ -314,8 +329,12 @@ def build_card(listing: dict, kind: str, row: dict | None, checks: list[dict], e
         lines = ["*Proposal:* no change. I found a match: the file(s) fit this venue, so the report looks wrong.",
                  "*Confidence:* likely. Use Edit if you have looked and want to hide one anyway."]
     else:
-        lines = ["*Proposal:* none yet. I can't tell which file is meant, so I have not picked one. Open them and use "
-                 "Edit to choose which PDF to hide.", "*Confidence:* cannot tell"]
+        why = ("I could not find this venue's name in the file; I can't tell whether it is the wrong file."
+               if any(c.get("named") is False for c in checks) else "I can't tell whether it is the wrong file.")
+        lines = [f"*Proposal:* none. {why} Open it and use Edit to choose a PDF to hide, or close with no change.",
+                 "*Confidence:* cannot tell"]
+        if len(checks) > 1:
+            lines[0] += " I have not picked which file is meant."
     head = f"*Wrong PDF report* · {esc(name)} ({vid})\nA couple reports that {SAID[kind]} (unverified)."
     plain = {"headline": head, "why": "*What I checked*\n" + "\n".join(seen + extra), "happens": "\n".join(lines)}
     return {"title": f"{esc(name)} ({vid}): {SAID[kind]}"[:140], "what": head, "why": plain["why"],
@@ -323,8 +342,9 @@ def build_card(listing: dict, kind: str, row: dict | None, checks: list[dict], e
             "payload": {"vendor_id": vid, "name": name, "report": kind, "verdict": verdict,
                         "pdf_id": str(row.get("PDF_ID")) if row else None, "pdf_row_id": row["id"] if row else None,
                         "pdf_link": str(row.get("PDF_Link") or "") if row else "",
-                        "no_approve": no_approve, "confirm": confirm, "effect": e,
-                        "checks": [{"row_id": c["row"]["id"], "verdict": c["verdict"], "saw": c["saw"]} for c in checks]}}
+                        "no_approve": no_approve, "confirm": confirm, "effect": e, "picked": picked,
+                        "checks": [{"row_id": c["row"]["id"], "verdict": c["verdict"], "saw": c["saw"], "named": c.get("named")}
+                                   for c in checks]}}
 
 
 # --- from the post to the card -----------------------------------------------------------------------------------
@@ -376,16 +396,15 @@ def handle(watcher, ev: dict, text: str) -> str | None:
     named = [r for r in visible if str(r.get("PDF_ID") or "") and re.search(
         rf"(?<![\w-]){re.escape(str(r['PDF_ID']))}(?![\w-])", req["details"])
         or drive_ro.file_id(r.get("PDF_Link")) and drive_ro.file_id(r.get("PDF_Link")) in req["details"]]
+    others_held = watcher.directory.rows()
     checks = []
     for r in (named or visible)[:6]:
         printed = [str(x.get("VENUE_NAME") or x.get("Venue_Name") or "") for x in priced if x.get("PDF_ID") == r.get("PDF_ID")]
-        checks.append(dict(check_for(req["kind"], listing, file_text(r), [p for p in printed if p]), row=r))
+        checks.append(dict(check_for(req["kind"], listing, file_text(r), [p for p in printed if p], others_held), row=r))
     failing = [c for c in checks if c["verdict"] == PROPOSES.get(req["kind"])]
     row = None
     if len(failing) == 1 and len(named or visible) <= 6:
         row = failing[0]["row"]
-    elif len(checks) == 1 and len(named or visible) == 1 and checks[0]["verdict"] != "match":
-        row = checks[0]["row"]                    # the only file: shown with before/after, Approve only if the check supports it
     extra = []
     if row:
         others = sorted({str(x.get("Vendor_ID")) for x in xano_search.search(watcher.xano, 10, "PDF_ID",
@@ -469,7 +488,7 @@ def pick(clicks, p: dict, row_id: str, user: str, chan: str) -> str:
         clicks._ephemeral(chan, user, "That card or file is no longer open, so nothing changed.", p.get("thread_ts"))
         return "wp:gone"
     c = next((dict(c, row=row) for c in pl.get("checks") or [] if c["row_id"] == row["id"]), None) or \
-        dict(check_for(kind, listing, file_text(row), []), row=row)
+        dict(check_for(kind, listing, file_text(row), [], clicks.xano.rows(11)[0]), row=row)
     pr = build_card(listing, kind, row, [c], effect(clicks.xano, vid, row, rows), [], picked=True)
     if pl.get("disputed"):
         pr = _with_dispute(pr)

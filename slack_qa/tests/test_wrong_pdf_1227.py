@@ -22,6 +22,8 @@ VENUES = [
      "Address": "9 Mesa Way, Austin, TX 78701", "Website": "quillfernfarm.example", "Validated_Data": "1"},
     {"id": 3, "Vendor_ID": "V3", "Name": "The Orchard at Brambleby", "Category": "Venue", "State": "Ohio",
      "Address": "12 Pear Ln, Dayton, OH 45402", "Website": "orchardbrambleby.example", "Validated_Data": "1"},
+    {"id": 4, "Vendor_ID": "V4", "Name": "Zindel Lakehouse", "Category": "Venue", "State": "Maine",
+     "Address": "77 Harbor St, Portland, ME 04101", "Website": "zindellakehouse.example", "Validated_Data": "1"},
 ]
 WRONG = ("Zindel Lakehouse\nWedding pricing 2027\n77 Harbor St, Portland, ME 04101\nwww.zindellakehouse.example\n"
          "Saturday venue rental $6,500. Food and beverage minimum $9,000. " + "Ceremony and reception details. " * 8)
@@ -166,11 +168,11 @@ def test_wrong_file_is_found_by_content_and_card_says_before_and_after(two):
     assert not two.posted                                         # proposing writes nothing
 
 
-def test_report_is_wrong_estate_name_means_match_and_no_change(monkeypatch, tmp_path):
+def test_report_is_wrong_estate_name_is_never_offered_a_hide(monkeypatch, tmp_path):
     w = World(monkeypatch, tmp_path, [pdf(31, "P3", "V3")], {"P3": PARENT})
     w.report("V3", WRONG_REPORT)
     p = w.card()
-    assert "tb_approve" not in w.buttons(p) and "match" in w.text(p).lower() and "no change" in w.text(p).lower()
+    assert "tb_approve" not in w.buttons(p) and "can't tell" in w.text(p)
     assert w.press(p) != "approved:applied" and not w.posted and w.shown(31) is True
 
 
@@ -369,7 +371,7 @@ def test_shared_file_is_named_and_only_this_venue_changes(monkeypatch, tmp_path)
 
 
 # --- Undo on the existing card-approved listing edits and venue hides ----------------------------------------------
-def applied(tmp_path, kind, payload, result, undo_fn=None, status_state="none"):
+def applied(tmp_path, kind, payload, result, undo_fn=None, status_state="none", before="applied"):
     store = Store(tmp_path / "u.json")
     calls = []
 
@@ -377,7 +379,7 @@ def applied(tmp_path, kind, payload, result, undo_fn=None, status_state="none"):
         calls.append(pl)
         return {"ok": True, "dry_run": False, "unknown": False, "text": "done", "result": result}
     c = Interactions(slack=Updating(), store=store, sweep=False, apply_fns={kind: fn},
-                     status_fns={kind: lambda p: {"state": status_state, "text": "read"}})
+                     status_fns={kind: lambda p: {"state": status_state if calls else before, "text": "read"}})
 
     def make(pl=payload):
         p = store.create(kind, "t", "w", "y", "n", dict(pl), dry_run=False)
@@ -495,3 +497,45 @@ def test_a_venue_left_with_no_price_is_said_plainly(one, monkeypatch):
     monkeypatch.setattr(wrong_pdf, "page_price", lambda *a: {"now": "$4,000", "after": "no price shown"})
     one.report("V1", WRONG_REPORT)
     assert "NO price" in one.text(one.card()) and "re-read" in one.text(one.card())
+
+
+# --- the two holes (owner 2026-12-27): a hide is offered only on positive evidence ------------------------------------
+CANT = "I could not find this venue's name in the file; I can't tell whether it is the wrong file"
+
+
+def only_edit_and_close(w):
+    p = w.card()
+    assert w.buttons(p) == ["tb_reject", "tb_wp_edit"], w.buttons(p)
+    assert CANT in w.store.get(p["id"])["plain"]["happens"]
+    assert w.press(p) != "approved:applied" and not w.posted
+
+
+def test_parent_company_file_with_only_an_out_of_state_office_address_is_not_offered_a_hide(monkeypatch, tmp_path):
+    text = "Northgate Hospitality Group\nPricing 2027\n500 Office Park, Austin, TX 78759\nRental $5,000. " + "Details. " * 20
+    w = World(monkeypatch, tmp_path, [pdf(11, "P1", "V1")], {"P1": text})
+    w.report("V1", WRONG_REPORT)
+    only_edit_and_close(w)
+
+
+def test_one_shared_word_is_not_a_match(monkeypatch, tmp_path):
+    text = "Quillfern Ridge\nPricing 2027\nSaturday rental $5,000 in Ohio. " + "Ceremony and reception details. " * 8
+    w = World(monkeypatch, tmp_path, [pdf(11, "P1", "V1")], {"P1": text})
+    w.report("V1", WRONG_REPORT)
+    only_edit_and_close(w)
+    assert "match" not in w.text(w.card()).lower()
+
+
+def test_a_hand_pick_after_cant_tell_is_audited_as_the_approvers_choice(monkeypatch, tmp_path):
+    w = World(monkeypatch, tmp_path, [pdf(11, "P1", "V1")], {"P1": "Northgate Group\nPricing $5,000. " + "Details. " * 20})
+    w.report("V1", WRONG_REPORT)
+    old = w.card()
+    w.press(old, "tb_wp_edit")
+    w.press(old, "tb_wp_pick:1", value=f"{old['id']}|11", ts=w.store.get(old["id"])["payload"]["chooser_ts"])
+    assert w.press(w.card()) == "approved:applied"
+    assert '"picked": true' in w.store.log_path.read_text(encoding="utf-8")
+
+
+def test_a_venue_hide_changed_outside_the_bot_is_not_undone(tmp_path):
+    store, make, undo, calls = applied(tmp_path, "visibility", HIDE, {"new_visibility": "0"}, before="none")
+    p = make()
+    assert undo(p) == "undo:refused" and not calls and "outside" in store.get(p["id"])["result_text"]
