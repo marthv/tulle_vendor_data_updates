@@ -329,7 +329,7 @@ def price_card(xano, listing: dict, visible: list[dict]) -> dict:
             quote = "; ".join(f"page {x['page']}: “{_clean(x['line'])}”" for x in about[:3])
             if len(stored) == 1 and amounts == stored:
                 seen.append(f"{head}; the file matches ({quote})")
-            elif len(stored) == 1 and len(amounts) == 1:
+            elif len(stored) == 1 and len(amounts) == 1 and stored[0] / 2 <= amounts[0] <= stored[0] * 2:
                 seen.append(f"{head}; {quote}")
                 proposals.append(f"Proposed correction: {_money(stored[0])} -> {_money(amounts[0])} ({what}{read})")
             else:

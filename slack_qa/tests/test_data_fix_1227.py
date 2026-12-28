@@ -203,3 +203,8 @@ def test_price_for_a_listing_with_no_pdf_says_it_cannot_check(monkeypatch, tmp_p
 def test_price_card_never_repeats_the_report_or_an_email_in_a_quoted_line(monkeypatch, tmp_path):
     w, p = price_card(monkeypatch, tmp_path, FILL + "\nSaturday rental $4,500 questions jane.doe@example.org 614-555-0100\n")
     assert "jane.doe" not in w.text(p) and "555-0100" not in w.text(p) and "out of date" not in w.text(p)
+
+
+def test_a_figure_far_from_the_stored_one_is_not_proposed(monkeypatch, tmp_path):
+    w, p = price_card(monkeypatch, tmp_path, FILL + "\nChair rental $5 each\n")
+    assert "Proposed correction" not in w.text(p) and "can't tell" in w.text(p)
