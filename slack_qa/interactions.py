@@ -891,7 +891,8 @@ class Interactions:
                                          user, result_text=(p.get("result_text") or "") + f" (Undo: {res['text']})")
         self._refresh(p)
         if p.get("kind") == "pdf_report":
-            self.store.audit("undo", p, user)
+            if p.get("status") == "undone":
+                self.store.audit("undo", p, user)
             self._say_result(p, chan)
         self.pump()                        # the queue waits while an undo runs
         return "undo:" + ("unknown" if res.get("unknown") else "ok" if res.get("ok") else "failed")
@@ -900,8 +901,8 @@ class Interactions:
         """Undo a change a founder's request made without a click: put the old value (or the old visibility) back through the
         same endpoint, with the same drift guard: a value someone has changed since is left alone."""
         if p.get("status") == "applied" and p.get("kind") == "visibility" and self._not_as_left(p):
-            self._note_refused(p, "Undo not done: this listing was changed outside the bot since, so it "
-                                  "is not as this card left it. Nothing was changed.", chan, user, thread)
+            self._note_refused(p, "Undo not done: this listing was changed outside the bot since, or I "
+                                  "could not read it. Nothing was changed.", chan, user, thread)
             return "undo:refused"
         if p.get("status") == "applied" and self._changed_later(p):
             self._note_refused(p, "Undo not done: a later card changed the same value on this listing. Undo that one "
@@ -923,7 +924,11 @@ class Interactions:
         if res.get("unknown"):
             p, _ = self.store.transition(p["id"], {"undoing"}, "unknown", user, result_text=res.get("text", ""),
                                          unknown_from="undoing")
-        elif res.get("ok") and not res.get("dry_run") and self._still_new(p):
+        elif res.get("ok") and not res.get("dry_run") and self._read_state(p) is None:
+            p, _ = self.store.transition(p["id"], {"undoing"}, "unknown", user, unknown_from="undoing", result_text=
+                                         "The undo was sent, but I could not confirm it by reading the listing back.")
+            res = dict(res, unknown=True)
+        elif res.get("ok") and not res.get("dry_run") and self._read_state(p) == "applied":
             p, _ = self.store.transition(p["id"], {"undoing"}, "applied", user, result_text=(p.get("result_text") or "") +
                                          " (Undo: the read-back still shows the changed value. Press Undo again or check.)")
             res = dict(res, ok=False)
@@ -941,21 +946,20 @@ class Interactions:
         return any(key(q) == key(p) and (q.get("seq") or 0) > (p.get("seq") or 0) and q.get("result") is not None
                    and q.get("status") in ("applied", "applying", "unknown", "undoing") for q in self.store.all())
 
-    def _not_as_left(self, p) -> bool:
-        """True when a read says the listing is no longer hidden / shown the way this card left it. A read that cannot be made
-        does not block: ep279 then answers "already ..." if there is nothing to put back."""
-        try:
-            return self.status_fns[p["kind"]](p).get("state") == "none"
-        except Exception:  # noqa: BLE001
-            return True
-
-    def _still_new(self, p) -> bool:
-        """True only when a read says the value the card wrote is still there after the undo."""
+    def _read_state(self, p):
+        """"applied" (the card's value is live) / "none" (the old one) / "blind" (no Xano reads here) / None (the read
+        failed or shows neither)."""
         try:
             st = self.status_fns[p["kind"]](p)
         except Exception:  # noqa: BLE001
-            return False
-        return st.get("state") == "applied"
+            return None
+        if st.get("blind"):
+            return "blind"
+        return st.get("state") if st.get("state") in ("applied", "none") else None
+
+    def _not_as_left(self, p) -> bool:
+        """True unless the listing can be read as this card left it (or there are no reads here at all)."""
+        return self._read_state(p) in ("none", None)
 
     def _note_refused(self, p, why, chan, user, thread) -> None:
         with self.store._lock:

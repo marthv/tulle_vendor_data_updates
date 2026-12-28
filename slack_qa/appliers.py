@@ -344,7 +344,7 @@ def vendor_edit_status(payload: dict, xano=None) -> dict:
         from xano_ro import ReadOnlyXano
         xano = ReadOnlyXano(cache_ttl=0)
     if not getattr(xano, "enabled", True):
-        return {"state": "unknown", "text": "I can't read Xano from here, so I can't check."}
+        return {"state": "unknown", "blind": True, "text": "I can't read Xano from here, so I can't check."}
     try:
         rows, _ = xano.rows(11)
     except Exception as e:  # noqa: BLE001
@@ -394,7 +394,7 @@ def visibility_status(payload: dict, xano=None) -> dict:
         from xano_ro import ReadOnlyXano
         xano = ReadOnlyXano(cache_ttl=0)
     if not getattr(xano, "enabled", True):
-        return {"state": "unknown", "text": "I can't read Xano from here, so I can't check."}
+        return {"state": "unknown", "blind": True, "text": "I can't read Xano from here, so I can't check."}
     try:
         rows, _ = xano.rows(11)
     except Exception as e:  # noqa: BLE001

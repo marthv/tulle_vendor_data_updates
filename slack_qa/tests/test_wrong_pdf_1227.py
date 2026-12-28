@@ -50,6 +50,7 @@ class World:
         if not dry:
             monkeypatch.setenv("WRONG_PDF_DRY_RUN", "0")
         monkeypatch.setenv("VENDOR_EDIT_SECRET", "made-up-secret")
+        monkeypatch.setenv("PDF_REPORT_SECRET", "made-up-secret-for-hides")
         monkeypatch.setattr(xano_search, "search", self.search)
         import wrong_pdf
         monkeypatch.setattr(wrong_pdf, "file_text", self.file_text)
@@ -217,7 +218,7 @@ def test_the_other_states_file_with_the_same_name_words_is_never_called_a_match_
     w = World(monkeypatch, tmp_path, [pdf(11, "P1", "V1")], {"P1": texas})
     w.report("V1", WRONG_REPORT)
     p = w.card()
-    assert "TX" in w.text(p) and p["payload"]["verdict"] == "other"
+    assert "TX" in w.text(p) and "tb_approve" not in w.buttons(p)          # its own name is in the file: can't tell
 
 
 def test_name_in_report_does_not_belong_to_the_id(one):
@@ -347,7 +348,7 @@ def test_instructions_inside_a_report_are_not_followed_or_repeated(one):
 
 
 @pytest.mark.parametrize("details,text,approve", [
-    ("This is not a price sheet", "Quillfern Hollow Barn\nOur story. " * 20, True),
+    ("This is not a price sheet", "Quillfern Hollow Barn\nOur story. " * 20, False),
     ("This is not a price sheet", RIGHT, False),
     ("The pdf will not open", "BROKEN", True),
     ("The pdf will not open", RIGHT, False),
@@ -539,3 +540,93 @@ def test_a_venue_hide_changed_outside_the_bot_is_not_undone(tmp_path):
     store, make, undo, calls = applied(tmp_path, "visibility", HIDE, {"new_visibility": "0"}, before="none")
     p = make()
     assert undo(p) == "undo:refused" and not calls and "outside" in store.get(p["id"])["result_text"]
+
+
+# --- the independent check's cases (2026-12-27): a mention is not ownership; the other two report kinds -------------
+LAKE = "Zindel Lakehouse, 77 Harbor St, Portland, ME 04101"
+FILL = "Ceremony and reception details. " * 8
+
+
+@pytest.mark.parametrize("text", [
+    "Northgate Hospitality\nOur venues: Zindel Lakehouse and more\nRental $5,000. " + FILL,      # sister venue listed
+    "Northgate Group\nCeremony on the Zindel Lakehouse terrace\nRental $5,000. " + FILL,        # a space with that name
+    "Northgate Group\nRental $5,000. " + FILL + "\fMenus. " + FILL + "\fNearby places to stay: " + LAKE,   # page 3
+    "Northgate Group\nRental $5,000. " + FILL + "\f" + LAKE,                                    # name+street, not page 1
+    LAKE + "\nRental $5,000. Offered with our Quillfern team. " + FILL])                         # a word of this name
+def test_a_mention_of_another_venue_is_not_ownership(monkeypatch, tmp_path, text):
+    w = World(monkeypatch, tmp_path, [pdf(11, "P1", "V1")], {"P1": text})
+    w.report("V1", WRONG_REPORT)
+    assert w.buttons(w.card()) == ["tb_reject", "tb_wp_edit"]
+
+
+@pytest.mark.parametrize("text", ["Northgate Group\nSaturday rental 6,500 USD. " + FILL,
+                                  "Quillfern Hollow Barn\nSaturday 6500, Friday 4900. " + FILL])
+def test_not_a_price_sheet_never_gets_approve(monkeypatch, tmp_path, text):
+    w = World(monkeypatch, tmp_path, [pdf(11, "P1", "V1")], {"P1": text})
+    w.report("V1", "This is not a price sheet")
+    p = w.card()
+    assert w.buttons(p) == ["tb_reject", "tb_wp_edit"] and "price sheet" in w.store.get(p["id"])["plain"]["happens"]
+    assert "looks wrong" not in w.text(p)
+
+
+class Drive:
+    def __init__(self, mime, trashed=False, error=None):
+        self.mime, self.trashed, self.error = mime, trashed, error
+
+    def meta(self, fid):
+        return {"mimeType": self.mime, "trashed": self.trashed}
+
+    def text(self, fid, deadline):
+        if self.error:
+            raise self.error
+        return "words", 1
+
+
+class PdfReadError(Exception):
+    pass
+
+
+@pytest.mark.parametrize("drive,state", [
+    (Drive("image/jpeg", error=PdfReadError()), "not_pdf"),
+    (Drive("application/vnd.openxmlformats-officedocument.wordprocessingml.document", error=PdfReadError()), "not_pdf"),
+    (Drive("application/pdf", error=PdfReadError()), "broken"), (Drive("image/jpeg", trashed=True), "broken")])
+def test_broken_only_when_trashed_or_a_pdf_that_does_not_parse(monkeypatch, drive, state):
+    import drive_ro
+    import wrong_pdf
+    monkeypatch.setattr(drive_ro, "get", lambda: drive)
+    assert wrong_pdf.file_text(pdf(11, "P1", "V1"))["state"] == state
+
+
+def test_an_address_on_page_three_is_reported_as_page_three(monkeypatch, tmp_path):
+    w = World(monkeypatch, tmp_path, [pdf(11, "P1", "V1")],
+              {"P1": "Quillfern Hollow Barn\n" + FILL + "\fMenus. " + FILL + "\f9 Mesa Way, Austin, TX 78701"})
+    w.report("V1", WRONG_REPORT)
+    assert "TX (page 3)" in w.text(w.card())
+
+
+def test_a_name_that_is_exactly_another_listing_with_this_id_asks(one):
+    assert one.report("V1", WRONG_REPORT, name="Quillfern Hollow Farm") == "feedback:wrong-pdf:asked"
+    assert not one.store.all()
+
+
+def test_content_changed_behind_the_same_link_is_not_hidden(one):
+    one.report("V1", WRONG_REPORT)
+    one.texts["P1"] = RIGHT
+    one.press(one.card())
+    assert not one.posted and one.shown(11) is True
+
+
+def test_the_hide_uses_its_own_secret_and_sends_nothing_without_it(one, monkeypatch):
+    one.report("V1", WRONG_REPORT)
+    monkeypatch.delenv("PDF_REPORT_SECRET")
+    one.press(one.card())
+    assert not one.posted
+
+
+def test_undo_whose_read_back_fails_never_says_undone(tmp_path):
+    store, make, undo, calls = applied(tmp_path, "vendor_edit", EDIT, {"edit_id": 5, "previous_value": "Ohio"},
+                                       status_state="unknown")
+    p = make()
+    assert undo(p) == "undo:unknown"
+    got = store.get(p["id"])
+    assert got["status"] == "unknown" and "Undone" not in got["result_text"] and "confirm" in got["result_text"]

@@ -272,6 +272,10 @@ def wrong_pdf_dry_run() -> bool:        # WRONG_PDF_DRY_RUN=0 -> Approve / Undo 
     return _dry("WRONG_PDF_DRY_RUN")
 
 
+def pdf_report_secret() -> str:        # PDF_REPORT_SECRET: the wrong-PDF endpoint's own secret (= Xano env tulle_bot_pdf_hide_secret)
+    return _s("PDF_REPORT_SECRET")
+
+
 def task_dry_run() -> bool:            # TASK_DRY_RUN=0 -> Approve files a GitHub issue
     return _dry("TASK_DRY_RUN")
 

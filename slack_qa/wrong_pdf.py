@@ -32,7 +32,7 @@ ENDPOINT = "/pdf/report_hide"
 ACTION_EDIT, ACTION_PICK = "tb_wp_edit", "tb_wp_pick"
 SAID = {"wrong_venue": "the pricing PDF is for a different venue", "not_sheet": "the file is not a price sheet",
         "wont_open": "the PDF will not open", "cropped": "the PDF is cropped or cut off"}
-PROPOSES = {"wrong_venue": "other", "not_sheet": "not_sheet", "wont_open": "broken"}   # verdict that supports each report
+PROPOSES = {"wrong_venue": "other", "wont_open": "broken"}          # "not a price sheet" is never proposed, only picked   # verdict that supports each report
 _DOC = r"(?:pdf|price|prices|pricing|sheet|guide|document|file|brochure|packet)"
 _OTHER = r"(?:wrong|different|another|other)\s+(?:golf\s+)?"
 _NOT = r"(?:\bnot|n['’]t)\s+(?:for\s+)?(?:the\s+|a\s+)?(?:right|correct)\s+"
@@ -95,22 +95,27 @@ def couple_report(ev: dict, text: str) -> bool:
 
 # --- the file ----------------------------------------------------------------------------------------------------
 def file_text(row: dict) -> dict:
-    """{"state": "text", "text", "pages"} | {"state": "broken"} (Drive says gone, or the file does not parse) |
-    {"state": "none"} (we could not look: no credential, no access, too big). Read-only; nothing is kept."""
+    """{"state": "text", "text", "pages"} | {"state": "broken"} (Drive says trashed, or a PDF that does not parse) |
+    {"state": "not_pdf"} (a picture or document: not judged) | {"state": "none"} (we could not look: no credential, no
+    access, too big). Read-only; nothing is kept."""
     d = drive_ro.get()
     fid = str(row.get("drive_file_id") or "").strip() or drive_ro.file_id(row.get("PDF_Link"))
     if not d or not fid:
         return {"state": "none"}
+    mime = ""
     try:
         meta = d.meta(fid)
         if meta.get("trashed"):
             return {"state": "broken"}
+        mime = str(meta.get("mimeType") or "")
+        if mime != "application/pdf":
+            return {"state": "not_pdf"}
         text, pages = d.text(fid, time.time() + 40)
         return {"state": "text", "text": text, "pages": pages}
     except Exception as e:  # noqa: BLE001
         # only a parse failure says the FILE is bad; an HTTP or timeout error may be our own access
-        return {"state": "broken"} if type(e).__name__ in ("PdfReadError", "PdfStreamError", "EmptyFileError") \
-            else {"state": "none"}
+        bad = mime == "application/pdf" and type(e).__name__ in ("PdfReadError", "PdfStreamError", "EmptyFileError")
+        return {"state": "broken" if bad else "none"}
 
 
 def _words(s: str) -> list[str]:
@@ -128,21 +133,21 @@ def _domain(s: str) -> str:
 
 
 def held_elsewhere(listing: dict, pages: list[str], others: list[dict]) -> str:
-    """A line naming the OTHER venue we hold that this file belongs to, or "". The only evidence a hide is offered on:
-    page 1 carries another venue's whole name, or the file prints another listing's street and ZIP."""
-    mine = set(_words(listing.get("Name")))
+    """A line naming the OTHER venue we hold that this file belongs to, or "". Page 1 must carry that venue's whole name
+    AND its street with ZIP: a name or an address alone may only be a mention (a sister venue, a space, a place to stay)."""
     page1 = f" {' '.join(_words(pages[0]))} "
-    text = "\f".join(pages)
     for o in others:
         if o.get("Vendor_ID") == listing.get("Vendor_ID") or "venue" not in str(o.get("Category") or "").lower():
             continue
         words = _words(o.get("Name"))
         at = STREET.search(str(o.get("Address") or ""))
         zip_ = re.search(r"\b\d{5}\b(?=[^\d]*$)", str(o.get("Address") or ""))
-        if at and zip_ and re.search(rf"\b{at.group(1)}\s+{at.group(2)}", text, re.I) and zip_.group(0) in text:
-            return f"it prints the street address of another venue we list: {esc(o.get('Name'))} ({esc(o.get('Vendor_ID'))})"
-        if len(words) > 1 and not set(words) <= mine and set(words) - GENERIC and f" {' '.join(words)} " in page1:
-            return f"page 1 names another venue we list: {esc(o.get('Name'))} ({esc(o.get('Vendor_ID'))})"
+        if not (at and zip_ and len(words) > 1 and set(words) - GENERIC and f" {' '.join(words)} " in page1):
+            continue
+        street_rx = rf"\b{at.group(1)}\s+{at.group(2)}"
+        if re.search(street_rx, pages[0], re.I) and zip_.group(0) in pages[0]:
+            return (f"page 1 has the name and street address of another venue we list: {esc(o.get('Name'))} "
+                    f"({esc(o.get('Vendor_ID'))})")
     return ""
 
 
@@ -153,6 +158,8 @@ def check(listing: dict, got: dict, printed: list[str], others: list[dict] = ())
     core = [w for w in _words(name) if w not in GENERIC and len(w) > 2] or _words(name)
     if got["state"] == "broken":
         return {"verdict": "broken", "saw": ["the stored file did not open for me (missing, or not a readable PDF)"]}
+    if got["state"] == "not_pdf":
+        return {"verdict": "unsure", "saw": ["the stored file is not a PDF (a picture or a document), so I can't judge it"]}
     if got["state"] != "text" or len(got["text"].strip()) < 80:
         saw = ["I could not read the file's text" if got["state"] != "text" else "the file has almost no readable text"]
         if printed and any(set(core) <= set(_words(p)) for p in printed):
@@ -175,7 +182,8 @@ def check(listing: dict, got: dict, printed: list[str], others: list[dict] = ())
     where = ""
     if places:
         c, s = places[0]
-        where = f"an address in {esc(c[-30:])}, {s} (page {at(rf',\\s*{s}\\s+[0-9]{{5}}') or 1})"
+        place_rx = rf",\s*{s}\s+[0-9]{{5}}"
+        where = f"an address in {esc(c[-30:])}, {s} (page {at(place_rx) or 1})"
     saw = []
     money = bool(MONEY.search(got["text"]))
     if full:
@@ -193,7 +201,7 @@ def check(listing: dict, got: dict, printed: list[str], others: list[dict] = ())
     other = "" if on_street or on_domain else held_elsewhere(listing, pages, others)
     if on_street or on_domain:
         verdict = "match"
-    elif other and (elsewhere or not full):
+    elif other and not set(core) & words:              # not one distinguishing word of this venue's name in the file
         saw.append(other)
         verdict = "other"
     elif full and not elsewhere:
@@ -208,8 +216,8 @@ def check(listing: dict, got: dict, printed: list[str], others: list[dict] = ())
 
 def check_for(kind: str, listing: dict, got: dict, printed: list[str], others: list[dict] = ()) -> dict:
     c = check(listing, got, printed, others)
-    if kind == "not_sheet" and got["state"] == "text" and len(got["text"].strip()) >= 80 and not c.get("money"):
-        c = dict(c, verdict="not_sheet")
+    if kind == "not_sheet" and c["verdict"] != "broken":
+        c = dict(c, verdict="unsure")          # no "$" proves nothing ("6,500 USD"); a person decides through Edit
     if kind == "wont_open" and got["state"] == "text":
         c = {"verdict": "match", "saw": [f"it opens for me ({got.get('pages', '?')} pages, text readable)"]}
     if kind == "cropped":
@@ -329,7 +337,8 @@ def build_card(listing: dict, kind: str, row: dict | None, checks: list[dict], e
         lines = ["*Proposal:* no change. I found a match: the file(s) fit this venue, so the report looks wrong.",
                  "*Confidence:* likely. Use Edit if you have looked and want to hide one anyway."]
     else:
-        why = ("I could not find this venue's name in the file; I can't tell whether it is the wrong file."
+        why = ("I can't tell from the file whether it is a price sheet." if kind == "not_sheet" else
+               "I could not find this venue's name in the file; I can't tell whether it is the wrong file."
                if any(c.get("named") is False for c in checks) else "I can't tell whether it is the wrong file.")
         lines = [f"*Proposal:* none. {why} Open it and use Edit to choose a PDF to hide, or close with no change.",
                  "*Confidence:* cannot tell"]
@@ -384,6 +393,11 @@ def handle(watcher, ev: dict, text: str) -> str | None:
         return ask(watcher, ev, today, f"The report's venue name does not match {vid} "
                                        f"({esc(listing.get('Name'))}), so I have not picked a venue or a file. "
                                        "Which listing is meant?")
+    said, own = dedupe.norm(req["name"]), dedupe.norm(listing.get("Name"))
+    twin = next((r for r in watcher.directory.rows() if said != own and dedupe.norm(r.get("Name")) == said), None)
+    if twin:
+        return ask(watcher, ev, today, f"The report gives {vid} ({esc(listing.get('Name'))}) but the name of another "
+                                       f"listing, {esc(twin.get('Vendor_ID'))} ({esc(twin.get('Name'))}). Which one is meant?")
     try:
         rows = pdf_rows(watcher.xano, vid)
         visible = shown(rows)
@@ -516,6 +530,11 @@ def approve_gate(clicks, p: dict) -> str:
         if not row or row.get("Show_PDF") is False or str(row.get("PDF_ID")) != pl["pdf_id"] \
                 or str(row.get("PDF_Link") or "") != pl["pdf_link"]:
             return "The PDF changed since this card was posted (hidden, moved or replaced), so nothing was sent."
+        if not pl.get("picked"):               # the bot's own proposal: the file may have been replaced at the same link
+            listing = xano_search.search(clicks.xano, 11, "Vendor_ID", [pl["vendor_id"]])[0]
+            now = check_for(pl["report"], listing, file_text(row), [], clicks.xano.rows(11)[0])
+            if now["verdict"] != PROPOSES.get(pl["report"]):
+                return "The file no longer reads the way the card said, so nothing was sent."
         if effect(clicks.xano, pl["vendor_id"], row, rows) != pl["effect"]:
             return "What couples would see has changed since this card was posted, so nothing was sent."
     except Exception as e:  # noqa: BLE001
@@ -567,12 +586,12 @@ def apply(payload: dict, user: str, proposal_id: str, dry_run: bool = True, mode
     pid = esc(payload.get("pdf_id"))
     if dry_run or config.wrong_pdf_dry_run():
         return _out(True, f"Dry run: PDF {pid} would be {'shown again' if undo else 'hidden'}. Nothing was written.", dry=True)
-    if not config.vendor_edit_secret():
-        return _out(False, "VENDOR_EDIT_SECRET isn't set, so nothing was sent.")
+    if not config.pdf_report_secret():
+        return _out(False, "PDF_REPORT_SECRET isn't set, so nothing was sent.")
     r = _post(config.vendor_edit_base().rstrip("/") + ENDPOINT,
               {"mode": mode, "vendor_id": payload["vendor_id"], "pdf_id": payload["pdf_id"],
                "pdf_row_id": payload["pdf_row_id"], "proposal_id": proposal_id, "actor_slack_id": user,
-               "source": "tulle_bot_pdf_report", "secret": config.vendor_edit_secret()})
+               "source": "tulle_bot_pdf_report", "secret": config.pdf_report_secret()})
     if r.get("unknown"):
         return _out(False, f"Xano gave {esc(r['error'])}, so I can't tell whether PDF {pid} changed.", unknown=True)
     if not r.get("ok"):
