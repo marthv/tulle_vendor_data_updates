@@ -462,4 +462,10 @@ def pdf_report(payload: dict, user: str, proposal_id: str, dry_run: bool = True,
     return wrong_pdf.apply(payload, user, proposal_id, dry_run, mode=mode)
 
 
-APPLIERS = {"pdf_report": pdf_report, "merge": merge, "vendor_edit": vendor_edit, "task": task, "visibility": visibility, "pdf_hide": pdf_hide}
+def location_fix(payload: dict, user: str, proposal_id: str, dry_run: bool = True, mode: str = "apply") -> dict:
+    """A reported location, written through vendor_edit field by field (data_fix.py)."""
+    import data_fix
+    return data_fix.apply(payload, user, proposal_id, dry_run, mode=mode)
+
+
+APPLIERS = {"location_fix": location_fix, "pdf_report": pdf_report, "merge": merge, "vendor_edit": vendor_edit, "task": task, "visibility": visibility, "pdf_hide": pdf_hide}

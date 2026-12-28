@@ -276,6 +276,18 @@ def pdf_report_secret() -> str:        # PDF_REPORT_SECRET: the wrong-PDF endpoi
     return _s("PDF_REPORT_SECRET")
 
 
+def feedback_location_fix() -> bool:   # FEEDBACK_LOCATION_FIX=1 (default off): the location card (data_fix.py; needs FEEDBACK_WATCH=1)
+    return _flag("FEEDBACK_LOCATION_FIX", False)
+
+
+def location_fix_dry_run() -> bool:     # LOCATION_FIX_DRY_RUN=0 -> its Approve writes (VENDOR_EDIT_DRY_RUN must be 0 too)
+    return _dry("LOCATION_FIX_DRY_RUN")
+
+
+def feedback_price_card() -> bool:      # FEEDBACK_PRICE_CARD=1 (default off): the price card. Propose only: it has no write
+    return _flag("FEEDBACK_PRICE_CARD", False)
+
+
 def task_dry_run() -> bool:            # TASK_DRY_RUN=0 -> Approve files a GitHub issue
     return _dry("TASK_DRY_RUN")
 

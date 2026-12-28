@@ -143,6 +143,11 @@ class FeedbackWatcher:
             done = wrong_pdf.handle(self, ev, post_text(ev))
             if done:
                 return done
+        if config.feedback_location_fix() or config.feedback_price_card():
+            import data_fix
+            done = data_fix.handle(self, ev, post_text(ev))
+            if done:
+                return done
         listing = config.asked_for_list_will_post()
         if config.feedback_venue_requests() or listing:
             import trends

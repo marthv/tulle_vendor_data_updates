@@ -26,7 +26,7 @@ ACTIONS = (cards.ACTION_APPROVE, cards.ACTION_REJECT, cards.ACTION_UNDO, cards.A
            cards.ACTION_PDF_HIDE, cards.ACTION_PDF_KEEP, cards.ACTION_PDF_RECHECK, cards.ACTION_PRICE_RECHECK,
            cards.ACTION_SWAP, cards.ACTION_ALLOW, cards.ACTION_QUEUE_CANCEL, cards.ACTION_QUEUE_RESUME, cards.ACTION_LIST_APPROVE,
            cards.ACTION_SWEEP_ALL, cards.ACTION_SWEEP_ONE, cards.ACTION_SWEEP_DISMISS, cards.ACTION_SWEEP_NO,
-           "tb_wp_edit", "tb_wp_pick")
+           "tb_wp_edit", "tb_wp_pick", "tb_loc_edit")
 
 
 def _took(text, t0: float) -> str:
@@ -96,13 +96,19 @@ def _pdf_report_status(p):
     return wrong_pdf.status(p["payload"])
 
 
+def _location_status(p):
+    import data_fix
+    return data_fix.status(p["payload"])
+
+
 def _status_fns():
     return {"merge": lambda p: appliers.merge_status(p["payload"], p["id"]),
             "vendor_edit": lambda p: appliers.vendor_edit_status(p["payload"]),
             "task": lambda p: appliers.task_status(p["payload"], p["id"]),
             "visibility": lambda p: appliers.visibility_status(p["payload"]),
             "pdf_hide": lambda p: appliers.pdf_hide_status(p["payload"], p["id"]),
-            "pdf_report": _pdf_report_status}
+            "pdf_report": _pdf_report_status,
+            "location_fix": _location_status}
 
 
 class Interactions:
@@ -240,7 +246,14 @@ class Interactions:
                 return "ignored:edit"
             import wrong_pdf
             return wrong_pdf.chooser(self, p, chan, thread)
-        if p.get("kind") == "pdf_report" and aid == cards.ACTION_APPROVE:
+        if aid == "tb_loc_edit":
+            if p.get("kind") != "location_fix" or not config.feedback_location_fix():
+                return "ignored:edit"
+            import data_fix
+            return data_fix.edit_help(self, p, chan, thread)
+        if p.get("kind") == "price_report" and aid != cards.ACTION_REJECT:
+            return "ignored:price-is-propose-only"
+        if p.get("kind") in ("pdf_report", "location_fix") and aid == cards.ACTION_APPROVE:
             return self._approve_report(p, user, chan, thread)
         if aid == cards.ACTION_REJECT:
             return self._reject(p, user, chan, thread)
@@ -259,10 +272,14 @@ class Interactions:
         if p.get("status") != "pending":
             self._ephemeral(chan, user, f"That one is already {p.get('status')}.", thread)
             return "noop:" + str(p.get("status"))
-        why = wrong_pdf.approve_gate(self, p)
+        if p.get("kind") == "location_fix":
+            import data_fix
+            why = data_fix.approve_gate(self, p)
+        else:
+            why = wrong_pdf.approve_gate(self, p)
         if why:
             self._ephemeral(chan, user, why, thread)
-            return "refused:wrong-pdf"
+            return "refused:wrong-pdf" if p.get("kind") == "pdf_report" else "refused:location"
         out = self._approve(p, user, chan, thread)
         if out == "approved:applied":
             self.store.audit("apply", self.store.get(p["id"]), user)
@@ -819,6 +836,10 @@ class Interactions:
         is back (present, merged_into blank). A PDF-hide undo: every hidden PDF row is visible again (Show_PDF not false)."""
         import xano_search
         try:
+            if p.get("kind") == "location_fix":
+                import data_fix
+                moved = data_fix.not_as(self.xano, p.get("payload") or {}, "old_value")
+                return (not moved), (f"not back: {', '.join(moved)}" if moved else "")
             if p.get("kind") == "pdf_report":
                 pl = p.get("payload") or {}
                 rows = xano_search.search(self.xano, 10, "Vendor_ID", [pl["vendor_id"]])
@@ -858,7 +879,17 @@ class Interactions:
                        "changed.")
                 self._note_refused(p, why, chan, user, thread)
                 return "undo:refused"
-        if p.get("kind") not in ("merge", "pdf_hide", "pdf_report"):
+        if p.get("kind") == "location_fix" and p.get("status") == "applied":
+            import data_fix
+            try:
+                moved = data_fix.not_as(self.xano, p.get("payload") or {}, "new_value")
+            except Exception:  # noqa: BLE001
+                moved = ["the listing (it could not be read)"]
+            if moved:
+                self._note_refused(p, f"Undo not done: {', '.join(moved)} changed since this card wrote it. Nothing was "
+                                      "changed.", chan, user, thread)
+                return "undo:refused"
+        if p.get("kind") not in ("merge", "pdf_hide", "pdf_report", "location_fix"):
             return "ignored:undo-not-merge"
         was = p.get("status")
         again = was == "undone" and bool((p.get("result") or {}).get("warnings"))      # ep578 v3: undo may be run again
@@ -890,7 +921,7 @@ class Interactions:
             p, _ = self.store.transition(p["id"], {"undoing"}, was if was in ("applied", "partial", "undone") else "applied",
                                          user, result_text=(p.get("result_text") or "") + f" (Undo: {res['text']})")
         self._refresh(p)
-        if p.get("kind") == "pdf_report":
+        if p.get("kind") in ("pdf_report", "location_fix"):
             if p.get("status") == "undone":
                 self.store.audit("undo", p, user)
             self._say_result(p, chan)

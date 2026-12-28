@@ -25,7 +25,8 @@ MAX_FALLBACK = 3000
 FOOTER = "Proposed by Tulle Bot. Only approvers can apply this."
 KIND_LABEL = {"merge": "Merge duplicate vendors", "vendor_edit": "Vendor data fix", "task": "New task",
               "visibility": "Hide or show a vendor", "pdf_hide": "Hide a repeated PDF",
-              "pdf_report": "Wrong PDF report"}
+              "pdf_report": "Wrong PDF report",
+              "location_fix": "Location report", "price_report": "Price report"}
 # button words for kinds that say it in their own words: (approve, reject)
 BUTTON_WORDS = {"pdf_hide": ("Hide the extra copy", "Leave as is")}
 ACTION_APPROVE, ACTION_REJECT, ACTION_UNDO, ACTION_RECHECK = "tb_approve", "tb_reject", "tb_undo", "tb_recheck"
@@ -185,7 +186,7 @@ def render(p: dict, extra_blocks: list[dict] | None = None, confirm_text: str | 
             pass                                    # undone / never applied: the duplicate is not hidden
         elif plain.get("hidden"):                   # merges hide the duplicate (owner exception 2026-11-20)
             happens += " " + plain["hidden"] + (", and you can undo this from the card." if can_undo else ".")
-        elif can_undo and kind != "pdf_report":      # a card proposed before 2026-11-20
+        elif can_undo and kind not in ("pdf_report", "location_fix", "price_report"):      # a card proposed before 2026-11-20
             happens += " You can undo this from the card."            # only when an undo is actually possible
         blocks: list[dict] = [_section(plain["headline"])]
         if kind == "merge" and status0 in ("pending", "dry_run"):    # side by side + mismatch banner (QA 2026-11-22)
@@ -236,6 +237,12 @@ def render(p: dict, extra_blocks: list[dict] | None = None, confirm_text: str | 
             if payload.get("no_approve"):
                 buttons = [_btn(ACTION_REJECT, p["id"], "Close, no change")]
             buttons.append(_btn("tb_wp_edit", p["id"], "Edit: choose the PDF"))
+        if kind == "location_fix":
+            if payload.get("no_approve"):
+                buttons = [_btn(ACTION_REJECT, p["id"], "Close, no change")]
+            buttons.append(_btn("tb_loc_edit", p["id"], "Edit: type the value"))
+        if kind == "price_report":
+            buttons = [_btn(ACTION_REJECT, p["id"], "Reject")]
         losers = list(payload.get("losers") or [])
         if kind == "merge" and payload.get("snapshots") and not waiting:
             buttons += [_btn(ACTION_SWAP if n == 1 else f"{ACTION_SWAP}:{n}", f"{p['id']}|{n}", "Keep the duplicate instead" if len(losers) == 1 else
@@ -268,8 +275,8 @@ def render(p: dict, extra_blocks: list[dict] | None = None, confirm_text: str | 
         # Undo puts the old value back, on a clicked card or a founder's no-click one (only when something did change)
         if status == "applied" and kind in ("vendor_edit", "visibility") and p.get("result"):
             buttons.append(_btn(ACTION_UNDO, p["id"], "Undo", confirm=UNDO_LISTING_CONFIRM))
-        if status == "applied" and kind == "pdf_report":
-            buttons.append(_btn(ACTION_UNDO, p["id"], "Undo", confirm=UNDO_HIDE_CONFIRM))
+        if status == "applied" and kind in ("pdf_report", "location_fix"):
+            buttons.append(_btn(ACTION_UNDO, p["id"], "Undo", confirm=UNDO_HIDE_CONFIRM if kind == "pdf_report" else UNDO_LISTING_CONFIRM))
         if status == "applied" and kind == "pdf_hide":
             buttons.append(_btn(ACTION_UNDO, p["id"], "Undo hide", confirm=UNDO_HIDE_CONFIRM))
     pdf = (payload.get("pdf_check") or {}) if kind == "merge" else {}
@@ -363,7 +370,7 @@ def outcome_line(p: dict) -> str:
     if st == "undoing":
         undo = f"<@{p['undo_by']}>" if p.get("undo_by") else who
         return f":hourglass_flowing_sand: Undoing… (up to a minute) asked for by {undo}."
-    if st == "undone" and p.get("kind") in ("vendor_edit", "visibility", "pdf_report"):
+    if st == "undone" and p.get("kind") in ("vendor_edit", "visibility", "pdf_report", "location_fix"):
         undo = f"<@{p['undo_by']}>" if p.get("undo_by") else who
         return f":leftwards_arrow_with_hook: Undone by {undo}. {res}"
     if st == "undone" and p.get("kind") == "pdf_hide":
