@@ -149,7 +149,8 @@ def check(listing: dict, got: dict, printed: list[str]) -> dict:
     mine = _domain(listing.get("Website"))
     theirs = {(a or b or c).lower().removeprefix("www.") for a, b, c in DOMAIN.findall(got["text"])} - FREE_MAIL
     on_domain = bool(mine) and any(t == mine or t.endswith("." + mine) for t in theirs)
-    places = [(c.split("\n")[-1].strip(), s) for c, s in ADDR_ST.findall(got["text"]) if s in STATES]
+    places = [(" ".join(c.split()[-2:]), s)          # two words at most: never a line that could hold a name
+               for c, s in ADDR_ST.findall(got["text"]) if s in STATES]
     my_state = _state_of(listing)
     elsewhere = bool(places) and bool(my_state) and all(STATES[s] != my_state for _c, s in places)
     where = ""
@@ -268,6 +269,8 @@ def effect_lines(e: dict) -> list[str]:
         out.append(f"*Price on the venue page after:* not checked ({esc(page['cant'])}).")
     if page.get("not_venue"):
         out.append("Not a venue, so there is no venue-page price to work out.")
+    if page.get("after") == "no price shown":
+        out.append(":rotating_light: The venue page would show NO price after this.")
     if e["pdfs_after"] == 0:
         out.append(":warning: This is the only PDF shown for this venue.")
     if e["prices_after"] == 0:

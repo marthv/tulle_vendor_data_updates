@@ -488,3 +488,10 @@ def test_wont_open_when_we_cannot_look_is_not_called_broken(monkeypatch):
     import wrong_pdf
     monkeypatch.setattr(drive_ro, "get", lambda: None)
     assert wrong_pdf.file_text(pdf(11, "P1", "V1")) == {"state": "none"}
+
+
+def test_a_venue_left_with_no_price_is_said_plainly(one, monkeypatch):
+    import wrong_pdf
+    monkeypatch.setattr(wrong_pdf, "page_price", lambda *a: {"now": "$4,000", "after": "no price shown"})
+    one.report("V1", WRONG_REPORT)
+    assert "NO price" in one.text(one.card()) and "re-read" in one.text(one.card())
