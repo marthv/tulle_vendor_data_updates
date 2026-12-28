@@ -921,19 +921,21 @@ class Interactions:
             prev = (p.get("result") or {}).get("previous_value", pl.get("old_value"))
             back = dict(pl, old_value=pl.get("new_value"), new_value="" if prev is None else prev, note="undo")
         res = self._run(self.apply_fns[p["kind"]], dict(p, payload=back, dry_run=False), user)
+        seen = self._read_state(p) if res.get("ok") and not res.get("dry_run") else ""
         if res.get("unknown"):
             p, _ = self.store.transition(p["id"], {"undoing"}, "unknown", user, result_text=res.get("text", ""),
                                          unknown_from="undoing")
-        elif res.get("ok") and not res.get("dry_run") and self._read_state(p) is None:
+        elif seen is None:
             p, _ = self.store.transition(p["id"], {"undoing"}, "unknown", user, unknown_from="undoing", result_text=
                                          "The undo was sent, but I could not confirm it by reading the listing back.")
             res = dict(res, unknown=True)
-        elif res.get("ok") and not res.get("dry_run") and self._read_state(p) == "applied":
+        elif seen == "applied":
             p, _ = self.store.transition(p["id"], {"undoing"}, "applied", user, result_text=(p.get("result_text") or "") +
                                          " (Undo: the read-back still shows the changed value. Press Undo again or check.)")
             res = dict(res, ok=False)
         elif res.get("ok") and not res.get("dry_run"):
-            p, _ = self.store.transition(p["id"], {"undoing"}, "undone", user, result_text="Undone. " + res.get("text", ""))
+            p, _ = self.store.transition(p["id"], {"undoing"}, "undone", user, result_text=(
+                "Undo sent and accepted; I can't read listings here to confirm it. " if seen == "blind" else "Undone. ") + res.get("text", ""))
             self.store.audit("undo", p, user)
         else:
             p, _ = self.store.transition(p["id"], {"undoing"}, "applied", user,

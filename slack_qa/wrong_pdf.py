@@ -142,7 +142,7 @@ def held_elsewhere(listing: dict, pages: list[str], others: list[dict]) -> str:
         words = _words(o.get("Name"))
         at = STREET.search(str(o.get("Address") or ""))
         zip_ = re.search(r"\b\d{5}\b(?=[^\d]*$)", str(o.get("Address") or ""))
-        if not (at and zip_ and len(words) > 1 and set(words) - GENERIC and f" {' '.join(words)} " in page1):
+        if not (at and zip_ and len(words) > 1 and set(words) - GENERIC and page1.startswith(f" {' '.join(words)} ")):
             continue
         street_rx = rf"\b{at.group(1)}\s+{at.group(2)}"
         if re.search(street_rx, pages[0], re.I) and zip_.group(0) in pages[0]:
