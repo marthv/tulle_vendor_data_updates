@@ -6,8 +6,8 @@
       "plain_name": "Plans page rating line",
       "kind": "usage",
       "one_line_test": "Do couples notice and tap the rating line (stars and 'out of 5 from N ratings') on the plans page?",
-      "one_line_result": "Not read yet. Went out with the production publish late on 12-27.",
-      "result_as_of": "2026-12-27",
+      "one_line_result": "Not tracked: no event fires when the rating line is shown or tapped. Needs one tracking step on the plans page.",
+      "result_as_of": "2026-12-28",
       "mixpanel_url": null
     },
     {
@@ -15,9 +15,9 @@
       "plain_name": "Voice input in the Tulle Assistant",
       "kind": "usage",
       "one_line_test": "Do couples use the microphone to ask the Tulle Assistant a question?",
-      "one_line_result": "Not read yet. Live since 12-27.",
-      "result_as_of": "2026-12-27",
-      "mixpanel_url": null
+      "one_line_result": "0 of 5 couples shown the microphone tapped it in its first 2 days (to 12-28). Too early to read.",
+      "result_as_of": "2026-12-28",
+      "mixpanel_url": "https://mixpanel.com/project/3963130/app/boards#id=11724085"
     },
     {
       "id": "USAGE-2026-12-next-day-email",
