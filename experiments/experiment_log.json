@@ -8039,6 +8039,191 @@
         }
       ],
       "notes": "Events: venue_hidden, venue_unhidden, venue_unhidden_all, hidden_view_opened, viewed_list_opened, viewed_list_venue_clicked. Only venue_hidden carries the plan (access); split the others by joining on the person. Known faults at launch: header venue count does not drop (fix before the 14-day read); map pins and count keep hidden venues; desktop-map hides recorded as 'table'; no message when all 12 on a page are hidden; View Map covers the page arrows until scrolled; 'Viewed yesterday' vs 'Viewed today'; a rare failed re-hide stays hidden until reload. Viewed history starts empty at launch. Ships with arm C pass 2, the floating Table / Map button and voice input."
+    },
+    {
+      "id": "EXP-2026-12-assistant-free-3",
+      "name": "3 free Assistant questions for half of couples without Forever",
+      "status": "live",
+      "category": "Assistant",
+      "bucket": "payment_funnel",
+      "tier": "money",
+      "framework_version": 2,
+      "go_live_fill": "Switched on 2026-12-28 04:51 UTC (2026-12-27 evening US Eastern) by setting REC_ASSISTANT_FREE_QUESTIONS=3 on the Assistant server, on the owner's yes. WeWeb production carries the chat component 1.0.1 and the page changes since about 04:47 UTC the same day.",
+      "what_changed": "A test. Half of couples without Forever get 3 free Assistant questions (no prices for never-paid couples) and a new entry on Discovery. The other half see today's lock. HEADLINE (owner's question): in the test half, of couples who open the Assistant, how many tap View Plans and reach the plans page. A/B VERDICT: of all couples counted in each half, how many reach the plans page. Payments are the second read and undercount. HOW TO TURN IT OFF: set REC_ASSISTANT_FREE_QUESTIONS to 0 on the Assistant server (rec-engine).",
+      "plain_line": "A test. Half of couples without Forever get 3 free Assistant questions (no prices for never-paid couples) and a new entry on Discovery. The other half see today's lock. HOW TO TURN IT OFF: set REC_ASSISTANT_FREE_QUESTIONS to 0 on the Assistant server (rec-engine).",
+      "surfaces": [
+        "planner",
+        "discovery"
+      ],
+      "audience": {
+        "segment": "Couples without Forever that the Assistant refuses today (never paid, lapsed plan, current 1-week or 4-week-or-longer plan). Out: Forever, vendors, team and test accounts, and accounts with no purchase on file that already have the Assistant",
+        "est_daily_exposed": 80,
+        "est_note": "Signups ran 1,072 in the 13 days 12-14..12-26 (about 80 a day, about 2,500 a month). Returning accounts add to this; not measured."
+      },
+      "hypothesis": "If we give couples without Forever a way in on Discovery and three free Assistant answers, then more of them reach the plans page (and buy), because today they only see a card.",
+      "tests": "HEADLINE (owner's question): in the test half, of couples who open the Assistant, how many tap View Plans and reach the plans page. A/B VERDICT: of all couples counted in each half, how many reach the plans page.",
+      "goal": "Push more couples to the plans page; payments ideally too.",
+      "owner_words": "2026-12-27: \"success is if people see the value and click on an upsell ticket to get to the pricing page, not necessarily payments. ideally payments too, but at the least, we want to push more people to the pricing page, so usage of the question and rate of clicking on view plans / upsell on the assistant page is what proces which is more successful.\"",
+      "assignment": {
+        "type": "split",
+        "rule": "hash_pct",
+        "salt": "assistant-free-3",
+        "pct": 50,
+        "hash_digits": "full",
+        "treatment": "free3 (3 free questions + Discovery entry)",
+        "control": "holdout (today's screens)",
+        "note": "int(sha256('assistant-free-3:'+user_id),16) % 100 < 50 = free3, by account id (mirrors rec_service free_trial.split with REC_ASSISTANT_FREE_QUESTIONS_PCT=50). Holdout sends no paywall event. Who is in the test is decided by the exposure events, never by having free_q_arm (every server event carries it). Purchases come from the payment log: apply the rule to the buyer's id. Vendors and Forever excluded; internal and test accounts removed at readout by account id."
+      },
+      "exposure": {
+        "source": "mixpanel:assistant_free_q_page",
+        "surfaces": [
+          "planner",
+          "discovery"
+        ],
+        "note": "Count people, not events. Sent by the page for BOTH halves on the Assistant page and on Discovery (WEWEB_PLAN_free3.md). Confirm it arrives from both halves and both pages before reading anything."
+      },
+      "metric": {
+        "key": "manual",
+        "label": "HEADLINE (owner's question): in the test half, of couples who open the Assistant, how many tap View Plans and reach the plans page. A/B VERDICT: of all couples counted in each half, how many reach the plans page (within 1 and 7 days). Second: payments, undercounted.",
+        "direction": "increase",
+        "baseline": 0.44,
+        "baseline_note": "New sign-ups 2026-11-27..12-19 who viewed the plans page: 959 of 2,173 within 7 days (44%), 935 (43%) within 1 day. All sign-ups, not only Assistant-eligible; returning accounts are likely lower. Mixpanel funnel, internal accounts not removed from the baseline.",
+        "mde_rel": 0.12,
+        "also": [
+          "View Plans click rate from the Assistant: free3 note or lock card (assistant_locked_cta, source assistant_free_questions) over assistant_paywall_shown; both halves' page card button (assistant_gate_cta_clicked) over Assistant page openers",
+          "usage: couples who used question 1, 2, 3 (rec_free_trial_question.question_number)",
+          "Assistant page openers who reach the plans page (his wording). Not a fair comparison alone: free3 has a Discovery entry the holdout lacks, so the two sets of openers differ"
+        ],
+        "second": "payments per counted couple within 14 days, from the payment log; Mixpanel undercounts (19 of 185 price-test accounts sent no browser events; no server-sent payment feed yet)"
+      },
+      "baselines_measured": {
+        "window": "2026-12-14..12-26 unless said",
+        "locked_assistant_page_openers": "13 accounts in 13 days (assistant_gate_shown on a /planner address; about 1 a day, may include staging and internal)",
+        "of_them_reached_plans_within_1_day": "6 of 13",
+        "within_7_days_starts_12-14_to_12-20": "3 of 5",
+        "new_signups_opening_locked_assistant_within_7_days": "3 of 523 (12-14..12-19)",
+        "signups_paid_within_14_days": "43 of 1,532 (2.8%), sign-ups 11-27..12-12, browser events only"
+      },
+      "sample": {
+        "method": "tulle-paywall-decisions pw.py size, 80% power, 50/50; smallest lift found by searching its output. About 3,000 new accounts a month = 1,500 a half a month (half have no Assistant today).",
+        "plans_page_reach_7d_baseline_44pct": {
+          "50_per_half": "+27 points (44% to 71%)",
+          "100_per_half": "+19 points",
+          "2_weeks_700_per_half": "+7.5 points (to 51.5%)",
+          "4_weeks_1500_per_half": "+5.1 points (to 49%)"
+        },
+        "assistant_openers_only_baseline_46pct": {
+          "2_weeks_about_7_per_half": "nothing readable (would need about 99%)",
+          "4_weeks_about_15_per_half": "+43 points",
+          "note": "at today's locked opener rate; the Discovery entry should raise it in free3 only"
+        },
+        "paid_14d_baseline_2.8pct": {
+          "50_per_half": "+17 points",
+          "300_per_half": "+5 points",
+          "1500_per_half": "+1.9 points"
+        }
+      },
+      "bar": "Keep if a larger share of free3 couples than holdout couples reaches the plans page within 7 days, read on the counted-couple funnel, and couples use the questions and tap View Plans. Read at 2 weeks, call at 4. No 'more sales' claim unless the payment log clears pw.py (expect HOLD).",
+      "can_fail": "fewer than 1 in 10 of those reaching the paywall tap to the plans page, or pay taps per account under 0.85 times the holdout",
+      "guardrails": [
+        {
+          "key": "manual",
+          "label": "No real price figure ever reaches a never-paid couple (general direction in words, no numbers, is allowed). Stop the same day. On rec_price_guard_tripped read the answer first. Approved by the owner 2026-12-27.",
+          "max_rise_rel": 0
+        },
+        {
+          "key": "manual",
+          "label": "Payments: stop if free3's paid rate within 14 days is clearly below the holdout's, first read at about 50 counted couples in each half. Approved by the owner 2026-12-27 (\"50 couples not 300\"). The 0.5 figure here is the station's working reading of 'clearly', not his number.",
+          "max_drop_rel": 0.5
+        }
+      ],
+      "guard_ruling": "Owner 2026-12-27: \"when to stop early for the test is right, except id say 50 couples not 300 couples. will take forever to get to 300. and re: real price reaching never paid couples, im fine with general direction in pricing without using numbers, but yes, we should never use real pricing for those never paid couples.\"",
+      "guard_note_coordination": "Coordination's note, not the owner's words: at about 50 couples per half and a paid rate near 2.6%, each half expects about one payer, so the payments guard at 50 can only catch an extreme gap. The primary measures (questions used, View Plans clicks, plans-page reach) have higher rates and are the ones readable at 50. Station arithmetic: at 50 per half and a 44% base, only a gap of about 27 points in plans-page reach can be detected (44% to 71%, or a similar fall).",
+      "other_stops_from_draft": "model spend for trial questions over $20 in a day (the free spending cap defaults to $15 a day and then refuses every free account, so read the live cap first and set the two so the rule can be reached) (not put to the owner as one of his guards). Also from the draft: any total in a 1-week or no-purchase answer, checked by reading answers.",
+      "start_date": "2026-12-28",
+      "planned_days": 28,
+      "review_date": "2027-01-11",
+      "call_date": "2027-01-25",
+      "max_days": 84,
+      "reporting": "manual",
+      "confounds_noted": [
+        "Price test on new accounts 2026-12-26 to 01-23: split by a different salt, so it falls about evenly on both halves; payments per half mix two price sets",
+        "Onboarding test (3 arms) to 01-23: own split, about even; it changes how new couples first reach the plans page",
+        "Phone plans-page layout test to 2027-01-23: own split, about even",
+        "Rating line added to the plans page tonight (2026-12-27): both halves see it, so the halves stay comparable; before/after against the 44% baseline does not",
+        "Voice input and the Discovery Table/Map change live 12-27: both halves",
+        "Forever-only Assistant reads (01-11, 02-08)",
+        "The holdout's plans card now waits for the status reply (at most 4 s) while the test is live",
+        "The named-venue and venue-before-caveat answer changes, if switched on inside the window"
+      ],
+      "stays_readable": "Half against half on the same dates stays readable, because every other change and test falls on both. Not readable: the questions separately from the Discovery entry; any before/after number; the effect on payments unless very large.",
+      "measures": "three free questions plus a new Discovery entry, together: a difference cannot be credited to the questions alone",
+      "risks": [
+        "The page events (assistant_free_q_page, entry shown/tapped, arm on plans view and on the card's events) come from the WeWeb plan and are not confirmed in code; without assistant_free_q_page there is no holdout exposure and no primary read",
+        "Very few couples without Forever open the Assistant page today (about 1 a day)",
+        "Plans-page visits from any cause count (PDF limit popups too), in both halves"
+      ],
+      "rollback": "1. Set REC_ASSISTANT_FREE_QUESTIONS=0 on the Assistant server (rec-engine): everyone is back to today's lock once the server restarts (a few minutes). Nothing else needs changing. 2. Optional, only if the page itself must go back: publish the previous WeWeb build (or turn freeQuestionsLive off and publish). 3. Confirm it is off: /rec/status on a never-paid test account shows no free questions (no free_trial).",
+      "rec_events": {
+        "server_sends": [
+          "rec_free_trial_question (each counted question, after its count is saved: plan = free | lapsed_plan | four_week_plan | one_week_plan | no_purchase_plan | plan_unread, question_number, prices = report | pdf_only | locked)",
+          "rec_free_trial_paywall (every ask after the third, not only the fourth; not the after-third-answer note or a page card)"
+        ],
+        "page_must_add": [
+          "free_q_arm as an event property on the plans-page view itself, not only on the profile",
+          "the arm on pay taps",
+          "the arm on checkout opens",
+          "a page-open event for both halves carrying the arm (the exposure for the holdout)",
+          "Discovery entry shown and tapped: state = open | used_up, source = discovery_entry",
+          "assistant_paywall_shown from the page card, with entry = discovery when the address says so (the component already sends it for its note and lock card)"
+        ],
+        "component_sends": [
+          "assistant_paywall_shown (note: when its button is on screen; lock card: at once; entry = discovery when the address says so)",
+          "rec_price_guard_tripped (where = answer_text | card_reason | chip | widget; no figure): a price reached an account that should get none"
+        ]
+      },
+      "gaps": [
+        "before switch-on: read the live free spending cap (REC_FREE_DAILY_USD) and set it and the stop rule together",
+        "plans-page and checkout events are sent by the page, not the server: they carry free_q_arm only if WeWeb adds it from /rec/status; otherwise re-derive it from the user id with the rule above",
+        "Discovery entry and Assistant page parts were being built in WeWeb on 2026-12-27; not confirmed by this station"
+      ],
+      "links": [
+        "https://mixpanel.com/project/3963130/app/boards#id=11723947"
+      ],
+      "owner": "Vivek",
+      "launched_by": "Vivek",
+      "results": [],
+      "plain_name": "3 free Assistant questions for half of couples without Forever",
+      "launch_lock": {
+        "hash": "fc09b9608f139aa9",
+        "settings": {
+          "id": "EXP-2026-12-assistant-free-3",
+          "type": "split",
+          "rule": "hash_pct",
+          "salt": "assistant-free-3",
+          "percent": 50.0,
+          "treatment": null,
+          "hash digits": "full",
+          "forced ids": [],
+          "excluded ids": [],
+          "start": "2026-12-28T00:00Z",
+          "metric": "manual",
+          "metric params": {},
+          "direction": "increase",
+          "metric wording": "HEADLINE (owner's question): in the test half, of couples who open the Assistant, how many tap View Plans and reach the plans page. A/B VERDICT: of all couples counted in each half, how many reach the plans page (within 1 and 7 days). Second: payments, undercounted.",
+          "read_date": "2027-01-25",
+          "read date as written": "2027-01-11",
+          "exposure": {
+            "source": "mixpanel:assistant_free_q_page",
+            "surfaces": [
+              "planner",
+              "discovery"
+            ],
+            "kinds": null
+          }
+        },
+        "locked_on": "2026-12-28"
+      }
     }
   ],
   "changes": [
@@ -9383,6 +9568,17 @@
       ],
       "source": "weweb",
       "ref": "WeWeb build 1557; events rec_voice_tapped, rec_voice_permission, rec_voice_inserted"
+    },
+    {
+      "date": "2026-12-28",
+      "what": "Assistant 3 free questions test switched on for half of accounts without Forever (by account id), with a Discovery entry and an Assistant page change.",
+      "affects": [
+        "EXP-2026-12-price-anchors",
+        "EXP-2027-01-phone-plans-layout",
+        "EXP-2027-01-onboarding-abc"
+      ],
+      "source": "manual",
+      "ref": "specs: Assistant once they arrive, 2026-12-27"
     }
   ]
 }
