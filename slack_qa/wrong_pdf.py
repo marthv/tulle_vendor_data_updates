@@ -213,7 +213,7 @@ def page_price(xano, vid: str, row_id: int) -> dict:
         cat = str(vend.get("Category") or "")
         if "venue" not in cat.lower():
             return {"not_venue": True}
-        if not (code[pi.FN_SPACES]["pin_ok"] and code[pi.FN_PANEL]["pin_ok"] and code[pi.FN_HIDDEN]["pin_ok"]):
+        if pi.FN_HIDDEN not in code or not all(code[f]["pin_ok"] for f in (pi.FN_SPACES, pi.FN_PANEL, pi.FN_HIDDEN)):
             return {"cant": "a live pricing function changed since my check was written"}
         merged = [r["Vendor_ID"] for r in reader.merged_into([vid])]
         old10 = reader.rows(10, merged) if merged else []

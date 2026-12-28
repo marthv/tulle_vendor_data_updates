@@ -449,3 +449,42 @@ def test_parent_company_with_another_office_address_in_the_same_state_gets_no_ap
     w = World(monkeypatch, tmp_path, [pdf(11, "P1", "V1")], {"P1": text})
     w.report("V1", WRONG_REPORT)
     assert "tb_approve" not in w.buttons(w.card())
+
+
+# --- the price before and after, through the real offline harness with a TOY pricing source --------------------------
+def toy(monkeypatch, hidden_helper=True):
+    pytest.importorskip("quickjs")
+    import price_impact as pi
+    import test_price_impact as tp
+    src54 = tp.TOY54.replace("const rank = {};", "const rank = {};\n        $var.t36 = $var.t36.filter((r) => !($var.hidden_ids || []).includes(r.PDF_ID));")
+    if hidden_helper:
+        src54 = src54.replace("    api.lambda {", '    function.run "utils/hidden_pdf_ids" {\n    } as $hidden_ids\n    api.lambda {', 1)
+    src = {54: src54, 56: tp.TOY56, 21: tp.TOY21, 167: 'function "utils/hidden_pdf_ids" { }'}
+    pi._CODE.clear()
+    monkeypatch.setattr(pi, "PINNED", {f: pi.fingerprint(s, f) for f, s in src.items()})
+    tables = tp.world(s_fee=10000)
+    tables[11] = tables[11][:1]
+    return tp.Fake(tables, src=src)
+
+
+def test_page_price_shows_the_rebuild_without_the_hidden_file(monkeypatch):
+    import price_impact as pi
+    import wrong_pdf
+    got = wrong_pdf.page_price(toy(monkeypatch), "V1", 11)
+    pi._CODE.clear()
+    assert got == {"now": "$10,000", "after": "no price shown"}
+
+
+def test_page_price_cannot_tell_when_the_live_code_has_no_hidden_pdf_rule(monkeypatch):
+    import price_impact as pi
+    import wrong_pdf
+    got = wrong_pdf.page_price(toy(monkeypatch, hidden_helper=False), "V1", 11)
+    pi._CODE.clear()
+    assert "cant" in got
+
+
+def test_wont_open_when_we_cannot_look_is_not_called_broken(monkeypatch):
+    import drive_ro
+    import wrong_pdf
+    monkeypatch.setattr(drive_ro, "get", lambda: None)
+    assert wrong_pdf.file_text(pdf(11, "P1", "V1")) == {"state": "none"}

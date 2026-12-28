@@ -186,7 +186,7 @@ def render(p: dict, extra_blocks: list[dict] | None = None, confirm_text: str | 
             pass                                    # undone / never applied: the duplicate is not hidden
         elif plain.get("hidden"):                   # merges hide the duplicate (owner exception 2026-11-20)
             happens += " " + plain["hidden"] + (", and you can undo this from the card." if can_undo else ".")
-        elif can_undo:                              # a card proposed before 2026-11-20
+        elif can_undo and kind != "pdf_report":      # a card proposed before 2026-11-20
             happens += " You can undo this from the card."            # only when an undo is actually possible
         blocks: list[dict] = [_section(plain["headline"])]
         if kind == "merge" and status0 in ("pending", "dry_run"):    # side by side + mismatch banner (QA 2026-11-22)
