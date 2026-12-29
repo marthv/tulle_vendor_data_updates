@@ -43,6 +43,7 @@ import cost_tools
 import dead_ends
 import estimate
 import free_mode
+import full_answers
 import lookup
 import neighbors
 import profile_questions as profile_questions_mod
@@ -3515,6 +3516,8 @@ def run(token, user, paid, messages, profile_override=None, memory_notes=None, o
         system=[{"type": "text", "text": system_prompt(listings_on) + ("\n\n" + COST_TOOLS_RULES if cost_on else "")
                  + ("\n\n" + MESSAGE_FIRST_RULE if (config.FIRST_WORDS and stream_on) else ""),
                  "cache_control": system_cache_control()}]
+               # REC_FULL_ANSWERS: this question's length and price rule, outside the cached block
+               + ([{"type": "text", "text": full_answers.block()}] if full_answers.block() else [])
                + ([{"type": "text", "text": free_mode.RULES + ("\n" + free_mode.COST_TOOLS_RULE if cost_on else "")}]
                   if free else []),
         tools=tool_list,

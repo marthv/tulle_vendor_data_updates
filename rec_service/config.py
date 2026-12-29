@@ -254,6 +254,9 @@ MCP_DEV_RAW_TOKEN = os.environ.get("REC_MCP_DEV_RAW_TOKEN", "0").strip() == "1"
 # still writing. Never for a couple with no plan (free mode redacts prices only on the finished answer). "0" = off: the
 # model is called exactly as before and `text` stays "".
 STREAM_TEXT = os.environ.get("REC_STREAM_TEXT", "1") == "1"
+# REC_FULL_ANSWERS (owner 2026-12-29, full_answers.py): a member's typed question gets the model's words, short by default and
+# fuller when asked, instead of photo-first's one line. Default OFF = today's answers exactly.
+FULL_ANSWERS = os.environ.get("REC_FULL_ANSWERS", "0").strip() == "1"
 
 ALLOWED_ORIGINS = [o.strip() for o in os.environ.get(
     "REC_ALLOWED_ORIGINS", "https://www.tulletogether.app,https://tulletogether.app").split(",") if o.strip()]
