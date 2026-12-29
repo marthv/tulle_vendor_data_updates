@@ -24,7 +24,7 @@ DETAIL = re.compile(
 
 SHORT_MAX, SHORT_SENTENCES = 60, 3      # the prompt asks for 55; the cut allows a sentence to finish
 FULL_MAX, FULL_PARAS = 130, 3           # the prompt asks for 120
-MIN_WORDS = 8
+MIN_WORDS = 12
 _LIST = re.compile(r"(?m)^\s*(?:[•*-]|\d+[.)])\s+")
 
 
@@ -74,26 +74,97 @@ def block():
     return BLOCKS.get(SHAPE.get(), "")
 
 
-_JUDGE = re.compile(
-    r"\b(?:expensive|inexpensive|pricey|pricier|priciest|affordable|overpriced|underpriced|bargain|steep|splurge|"
-    r"(?:good|great|fair|bad|solid) (?:value|deal|price)|value for (?:the )?money|a steal|worth (?:it|the (?:price|money))|"
-    r"reasonabl[ey](?:[- ]priced)?|budget[- ]friendly|mid[- ]?(?:range|priced)|(?:high|higher|low|lower|upper|middle) end|"
-    r"(?:in|around|near|at) the (?:middle|top|bottom)\b[^.!?]{0,40}?\brange|(?:high|low)[- ]priced|pric(?:ed|ey) (?:high|low)|"
-    r"on the (?:high|low|pricier|cheaper) side|(?:above|below|under|over)[- ](?:the )?(?:state |local )?(?:average|median|typical|market)|"
-    r"(?:more|less) than (?:average|typical|usual|most)|(?:high|higher|low|lower) than (?:average|typical|usual|most|similar|other)|"
-    r"(?:quite|very|fairly|pretty|relatively|unusually) (?:high|low)|premium (?:price|pricing|option)|luxury (?:price|pricing))", re.I)
-_CHEAP = re.compile(r"\bcheap(?:er|est)?\b", re.I)
-_WHEN = re.compile(r"\b(?:dates?|days?|months?|seasons?|off[- ]peak|weekdays?|fridays?|sundays?|saturdays?|january|february|march|april|may|june|"
-                   r"july|august|september|october|november|december|winter|spring|summer|fall)\b", re.I)   # "other dates are often cheaper"
-_DECLINES = re.compile(r"\b(?:can['’]?t|cannot|won['’]?t|don['’]?t|not able to|hard to)\s+(?:say|call|judge|rate|tell)\b", re.I)
+# The verdict check (round 1 of the 12-29 check: 22 of 31 planted sentences passed the first version). Price is never called
+# good or bad. It works on one sentence, clause by clause, so a disclaimer in one clause excuses only that clause.
+_ADJ = (r"(?:good|great|bad|poor|solid|decent|excellent|strong|nice|amazing|fantastic|outstanding|incredible|unbeatable|attractive|"
+        r"smart|better|best)")
+_JUDGE = re.compile("|".join((
+    # words that are a verdict wherever they stand
+    r"\b(?:expensive|inexpensive|price?y|pricier|priciest|cheap\w*|affordab\w*|overpriced|underpriced|bargains?|steal|splurge|steep|"
+    r"costly|wallet[- ]friendly|budget[- ]friendly|reasonabl[ey]|competitive(?:ly)?|sweet spot|bang for|break the bank|"
+    r"(?:money|price)[- ]wise|for (?:the|your) money|a lot of money|money['’]s worth|value for)\b",
+    r"\bworth (?:it|the|every|paying|spending)\b",
+    r"\bfair\b(?!\s*(?:grounds?|number|amount|question)\b)",
+    # good / great ... value / deal / price
+    r"\b" + _ADJ + r"\b(?:[- ]\w+){0,2}?[- ](?:value|deal|price[ds]?|pricing|rates?|buy|offer)\b",
+    r"\b(?:a|an)\s+(?:\w+\s+){0,2}deal\b(?!\s+of\b)",
+    # "that's solid", "the fee is normal", "it is very high"
+    r"(?:\b(?:price|pricing|rate|fee|cost|figure|quote|total|minimum|estimate)s?\b[^.!?,;:]{0,30}?\b(?:is|are|seems?|looks?|feels?|sounds?)"
+    r"|\b(?:that|it|this|which)(?:['’]s| is| seems| looks| feels| sounds))\s+(?:(?:a|an|very|quite|pretty|really|rather|so|actually|"
+    r"definitely|fairly|on the)\s+){0,3}(?:" + _ADJ[3:-1] + r"|normal|standard|typical|average|high|low|modest|fine|okay|ok)\b"
+    r"(?!\s+(?:to\b|practice|(?:\w+\s+)?(?:venue|space|option|place|fit|question|room|match|spot|time|idea|way|thing|start|reason|sign|"
+    r"ceiling|capacity|season|months?|dates?)\b))",
+    # placing a figure against what others pay
+    r"\b(?:above|below|under|over|beneath|than|in line with|on par with|close to|near|around|compared (?:with|to))\b[^.!?;]{0,45}?"
+    r"\b(?:typical\w*|median|average|middle[- ](?:of[- ](?:the )?)?(?:range|half)|most (?:couples|venues|people|weddings)|market|"
+    r"benchmark|norm|usual|(?:state|local) (?:figure|number)s?|figures? (?:i|we|tulle) (?:hold|have)s?)\b",
+    r"\b(?:more|less|higher|lower|high|low) than (?:average|typical|usual|most|similar|other)\b",
+    r"\b(?:above|below)[- ](?:average|market|typical)\b",
+    r"\b(?:high|higher|low|lower|upper|top|bottom) (?:end|side)\b",
+    r"\bmid[- ]?(?:range|priced)\b|\b(?:high|low|well|fairly)[- ]priced\b|\bpriced (?:high|low|well|fairly)\b",
+    r"\b(?:in|around|near|at) the (?:middle|top|bottom)\b[^.!?]{0,40}?\brange\b",
+    r"\b(?:quite|very|fairly|pretty|relatively|unusually|really) (?:high|low)\b(?!\s+ceiling)",
+    r"\b(?:premium|luxury) (?:price|pricing|option)\b",
+    r"\b\d+\s*(?:out of|/)\s*10\b",
+)), re.I)
+# A cheaper date is a fact about the venue's own figures, not a verdict: "other dates are often cheaper", "the cheapest months".
+_DATE_PRICE = re.compile(
+    r"\bcheap(?:er|est)\s+(?:listed\s+|peak\s+|off[- ]peak\s+)?(?:saturdays?|months?|dates?|days?|seasons?|time)\b|"
+    r"\b(?:saturdays?|sundays?|fridays?|weekdays?|dates?|days?|months?|seasons?)\b[^,.;]{0,30}?\b(?:are|is|can be|runs?|tends? to be)\s+"
+    r"(?:(?:often|usually|sometimes|typically|generally)\s+)?cheaper\b|"
+    r"\bcheaper\s+(?:rates|prices)\s+(?:for|on)\s+(?:other\s+)?(?:days|dates|months|weekdays|fridays|sundays)\b", re.I)
+_DECLINES = re.compile(
+    r"\b(?:can['’]?t|cannot|won['’]?t|don['’]?t|do not|not able to|hard to)\s+(?:really\s+)?(?:say|call|judge|rate|tell)\s+(?:you\s+)?"
+    r"(?:whether|if|it|that|this|either|one|any|the price|a price|prices?)\b|\bwhether\b[^.!?]*\bdepends\b", re.I)
+_CLAUSE = re.compile(r"\s*(?:;|—|–|\s-\s|,?\s+(?=(?:but|though|although|however|yet)\b))\s*", re.I)
 
 
 def judges(sentence):
     """True when this sentence calls a price good or bad (or places it as a verdict)."""
-    s = str(sentence or "")
-    if _DECLINES.search(s):
+    for clause in _CLAUSE.split(str(sentence or "")):
+        if not clause or _DECLINES.search(clause):
+            continue
+        if _JUDGE.search(_DATE_PRICE.sub(" ", re.sub(r"\ba (?:great|good) deal of\b", "much", clause, flags=re.I))):
+            return True
+    return False
+
+
+# A dollar figure the model writes must be one it was given this turn (agent.run puts the set in SOURCES).
+SOURCES = contextvars.ContextVar("rec_full_sources", default=None)     # a dict per request: {"figures": () -> set of numbers}
+_DOLLARS = re.compile(r"\$\s?(\d{1,3}(?:,\d{3})+|\d+)(\.\d+)?\s?([kK]\b)?")
+
+
+def _given(value, allowed):
+    """value is one of the given numbers, or an ordinary rounding of one ($31,800 for 31,847, never $18,250 for 19,000)."""
+    zeros = len(str(int(value))) - len(str(int(value)).rstrip("0"))
+    step = min(10 ** zeros, 1000) if value >= 100 else 0
+    return any(abs(value - a) <= max(0.51, min(step / 2.0, 0.02 * a)) for a in allowed)
+
+
+def unknown_figure(sentence, allowed):
+    if allowed is None:
         return False
-    return bool(_JUDGE.search(s)) or bool(_CHEAP.search(s) and not _WHEN.search(s))
+    for m in _DOLLARS.finditer(str(sentence or "")):
+        v = float(m.group(1).replace(",", "") + (m.group(2) or "")) * (1000 if m.group(3) else 1)
+        if v >= 20 and not _given(v, allowed):
+            return True
+    return False
+
+
+def _allowed(figures, text=""):
+    return figures(text) if callable(figures) else figures
+
+
+def keep(sentence, allowed):
+    """The sentence as it may be shown, or "" when it has to go."""
+    return "" if judges(sentence) or unknown_figure(sentence, allowed) else sentence
+
+
+def _clean_line(line, allowed):
+    return " ".join(x for x in (keep(s, allowed) for s in textsplit.split(line)) if x)
+
+
+NEUTRAL = "Ask what any line costs and I'll show the figure and where it comes from."
 
 
 def _words(s):
@@ -136,43 +207,52 @@ def _trim(paras, limit, sentences):
     return [p for p in out if p]
 
 
-def finish(text, shape):
-    """The shown answer, or None = use today's form: when removing judging sentences leaves too little or takes out half
-    of it, and for a short answer that is an itemised list. A fuller itemised list (a cost breakdown they asked for) keeps
-    its lines; only judging sentences leave it."""
+def finish(text, shape, facts=(), figures=None):
+    """The shown answer, or None = use today's form (no shape, no text, or a short answer that is an itemised list).
+    A sentence that judges a price, or carries a dollar figure the model was not given, is removed. When what is left is
+    too thin, the neutral factual sentences (`facts`, the cards' own price lines) stand in: never an empty answer."""
     if not shape or not str(text or "").strip():
         return None
+    allowed = _allowed(figures, text)
     if _LIST.search(str(text)):
         if shape != "full":
             return None
-        lines = [" ".join(x for x in textsplit.split(line.strip()) if not judges(x)) if line.strip() else ""
-                 for line in str(text).strip().split("\n")]
+        lines = [_clean_line(line.strip(), allowed) if line.strip() else "" for line in str(text).strip().split("\n")]
         out = re.sub(r"\n{3,}", "\n\n", "\n".join(lines)).strip()
-        return out if _words(out) >= max(MIN_WORDS, _words(text) / 2) else None
+        return _not_thin(out, text, facts)
     paras = _paragraphs(text)
-    total = sum(len(p) for p in paras)
-    clean = [[s for s in p if not judges(s)] for p in paras]
+    clean = [[x for x in (keep(s, allowed) for s in p) if x] for p in paras]
     clean = [p for p in clean if p]
-    left = sum(len(p) for p in clean)
-    if not clean or (total - left) * 2 >= total or sum(_words(s) for p in clean for s in p) < MIN_WORDS:
-        return None
     if shape == "short":
-        flat = [[s for p in clean for s in p]]
-        flat = _trim(flat, SHORT_MAX, SHORT_SENTENCES)
-        return " ".join(flat[0])
-    if len(clean) > FULL_PARAS:
-        clean = clean[:FULL_PARAS - 1] + [[s for p in clean[FULL_PARAS - 1:] for s in p]]
-    return "\n\n".join(" ".join(p) for p in _trim(clean, FULL_MAX, 0))
+        clean = _trim([[s for p in clean for s in p]] if clean else [], SHORT_MAX, SHORT_SENTENCES)
+    else:
+        if len(clean) > FULL_PARAS:
+            clean = clean[:FULL_PARAS - 1] + [[s for p in clean[FULL_PARAS - 1:] for s in p]]
+        clean = _trim(clean, FULL_MAX, 0)
+    return _not_thin("\n\n".join(" ".join(p) for p in clean), text, facts)
 
 
-def streamed(partial, shape="full"):
+def _not_thin(out, original, facts):
+    """`out` as is, unless removing sentences left it under MIN_WORDS or took every figure with it."""
+    original = str(original)
+    lost = _words(out) < min(MIN_WORDS, _words(original)) or ("$" in original and "$" not in out and facts
+                                                               and _words(out) < _words(original) / 2)
+    if not lost:
+        return out
+    add = [str(f) for f in list(facts or [])[:2] if f] or [NEUTRAL]
+    return " ".join([out] + add).strip()
+
+
+def streamed(partial, shape="full", figures=None):
     """Words still being written: only finished sentences that pass, so a judging sentence never flashes on screen, cut to
-    the same length as the finished answer."""
+    the same length as the finished answer. A sentence counts as finished once something follows its full stop, so an
+    amount is never shown cut at its decimal point."""
     text = str(partial or "")
-    m = re.search(r"^.*[.!?](?=\s|$)", text, re.S)
+    m = re.search(r"^.*[.!?](?=\s)", text, re.S)
     if not m:
         return ""
-    paras = [[s for s in p if not judges(s)] for p in _paragraphs(m.group(0))]
+    allowed = _allowed(figures, text)
+    paras = [[x for x in (keep(s, allowed) for s in p) if x] for p in _paragraphs(m.group(0))]
     paras = [p for p in paras if p]
     if paras:
         paras = _trim(paras, SHORT_MAX if shape == "short" else FULL_MAX, SHORT_SENTENCES if shape == "short" else 0)

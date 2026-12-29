@@ -2123,6 +2123,30 @@ def run(token, user, paid, messages, profile_override=None, memory_notes=None, o
         evidence.append(out)
         return out
 
+    def _given_figures(answer=""):
+        """REC_FULL_ANSWERS: every number this turn's answer may put a dollar sign on (tool results, context, the chat, and
+        plain arithmetic on them: per guest x guests, a total against the budget, two rates the answer quotes, added, x guests)."""
+        blobs = evidence + [context] + [m.get("content") for m in messages if isinstance(m.get("content"), str)]
+        allowed = set()
+        for blob in list(blobs):
+            allowed |= numbers_in(blob)
+        totals = [n for blob in evidence for n in numbers_in(" ".join(
+            re.findall(r'"total_(?:before_tax_and_gratuity|with_tax)": (\d+)', blob)))]
+        allowed |= derived_numbers(guests, budget, totals)
+        per_head = {v for blob in blobs for _, v in dollar_figures(blob) if 20 <= v < 1000}
+        per_head |= {float(n) for blob in evidence for n in re.findall(r'"per_guest": (\d+)', blob)}
+        allowed |= {v * guests for v in per_head if guests}
+        if budget:
+            allowed |= {abs(budget - t) for t in totals}
+        quoted = {v for _, v in dollar_figures(answer) if v < 1000 and v in allowed}
+        allowed |= {v * guests for v in quoted if guests}
+        allowed |= {(a + b) * guests for a in quoted for b in quoted if a != b and guests}
+        return allowed
+
+    facts_out = full_answers.SOURCES.get()
+    if facts_out is not None:
+        facts_out["figures"] = _given_figures
+
     def _search_venues(states: list[str], guests: int = 0, max_venue_fee: int = 0,
                        max_food_per_person: int = 0, venue_types: list[str] = None,
                        vibes: list[str] = None, pricing_models: list[str] = None,

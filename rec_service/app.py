@@ -318,6 +318,16 @@ def _answer_shape(kind, user, messages, paid, access):
     return full_answers.shape_for(last if isinstance(last, str) else "", full_answers.ENTRY.get())
 
 
+def _fact_lines(result):
+    """"Dobbin St: About $31,800 for 120 guests before tax and tip, an estimate." from the answer's own venue cards."""
+    out = []
+    for c in (result.get("cards") or [])[:2]:
+        line = photo_first.price_line(c, "full") if isinstance(c, dict) else None
+        if line and line.get("text") and c.get("name"):
+            out.append("%s: %s." % (c["name"], line["text"].rstrip(".")))
+    return out
+
+
 def _pf(out, user, asked=None):
     """REC_PHOTO_FIRST (photo_first.py): one short line, card facts and a sourced price line for members. Off = `out` as is.
     A new dict: the full answer (out["text"]) is still what is stored and what the model reads back."""
@@ -1033,8 +1043,10 @@ def _run_guarded(kind, token, user, messages, chat_id=0, prior_ids=(), active_fi
         t_model = time.time()
         shape = _answer_shape(kind, user, messages, paid, access)
         full_answers.SHAPE.set(shape)
+        sources = {} if shape else None
+        full_answers.SOURCES.set(sources)
         if shape and tracker and full_answers.first_words_for(user) and hasattr(tracker, "full_answer") and photo_first.on(user):
-            tracker.full_answer(lambda words, s=shape: full_answers.streamed(words, s))
+            tracker.full_answer(lambda words, s=shape, src=sources: full_answers.streamed(words, s, src.get("figures")))
         result, usage = agent.run(token, user, access, messages, memory_notes=notes, user_context=user_context,
                                   detail=_detail(paid, access),
                                   prior_vendor_ids=prior_ids, active_filters=active_filters,
@@ -1091,10 +1103,11 @@ def _run_guarded(kind, token, user, messages, chat_id=0, prior_ids=(), active_fi
     if saved_lines:
         result["notes_saved"] = list(saved_lines) + list(result.get("notes_saved") or [])
     if shape:     # REC_FULL_ANSWERS: the guard and the length; None = today's form, with the model's text untouched
-        shown = full_answers.finish(result.get("text"), shape)
+        shown = full_answers.finish(result.get("text"), shape, _fact_lines(result), (sources or {}).get("figures"))
         if shown:
             result.update(text=shown, answer_shape=shape)
         full_answers.SHAPE.set("")
+        full_answers.SOURCES.set(None)
     if reuse_fp is not None and not (tracker and tracker.cancelled()):
         # stores only a normal answer (opening_reuse.reusable); then release anyone waiting on this run
         opening_reuse.STORE.put(user["id"], reuse_fp, result, parts=reuse_parts, src="prewarm" if prewarm else "opening")

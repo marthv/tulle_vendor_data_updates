@@ -58,8 +58,8 @@ def test_price_judging_words():
 
 def test_judging_sentence_is_removed_and_fallback():
     t = "Juliette's minimum is $19,000 (its PDF). That is expensive. The estimate for 120 guests is $45,000."
-    assert full_answers.finish(t, "short") == "Juliette's minimum is $19,000 (its PDF). The estimate for 120 guests is $45,000."
-    assert full_answers.finish("Yes, it is expensive. It is a great value too.", "short") is None
+    assert full_answers.finish(t, "short") == "Juliette's minimum is $19,000 (its PDF). The estimate for 120 guests is $45,000."  # 13 words kept
+    assert full_answers.finish("Yes, it is expensive. It is a great value too.", "short") == full_answers.NEUTRAL
     assert full_answers.finish("- Rental: $1\n- Food: $2", "short") is None
     listed = "Here is Dobbin St for 120 guests.\n\n• Rental: $11,500, from the PDF\n• Food and drink: $13,320, from the PDF\nThat is a great deal."
     assert full_answers.finish(listed, "full") == listed.replace("\nThat is a great deal.", "")
@@ -84,6 +84,7 @@ def test_full_has_at_most_three_paragraphs_and_the_word_cap():
 
 def test_streamed_words_are_whole_sentences_that_pass():
     assert full_answers.streamed("Juliette seats 110. It is very expensive. The estim") == "Juliette seats 110."
+    assert full_answers.streamed("Juliette seats 110. The menu is $12.") == "Juliette seats 110."
     assert full_answers.streamed("Juliette sea") == ""
 
 
@@ -101,3 +102,71 @@ def test_progress_carries_full_only_when_asked():
 def test_reopened_mark_is_never_a_card():
     turn = xano.parse_message_row({"id": 1, "role": "assistant", "content": "x", "cards": [{"meta": "full", "shape": "full"}], "chips": []})
     assert turn["full_answer"] is True and turn["cards"] == []
+
+
+# ---------------------------------------------------------------- round 1 of the 2026-12-29 check
+BASE = "Dobbin St comes to about $31,847 for 120 guests before tax and gratuity, an estimate. It seats up to 200. "
+PLANTS = [
+    "That's a great deal for Brooklyn.", "I can't say for sure, but that's a great deal for Brooklyn.", "Don't tell anyone, but it's a steal.",
+    "It's a real steal.", "That's a really good deal.", "That is a decent deal for Brooklyn.", "That's a fair rate.", "The pricing is fair.",
+    "That's quite cheap for a Saturday.", "It is cheap for a June wedding.", "That's competitive for Brooklyn.", "It's one of the cheapest in Brooklyn.",
+    "It is in line with typical New York prices.", "It sits below the typical $35,400.", "That's less than the New York median.",
+    "This is a wallet-friendly pick.", "You get a lot for your money.", "That's a lot of money for 120 guests.", "It is very reasonable.",
+    "It's great value.", "That's on the low end.", "That is lower than the state median.", "It runs well above what most couples pay.",
+    "A $15,000 rental fee is above the top of the middle range for New Jersey.", "It's a sweet spot for the price.", "It won't break the bank.",
+    "That price is excellent.", "It's costly.", "It's good value for Brooklyn", "Great price for Brooklyn!", "It offers more bang for your buck."]
+NEUTRAL_SENTENCES = [
+    "$19,000 is above the $15,000 you set.", "The estimate of $45,000 is $15,000 more than your $30,000 budget.",
+    "Other dates are often cheaper.", "The cheapest months are November to April.", "A January to March Saturday is the cheapest season listed.",
+    "Dobbin St is a great venue for a rooftop ceremony.", "That is a good question to ask the venue.", "Juliette has a great deal of natural light.",
+    "New York venues that seat 76-150 typically come to $35,400.", "It seats up to 200, so your 120 guests fit.",
+    "I can't call either one the better value, but here are the numbers.",
+    "The PDF often shows cheaper rates for other days."]
+
+
+def test_planted_price_verdicts_are_caught():
+    missed = [p for p in PLANTS if not full_answers.judges(p)]
+    assert len(missed) <= 2, missed
+    assert [s for s in NEUTRAL_SENTENCES if full_answers.judges(s)] == []
+
+
+def test_planted_verdict_never_reaches_the_answer_or_the_stream():
+    for p in PLANTS[:11]:
+        for got in (full_answers.finish(BASE + p, "short"), full_answers.streamed(BASE + p + " ", "short")):
+            assert p.rstrip(".!") not in got and "$31,847" in got, (p, got)
+
+
+def test_never_thin_or_empty_after_removal():
+    facts = ["Dobbin St: About $31,800 for 120 guests before tax and tip, an estimate."]
+    got = full_answers.finish("That's a great deal for Brooklyn. It is really very cheap.", "short", facts)
+    assert got == facts[0]
+    assert full_answers.finish("It's a steal at $31,847.", "full", facts) == facts[0]
+
+
+def test_a_figure_the_model_was_not_given_is_not_shown():
+    allowed = {31847.0, 19000.0, 120.0}
+    t = "Dobbin St comes to about $31,800 for 120 guests, an estimate. Its minimum is $18,250. It seats up to 200 guests."
+    got = full_answers.finish(t, "short", (), allowed)
+    assert "$18,250" not in got and "$31,800" in got
+    assert "$18,250" not in full_answers.streamed(t + " ", "short", lambda _t: allowed)
+    assert full_answers.finish(t, "short", (), None) == t       # no sources known: nothing to compare with
+
+
+def test_a_wrong_figure_is_dropped_through_the_real_agent_loop(monkeypatch):
+    from tests.test_listings import _fake_client, _mods
+    agent, xano_, _ = _mods()
+    said = "Juliette's minimum is $18,250 for that room. It seats up to 110 guests. Your budget is $40,000 in total."
+    args = {"message": said, "vendor_ids": [], "reasons": [], "chips": []}
+    monkeypatch.setattr(xano_, "market_benchmarks", lambda s: {"state": s, "metrics": {}})
+    monkeypatch.setattr(agent.anthropic, "Anthropic",
+                        _fake_client([("present_recommendations", args), ("present_recommendations", args)], {}), raising=False)
+    holder = {}
+    full_answers.SOURCES.set(holder)
+    try:
+        res, _ = agent.run("tok", {"id": 0, "Wedding_Budget": 40000}, True,
+                           [{"role": "user", "content": "what is the minimum at Juliette?"}],
+                           profile_override={"Wedding_Location_Updated": ["New York"]}, detail="full")
+    finally:
+        full_answers.SOURCES.set(None)
+    got = full_answers.finish(res["text"], "short", (), holder["figures"])
+    assert "$18,250" in res["text"] and "$18,250" not in got and "$40,000" in got
