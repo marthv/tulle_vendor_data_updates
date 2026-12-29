@@ -136,14 +136,14 @@ def summary(name, details):
            if _nums(spaces, f)]
     if any(v <= 40 for v in _nums(spaces, "Admin_Service_Fee")):       # a percentage; anything larger is not one
         cut.append("the service charge")
-    if cut:
-        named = cut[0] if len(cut) == 1 else "%s and %s" % (", ".join(cut[:-1]), cut[-1])
-        extra.append("%s %s in the PDF" % (named, "is" if cut == ["the service charge"] else "are"))
     read = priced or bool(cut)               # we did read prices, shown or left to the PDF
     if read and any(s.get("Additional_Fees_Description") for s in spaces):
         extra.append("other fees are listed in the PDF")
     if extra:
         lines.append(", ".join(extra))
+    if cut:                                  # its own line, so it never reads as covering the fees above
+        named = cut[0] if len(cut) == 1 else "%s and %s" % (", ".join(cut[:-1]), cut[-1])
+        lines.append("%s %s in the PDF" % (named, "is" if cut == ["the service charge"] else "are"))
     facts = []
     guests = _span(_nums(spaces, "Guest_Min_Highest_Sat", "Guest_Min_Lowest_Sat"), money=False)
     if guests:
