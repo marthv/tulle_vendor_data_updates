@@ -126,6 +126,15 @@ def call_ids(snapshot):
     return sorted(str(r.get("id") or r.get("name")) for r in _call_rows(snapshot))
 
 
+def action_style():
+    """DIGEST_ACTION=1 (owner 2026-12-29): lead with the one thing to decide, at most three lines, a link."""
+    return os.environ.get("DIGEST_ACTION", "").strip().lower() in ("1", "true", "yes", "on")
+
+
+def _keep_running(row):
+    return _rec_label(row).lower().startswith("keep running")
+
+
 def format_calls(snapshot, only_ids):
     """Short daily DM for "calls" mode: just the calls in ``only_ids``. None when there are none."""
     want = {str(i) for i in only_ids or []}
@@ -133,6 +142,14 @@ def format_calls(snapshot, only_ids):
     if not rows:
         return None
     n = len(rows)
+    if action_style():
+        first = rows[0]
+        out = [f"*Decide: {_name(first)}* ({_esc(_rec_label(first))})"]
+        if first.get("reason"):
+            out.append(f"• {_esc(str(first['reason'])[:120])}")
+        if n > 1:
+            out.append(f"• {n - 1} more need a call: " + "; ".join(_name(r, 40) for r in rows[1:3]))
+        return "\n".join(out + [f"<{dash_url()}|Make the call>"])
     out = [f"*Experiments: {n} new call{'s' if n != 1 else ''} to make*"] + _bullets(rows, _exp_line)
     out += ["", f"<{dash_url()}|Open the Experiments tab>"]
     return _cap("\n".join(out))
@@ -227,6 +244,15 @@ def format_weekly(snapshot, today=None):
     pending = [r for r in by_id.values() if r.get("decision_pending")]
     if not rotation and not backlog and not decided:
         return None
+    if action_style():
+        running = rotation + backlog
+        need = [r for r in running if not _keep_running(r)]
+        if not need:
+            return f"*Weekly call, {today.isoformat()}:* nothing to decide; {len(running)} tests running."
+        out = [f"*Weekly call, {today.isoformat()}: decide {len(need)} test{'' if len(need) == 1 else 's'}*"]
+        out += [f"• {_name(r, 60)}: {_esc(_rec_label(r))}" for r in need[:3]]
+        more = f" · {len(need) - 3} more" if len(need) > 3 else ""
+        return "\n".join(out + [f"<{dash_url()}|Open the dash>{more}"])
     out = [f"*Weekly call, {today.isoformat()}: {len(rotation)} in rotation (max {rot.get('max', 3)}), "
            f"{len(backlog)} in the backlog, {len(decided)} decided last week*"]
     if rot.get("over_cap"):

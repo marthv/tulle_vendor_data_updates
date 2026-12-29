@@ -291,6 +291,8 @@ def compose_compact(token, health_text, now_ms=None):
         ab = ab_report.block(token, now_ms)
     except Exception as e:
         ab = f":warning: _A/B scoreboard failed: {e}_"
+    if os.environ.get("DIGEST_ACTION", "").strip().lower() in ("1", "true", "yes", "on"):
+        return action_brief(today, head, alerts, now_ms)
     out = [f"*Tulle daily - {today}*", "• " + " · ".join(head)] + (["", ab] if ab else [])
     # 2026-11-11 owner: the running experiments (free daily question, save offer, NPS + Trustpilot, PDF opens +
     # questions) ride in the daily update. experiments_brief.block never raises.
@@ -309,6 +311,36 @@ def compose_compact(token, health_text, now_ms=None):
         out += ["", f":warning: _Experiments block failed: {str(e)[:120]}_"]
     if alerts:
         out += ["", "*Needs you*"] + [f"• {a}" for a in alerts]
+    return "\n".join(out)
+
+
+def action_brief(today, head, alerts, now_ms):
+    """DIGEST_ACTION=1 (owner 2026-12-29): the one thing to do, then at most three lines and a link; one line when there
+    is nothing to do. The scoreboard and the experiment lines stay in the dashboard."""
+    import json
+    import experiments_brief
+    todo, calls = [f"check: {a}" for a in alerts], 0
+    todo += [f"check: {h}" for h in head if "unavailable" in h]
+    try:
+        with open(experiments_brief.REGISTRY, encoding="utf-8") as f:
+            reg = json.load(f)
+        due = experiments_brief.due_calls(reg, experiments_brief._day(now_ms))
+        done = experiments_brief.engine_recorded([d[2] for d in due], reg) or set()
+        for days, name, _id in due:
+            if _id in done:
+                continue
+            calls += 1
+            when = f"{days} day{'' if days == 1 else 's'} past its date" if days > 0 else "due today"
+            todo.append(f"decide “{name}” ({when})")
+    except Exception as e:  # noqa: BLE001 - say it, never show "nothing to do" on a failed read
+        todo.append(f"check the Experiments tab: the calls could not be read ({str(e)[:60]})")
+    if not todo:
+        return f"*Tulle daily, {today}:* nothing to do. " + " · ".join(head)
+    out = [f"*Tulle daily, {today}: {todo[0]}*"] + [f"• {h}" for h in head[:2]]
+    if len(todo) > 1:
+        out.append(f"• {len(todo) - 1} more to do, next: {todo[1]}")
+    url = (os.environ.get("DASH_URL") or experiments_brief.DASH_DEFAULT).rstrip("/")
+    out.append(f"<{url}|{'Make the call in the Experiments tab' if calls else 'Open Tulle Admin'}>")
     return "\n".join(out)
 
 

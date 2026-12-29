@@ -155,6 +155,9 @@ def build_ads(users, pays, now_ms: int, meta=None) -> str:
     a, b = ad_numbers(users, pays, this), ad_numbers(users, pays, prev)
     lines = [f"*Ads: last 7 days* ({_label(this)}, whole days), against the week before"]
     cur_m, prev_m = (meta if isinstance(meta, tuple) else (None, None))
+    import os
+    if os.environ.get("DIGEST_ACTION", "").strip().lower() in ("1", "true", "yes", "on"):
+        return _action_ads(a, cur_m, prev_m, _label(this))
     if cur_m is not None:
         lines.append(f"• Spent: {money(cur_m['spend'])} {vs(cur_m['spend'], None if prev_m is None else prev_m['spend'], money)}")
         lines.append(f"• Link clicks: {cur_m['link_clicks']:,} {vs(cur_m['link_clicks'], None if prev_m is None else prev_m['link_clicks'], lambda v: f'{v:,}')}")
@@ -186,6 +189,26 @@ def build_ads(users, pays, now_ms: int, meta=None) -> str:
                  "earlier. Days are UTC for sign-ups and payments; Meta's numbers use the ad account's own time zone. Team "
                  "accounts are left out. Tulle Bot (automated, read-only)._")
     return "\n".join(lines)
+
+
+def _action_ads(a: dict, cur_m, prev_m, span: str) -> str:
+    """DIGEST_ACTION=1 (owner 2026-12-29): keep, change or stop, then three numbers and a link; one line when ads are off."""
+    link = "<https://adsmanager.facebook.com/adsmanager/|Open Ads Manager>"
+    signups, payers = f"• Sign-ups from ads: {rng(*a['signups'])}", f"• People who paid: {rng(*a['payers'])}"
+    if cur_m is None:
+        return "\n".join([f"*Ads, {span}: check the Meta connection, spend could not be read*", signups, payers, link])
+    spend = cur_m["spend"]
+    if spend <= 0:
+        return f"*Ads, {span}:* off, $0 spent. {rng(*a['signups'])} sign-ups still carried an ad mark; nothing to decide."
+    low, high = a["rev"][0] / spend, a["rev"][1] / spend
+    if a["payers"][1] == 0:
+        todo = f"decide whether to keep spending: {money(spend)} spent, nobody paid"
+    elif high < 1:
+        todo = f"decide whether to keep spending: at most {money2(high)} back for each $1"
+    else:
+        todo = f"keep running: {rng(low, high, money2)} back for each $1"
+    before = "" if prev_m is None else f" {vs(spend, prev_m['spend'], money)}"
+    return "\n".join([f"*Ads, {span}: {todo}*", f"• Spent: {money(spend)}{before}", signups, payers, link])
 
 
 # ---- Brevo (stub behind EMAIL_FUNNEL_BREVO) ---------------------------------------------------------------------------------
