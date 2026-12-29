@@ -178,3 +178,48 @@ COST_LIST = ("Dobbin St for 100 guests:\n\nâ€¢ Rental: $11,500, from the PDF\nâ€
 def test_a_short_cost_answer_with_a_list_keeps_its_words():
     got = full_answers.finish(COST_LIST, "short")
     assert got and "$27,120" in got and "$11,500" in got and got.startswith("Dobbin St for 100 guests")
+
+
+# What the model wrote on 2026-12-29 that was untrue or an internal rule read out, and near-copies of each.
+UNTRUE = [
+    "Its PDF shows no cheaper Saturday rates.",
+    "I can't give a Friday price for Dobbin St, because Tulle's Friday and Sunday prices aren't reliable.",
+    "Its PDF gives a $19,000 food and drink minimum and no per-guest price, so food may cost more.",
+    "Juliette's only listed figure is the $19,000 food and drink minimum (this venue's PDF).",
+    "Food may cost more at 120 guests, since the PDF has no per-guest price.",
+    "The PDF doesn't list a rental fee, ceremony fee, service charge or tax.",
+    "Rental, ceremony and the 20% service charge are market estimates, because its PDF doesn't list them.",
+    "There is only one price on the sheet.",
+    "Tulle's weekday prices are unreliable."]
+
+
+def test_no_claim_about_what_a_pdf_lacks_or_our_data_being_unreliable():
+    for u in UNTRUE:
+        got = full_answers.finish("Juliette seats up to 110 guests in its largest room, at a seated dinner. " + u, "full")
+        for bad in ("no cheaper", "reliable", "no per-guest", "only listed", "doesn't list", "only one price"):
+            assert bad not in got, (u, got)
+        assert got.startswith("Juliette seats up to 110")
+    kept = "The estimated total is $68,728 before tax and gratuity, including estimates for rental and service, which its PDF doesn't list."
+    assert full_answers.restate(kept) == "The estimated total is $68,728 before tax and gratuity, including estimates for rental and service."
+    assert full_answers.restate("It adds three lines the PDF doesn't give, so they are estimates.") == "It adds three lines, so they are estimates."
+    assert full_answers.restate(UNTRUE[6]) == "Rental, ceremony and the 20% service charge are market estimates."
+    assert full_answers.restate("Its PDF lists a $19,000 minimum but no rental fee.") == "Its PDF lists a $19,000 minimum."
+    for fine in ("I don't have a Friday figure for this venue; the PDF is the place to confirm.", "The PDF also lists a $1,000 close-out fee.",
+                 "No outside caterers are allowed.", "Gratuity is not included in that total.", "Its PDF lists a $19,000 food and drink minimum."):
+        assert full_answers.restate(fine) == fine, fine
+
+
+def test_the_model_is_handed_no_internal_rule_and_no_absence_claim(monkeypatch):
+    import core_v2
+    import estimate
+    contract = full_answers.reword(core_v2.CONTRACT)
+    assert "reliable" not in contract and "Saturday prices only" not in contract
+    said = json.dumps(estimate.summary({"total_before_tax_and_gratuity": 1, "per_guest": 1, "guests": 1, "estimated_lines": ["Rental"],
+                                        "lines": [{"minimum_only": True}]}))
+    assert "PDF gives" not in full_answers.reword(said) and "PDF does not list" not in full_answers.reword(said)
+    assert full_answers.reword("the PDF does not give rental, ceremony (the total") == "no figure of the venue's own is held for rental, ceremony (the total"
+    from test_listings import _mods
+    agent = _mods()[0]
+    base = agent.system_prompt(True)
+    for old, _ in full_answers.REWORD[2:5]:
+        assert old in base + contract or old in base, old     # a drifted prompt line would otherwise stop being reworded in silence

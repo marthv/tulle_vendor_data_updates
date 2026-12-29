@@ -2115,11 +2115,14 @@ def run(token, user, paid, messages, profile_override=None, memory_notes=None, o
         p = raw_pricing_or_none(vid)
         return shape(p) if p else None
 
+    full_on = bool(full_answers.SHAPE.get())     # REC_FULL_ANSWERS: this answer is read out in the model's own words
     evidence = []        # every tool result this request, for the figure check
     guard = {"bounced": False, "unsupported": []}
 
     def _ev(obj):
         out = json.dumps(obj)
+        if full_on:
+            out = full_answers.reword(out)
         evidence.append(out)
         return out
 
@@ -3537,7 +3540,7 @@ def run(token, user, paid, messages, profile_override=None, memory_notes=None, o
         **({"stream": True} if stream_on else {}),
         model=config.MODEL,
         max_tokens=8000,
-        system=[{"type": "text", "text": system_prompt(listings_on) + ("\n\n" + COST_TOOLS_RULES if cost_on else "")
+        system=[{"type": "text", "text": (full_answers.reword if full_on else str)(system_prompt(listings_on)) + ("\n\n" + COST_TOOLS_RULES if cost_on else "")
                  + ("\n\n" + MESSAGE_FIRST_RULE if (full_answers.first_words_for(user) and stream_on) else ""),
                  "cache_control": system_cache_control()}]
                # REC_FULL_ANSWERS: this question's length and price rule, outside the cached block
