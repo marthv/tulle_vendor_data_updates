@@ -159,6 +159,9 @@ def test_the_decide_message_waits_for_the_locked_date(monkeypatch, setting):
     for r in s["experiments"]:
         r["review_date"] = "2000-01-01"
     monkeypatch.setattr(alerts, "_lock_dates", lambda: {"e0": "2999-01-01", "e1": None})
+    if setting == "0":                                           # switch off: as on main, the lock changes nothing
+        assert alerts.call_ids(s) == ["e0", "e1"]
+        return
     assert alerts.call_ids(s) == ["e1"]                          # not marked as sent, so it is sent when the day comes
     t = alerts.format_calls(s, ["e0", "e1"])
     assert "Test 1" in t and "Test 0" not in t
@@ -174,6 +177,15 @@ def test_weekly_call_leaves_out_keep_running(monkeypatch):
     s["experiments"][1]["verdict"]["recommend"]["label"] = "Read it out, then decide"
     t = alerts.format_weekly(s, "2026-12-28")
     assert "decide 1 test*" in t and "Test 1" in t and "Test 0" not in t
+
+
+@pytest.mark.parametrize("setting,asked", [("0", ["e0", "e1"]), ("1", ["e1"])])
+def test_the_decide_message_leaves_out_keep_running(monkeypatch, setting, asked):
+    monkeypatch.setenv("DIGEST_ACTION", setting)
+    s = _snap("Keep running (25 days left)", 2)
+    s["experiments"][1]["verdict"]["recommend"]["label"] = "Read it out, then decide"
+    monkeypatch.setattr(alerts, "_lock_dates", lambda: {})
+    assert alerts.call_ids(s) == asked
 
 
 def test_the_team_account_38764_is_left_out_of_purchases(monkeypatch):

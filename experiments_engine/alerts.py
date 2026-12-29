@@ -120,11 +120,11 @@ def _call_rows(snapshot):
             if isinstance(r, dict) and r.get("health") and not r.get("decision_pending")]
     locks, today = _lock_dates(), _dt.datetime.now(_dt.timezone.utc).date().isoformat()
     return [r for r in exps if r["health"] in ("callable_win", "callable_loss", "needs_call")
-            and not _still_locked(r, locks, today)]
+            and not (action_style() and (_keep_running(r) or _still_locked(r, locks, today)))]
 
 
 def _still_locked(row, locks, today):
-    """A test with a fixed read date is not asked for before the later of that date and its review date."""
+    """Switch on only: a test with a fixed read date is not asked for before the later of that date and its review date."""
     locked = locks.get(row.get("id")) or row.get("read_date")
     return bool(locked) and max(str(locked)[:10], str(row.get("review_date") or "")[:10]) > today
 
