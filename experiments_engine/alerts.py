@@ -118,7 +118,15 @@ def digest_mode():
 def _call_rows(snapshot):
     exps = [r for r in (snapshot or {}).get("experiments") or []
             if isinstance(r, dict) and r.get("health") and not r.get("decision_pending")]
-    return [r for r in exps if r["health"] in ("callable_win", "callable_loss", "needs_call")]
+    locks, today = _lock_dates(), _dt.datetime.now(_dt.timezone.utc).date().isoformat()
+    return [r for r in exps if r["health"] in ("callable_win", "callable_loss", "needs_call")
+            and not _still_locked(r, locks, today)]
+
+
+def _still_locked(row, locks, today):
+    """A test with a fixed read date is not asked for before the later of that date and its review date."""
+    locked = locks.get(row.get("id")) or row.get("read_date")
+    return bool(locked) and max(str(locked)[:10], str(row.get("review_date") or "")[:10]) > today
 
 
 def call_ids(snapshot):
@@ -129,6 +137,10 @@ def call_ids(snapshot):
 def action_style():
     """DIGEST_ACTION=1 (owner 2026-12-29): lead with the one thing to decide, at most three lines, a link."""
     return os.environ.get("DIGEST_ACTION", "").strip().lower() in ("1", "true", "yes", "on")
+
+
+def _keep_running(row):
+    return _rec_label(row).lower().startswith("keep running")
 
 
 def _lock_dates():
@@ -262,7 +274,7 @@ def format_weekly(snapshot, today=None):
         running = rotation + backlog
         open_rows, locks = [r for r in running if not r.get("decision_pending")], _lock_dates()
         need = [r for r in open_rows if r.get("health") == "guardrail_breach"
-                or "" < _call_day(r, locks) <= today.isoformat()]
+                or ("" < _call_day(r, locks) <= today.isoformat() and not _keep_running(r))]
         if not need:
             return f"*Weekly call, {today.isoformat()}:* nothing to decide; {len(running)} tests running."
         out = [f"*Weekly call, {today.isoformat()}: decide {len(need)} test{'' if len(need) == 1 else 's'}*"]

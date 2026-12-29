@@ -149,3 +149,35 @@ def test_weekly_call_lists_only_what_is_due(monkeypatch):
     t = alerts.format_weekly(s, "2026-12-28")
     assert "decide 2 tests" in t and "Test 0" in t and "Test 2" in t
     assert not any(f"Test {i}" in t for i in (1, 3, 4, 5))
+
+
+# --- re-check of dcb6b80 ---------------------------------------------------------------------------------------------
+@pytest.mark.parametrize("setting", ["0", "1"])
+def test_the_decide_message_waits_for_the_locked_date(monkeypatch, setting):
+    monkeypatch.setenv("DIGEST_ACTION", setting)
+    s = _snap("Read it out, then decide", 2)
+    for r in s["experiments"]:
+        r["review_date"] = "2000-01-01"
+    monkeypatch.setattr(alerts, "_lock_dates", lambda: {"e0": "2999-01-01", "e1": None})
+    assert alerts.call_ids(s) == ["e1"]                          # not marked as sent, so it is sent when the day comes
+    t = alerts.format_calls(s, ["e0", "e1"])
+    assert "Test 1" in t and "Test 0" not in t
+    monkeypatch.setattr(alerts, "_lock_dates", lambda: {"e0": "2000-01-07", "e1": "2999-01-01"})
+    assert alerts.call_ids(s) == ["e0"]
+
+
+def test_weekly_call_leaves_out_keep_running(monkeypatch):
+    monkeypatch.setenv("DIGEST_ACTION", "1")
+    s = _snap("Keep running (25 days left)", 2)
+    for r in s["experiments"]:
+        r["review_date"] = "2026-12-20"
+    s["experiments"][1]["verdict"]["recommend"]["label"] = "Read it out, then decide"
+    t = alerts.format_weekly(s, "2026-12-28")
+    assert "decide 1 test*" in t and "Test 1" in t and "Test 0" not in t
+
+
+def test_the_team_account_38764_is_left_out_of_purchases(monkeypatch):
+    import bnpl_watch
+    rows = [{"Client_Reference_ID": str(i), "Amount": 5, "Time_of_Payment": NOW - 3600_000} for i in (38764, 1001)]
+    monkeypatch.setattr(bnpl_watch, "fetch_payments", lambda t, since: rows)
+    assert daily_brief.payments("t", NOW)["n24"] == 1
