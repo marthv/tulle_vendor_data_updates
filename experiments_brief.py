@@ -308,6 +308,13 @@ NO_DATE_AFTER_DAYS = 14
 MAX_CALLS = 6
 
 
+def call_date(e):
+    """The day a test's call falls due: the review date, or the launch lock's read date when that is later (a locked
+    test must not be read early)."""
+    lock = ((e.get("launch_lock") or {}).get("settings") or {}).get("read_date")
+    return max(str(e.get("review_date") or "")[:10], str(lock or "")[:10])
+
+
 def calls(registry, today):
     """registry = parsed experiment_log.json, today = 'YYYY-MM-DD'. Returns (lines, total)."""
     t = dt.datetime.strptime(today, "%Y-%m-%d")
@@ -315,7 +322,7 @@ def calls(registry, today):
     out = []          # (priority, sort key, text)
     for e in registry.get("experiments", []):
         st, name = (e.get("status") or "").lower(), (e.get("name") or e.get("id") or "?")[:70]
-        start, review, bar = e.get("start_date") or "", e.get("review_date") or "", (e.get("goal") or "").strip()
+        start, review, bar = e.get("start_date") or "", call_date(e), (e.get("goal") or "").strip()
         bar_txt = ("bar: " + bar[:90]) if bar else "*no success bar set*"
         if st in ("live", "running"):
             if review and review[:10] <= today:
@@ -371,7 +378,7 @@ def due_calls(registry, today):
     for e in registry.get("experiments", []):
         if (e.get("status") or "").lower() not in LIVE_STATUSES:
             continue
-        review = (e.get("review_date") or "")[:10]
+        review = call_date(e)
         if review and review <= today:
             out.append(((t - dt.datetime.strptime(review, "%Y-%m-%d")).days, short_name(e.get("name") or e.get("id")), e.get("id")))
     out.sort(key=lambda x: -x[0])

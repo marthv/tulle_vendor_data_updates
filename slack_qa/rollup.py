@@ -27,6 +27,12 @@ def actionable_only() -> bool:
     return os.environ.get("ROLLUP_ACTIONABLE_ONLY", "1").strip().lower() not in ("0", "false", "no", "off")
 
 
+def action_style() -> bool:
+    """DIGEST_ACTION=1 (owner 2026-12-29): the first thing to fix, at most three more lines, a link."""
+    import os
+    return os.environ.get("DIGEST_ACTION", "").strip().lower() in ("1", "true", "yes", "on")
+
+
 def once(items: list[dict]) -> list[dict]:
     """One line per request: the same venue, kind and summary (ignoring case, spacing and punctuation) collapse into the
     first, which carries how many times it came up."""
@@ -62,7 +68,7 @@ def build(slack, claude, state, hours: int = 24) -> tuple[str, int]:
         t = EMAIL.sub("[email]", post_text(m)).strip()
         if t:
             posts.append(t)
-    quiet = actionable_only()
+    quiet = actionable_only() or action_style()
     if not posts:
         return ("" if quiet else "No #feedback posts in the last 24 hours."), 0
     res, usd = claude.rollup_items(posts)
@@ -81,6 +87,17 @@ def build(slack, claude, state, hours: int = 24) -> tuple[str, int]:
         groups[venue].append(it)
     order = sorted(groups.items(), key=lambda kv: (kv[0] == "No specific venue", -len(kv[1]), kv[0].lower()))
     n_venues = len([g for g in groups if g != "No specific venue"])
+    if action_style():
+        flat = [(v, i) for v, its in order for i in its]
+        say = lambda i, n: esc(EMAIL.sub("[email]", i.get("summary") or "")[:n])
+        venue, item = flat[0]
+        verb = "add" if "missing" in KIND_LABEL.get(item.get("kind"), "") else "fix"
+        what = "this" if venue == "No specific venue" else venue
+        lines = [f"*Feedback: {verb} {what} first: {say(item, 120)}*"]
+        lines += [f"• {v}: {say(i, 100)}" for v, i in flat[1:4]]
+        more = f" · {len(flat) - 4} more" if len(flat) > 4 else ""
+        lines.append(f"<https://slack.com/archives/{config.feedback_channel()}|See #feedback>{more}")
+        return scrub_output("\n".join(lines)), len(posts)
     if quiet:
         lines = [f"*#feedback, last 24 hours: {len(items)} to act on, {n_venues} venues*"]
     else:
@@ -113,6 +130,6 @@ def run(slack, claude, state) -> str:
     target = config.rollup_target()
     draft = target == config.owner_user_id()
     msg = ("_Draft for review (only you see this): the daily #feedback roll-up. Set ROLLUP_CHANNEL to post it to the "
-           "team._\n" if draft else "") + text + "\n_Tulle Bot (automated, read-only)._"
+           "team._\n" if draft else "") + text + ("" if action_style() else "\n_Tulle Bot (automated, read-only)._")
     res = slack.post_message(target, msg, sanitize=True)
     return f"rollup:{n}:{'ok' if res.get('ok') else res.get('error')}"

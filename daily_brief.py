@@ -56,7 +56,7 @@ def signups(token, now_ms):
     ts = []
     for page in range(max(1, last - 5), last + 1):
         d = _get(token, f"/table/{USER_TABLE}/content", page=page, per_page=200)
-        ts += [i.get("created_at") or 0 for i in d.get("items", [])]
+        ts += [i.get("created_at") or 0 for i in d.get("items", []) if not _internal(i)]     # team accounts out
     if ts and min(ts) > now_ms - 8 * DAY:
         raise RuntimeError("fewer than 8 days of sign-ups in the last pages")
     d24 = sum(1 for t in ts if t >= now_ms - DAY)
@@ -67,6 +67,8 @@ def signups(token, now_ms):
 def payments(token, now_ms):
     import bnpl_watch
     rows = bnpl_watch.fetch_payments(token, now_ms - 8 * DAY)
+    ref = lambda r: str(r.get("Client_Reference_ID") or "").strip()
+    rows = [r for r in rows if not (ref(r).isdigit() and int(ref(r)) in INTERNAL_IDS)]
     last = [r for r in rows if (r.get("Time_of_Payment") or 0) >= now_ms - DAY]
     prev = [r for r in rows if now_ms - 8 * DAY <= (r.get("Time_of_Payment") or 0) < now_ms - DAY]
     amt = lambda rs: sum(float(r.get("Amount") or 0) for r in rs)
@@ -90,7 +92,7 @@ def nps(token, now_ms):
 PDF_INCIDENT_UNTIL_MS = 1794787200000          # 2026-11-16 00:00 UTC
 FREE_VIEWS_AT_SIGNUP = 3
 PDF_FIX_MS = 1794198841000                     # 2026-11-09 04:34:01 UTC, ep21 fix live
-INTERNAL_IDS = {14998, 40105, 40131, 30614, 32636, 31619, 118, 5622,
+INTERNAL_IDS = {7, 38764, 35514, 40349, 99000001, 99000002, 14998, 40105, 40131, 30614, 32636, 31619, 118, 5622,
                 # Des's + Kate's test accounts (owner 2026-11-20). Not excluded: real couples.
                 21414, 21797, 21800, 21801, 21998, 22002, 22007, 22118, 22548, 22549, 22581, 22694, 24403, 26339, 26647, 26649, 26726, 27701, 29112, 29564, 29747, 31971, 32114, 33154, 33155, 33602, 34096, 35020, 35212, 36553, 35527}
 
@@ -257,7 +259,9 @@ def compose(token, health_text, now_ms=None):
 def compose_compact(token, health_text, now_ms=None):
     now_ms = now_ms or int(dt.datetime.utcnow().timestamp() * 1000)
     today = dt.datetime.utcfromtimestamp(now_ms / 1000).strftime("%a %b %d")
-    head, alerts = [], []
+    head, alerts, unread = [], [], []
+    if "could not run" in (health_text or ""):
+        unread.append("endpoint health")
     try:
         p = payments(token, now_ms)
         head.append(f"${p['rev24']:,.0f} from {p['n24']} purchases{_fmt_delta(p['rev24'], p['rev7'])}")
@@ -275,22 +279,30 @@ def compose_compact(token, health_text, now_ms=None):
     if ":red_circle:" in (health_text or ""):
         alerts.append("Endpoint health has a red line - Tulle Admin -> Health tab.")
     try:
-        _, rec_alerts = rec_line(token)
+        first, rec_alerts = rec_line(token)
         alerts += rec_alerts
+        if "unavailable" in first:
+            unread.append("the Tulle Assistant check")
     except Exception:
-        pass
+        unread.append("the Tulle Assistant check")
     try:
         import rec_watch
-        _, _, light = rec_watch.railway_section(token)
+        _, tldr, light = rec_watch.railway_section(token)
         if light == ":red_circle:":
             alerts.append("Railway search: fallbacks or errors over the hold line - consider REC_RAILWAY_SEARCH_PCT=0.")
+        if "unavailable" in str(tldr):
+            unread.append("the search check")
     except Exception:
-        pass
+        unread.append("the search check")
     try:
         import ab_report
         ab = ab_report.block(token, now_ms)
     except Exception as e:
         ab = f":warning: _A/B scoreboard failed: {e}_"
+    if os.environ.get("DIGEST_ACTION", "").strip().lower() in ("1", "true", "yes", "on"):
+        if "scoreboard failed" in ab or "could not be checked" in ab:
+            unread.append("the test scoreboard")
+        return action_brief(today, head, alerts, now_ms, unread)
     out = [f"*Tulle daily - {today}*", "• " + " · ".join(head)] + (["", ab] if ab else [])
     # 2026-11-11 owner: the running experiments (free daily question, save offer, NPS + Trustpilot, PDF opens +
     # questions) ride in the daily update. experiments_brief.block never raises.
@@ -309,6 +321,39 @@ def compose_compact(token, health_text, now_ms=None):
         out += ["", f":warning: _Experiments block failed: {str(e)[:120]}_"]
     if alerts:
         out += ["", "*Needs you*"] + [f"• {a}" for a in alerts]
+    return "\n".join(out)
+
+
+def action_brief(today, head, alerts, now_ms, unread=()):
+    """DIGEST_ACTION=1 (owner 2026-12-29): the one thing to do, then at most three lines and a link; one line when there
+    is nothing to do. The scoreboard and the experiment lines stay in the dashboard."""
+    import json
+    import experiments_brief
+    todo, calls = [f"check: {a}" for a in alerts], 0
+    todo += [f"check: {h}" for h in head if "unavailable" in h]
+    todo += [f"check by hand: {u} could not be read" for u in unread]
+    try:
+        with open(experiments_brief.REGISTRY, encoding="utf-8") as f:
+            reg = json.load(f)
+        if not reg.get("experiments"):
+            todo.append("check the Experiments tab: the list of tests could not be read (it is empty)")
+        due = experiments_brief.due_calls(reg, experiments_brief._day(now_ms))
+        done = experiments_brief.engine_recorded([d[2] for d in due], reg) or set()
+        for days, name, _id in due:
+            if _id in done:
+                continue
+            calls += 1
+            when = f"{days} day{'' if days == 1 else 's'} past its date" if days > 0 else "due today"
+            todo.append(f"decide “{name}” ({when})")
+    except Exception as e:  # noqa: BLE001 - say it, never show "nothing to do" on a failed read
+        todo.append(f"check the Experiments tab: the calls could not be read ({str(e)[:60]})")
+    if not todo:
+        return f"*Tulle daily, {today}:* nothing to do. " + " · ".join(head)
+    out = [f"*Tulle daily, {today}: {todo[0]}*"] + [f"• {h}" for h in head[:2]]
+    if len(todo) > 1:
+        out.append(f"• {len(todo) - 1} more to do, next: {todo[1]}")
+    url = (os.environ.get("DASH_URL") or experiments_brief.DASH_DEFAULT).rstrip("/")
+    out.append(f"<{url}|{'Make the call in the Experiments tab' if calls else 'Open Tulle Admin'}>")
     return "\n".join(out)
 
 
