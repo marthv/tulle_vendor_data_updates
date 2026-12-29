@@ -199,15 +199,15 @@ def _action_ads(a: dict, cur_m, prev_m, span: str) -> str:
         return "\n".join([f"*Ads, {span}: check the Meta connection, spend could not be read*", signups, payers, link])
     spend = cur_m["spend"]
     if spend <= 0:
-        return f"*Ads, {span}:* off, $0 spent. {rng(*a['signups'])} sign-ups still carried an ad mark; nothing to decide."
+        missed = "" if prev_m is not None else " The week before could not be read."
+        return f"*Ads, {span}:* off, $0 spent. {rng(*a['signups'])} sign-ups still carried an ad mark; nothing to decide.{missed}"
     low, high = a["rev"][0] / spend, a["rev"][1] / spend
+    # no "keep running": the owner has set no bar yet, so the range is shown and the call is his
     if a["payers"][1] == 0:
-        todo = f"decide whether to keep spending: {money(spend)} spent, nobody paid"
-    elif high < 1:
-        todo = f"decide whether to keep spending: at most {money2(high)} back for each $1"
+        todo = f"decide whether to keep spending: {money(spend)} spent, nobody we could match to an ad paid"
     else:
-        todo = f"keep running: {rng(low, high, money2)} back for each $1"
-    before = "" if prev_m is None else f" {vs(spend, prev_m['spend'], money)}"
+        todo = f"decide whether to keep spending: {rng(low, high, money2)} back for each $1"
+    before = " (week before could not be read)" if prev_m is None else f" {vs(spend, prev_m['spend'], money)}"
     return "\n".join([f"*Ads, {span}: {todo}*", f"• Spent: {money(spend)}{before}", signups, payers, link])
 
 

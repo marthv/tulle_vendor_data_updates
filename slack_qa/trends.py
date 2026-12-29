@@ -351,7 +351,7 @@ def build_digest(messages: list[dict], now: float | None = None, rows: list[dict
 
     import os
     if os.environ.get("DIGEST_ACTION", "").strip().lower() in ("1", "true", "yes", "on"):
-        return _action_digest(this_c, prev_c, reasons, req_split, wk, now)
+        return _action_digest(this_c, prev_c, reasons, req_split, wk, now, problems, rows is None)
 
     def delta(cats) -> str:
         a, b = sum(this_c[c] for c in cats), sum(prev_c[c] for c in cats)
@@ -408,7 +408,7 @@ def build_digest(messages: list[dict], now: float | None = None, rows: list[dict
     return "\n".join(lines)[:3900]
 
 
-def _action_digest(this_c, prev_c, reasons, req_split, wk: float, now: float) -> str:
+def _action_digest(this_c, prev_c, reasons, req_split, wk: float, now: float, problems: dict, no_list: bool) -> str:
     """DIGEST_ACTION=1 (owner 2026-12-29): the one thing to do this week, three numbers, a link."""
     import config
     span = f"{time.strftime('%b %d', time.gmtime(wk + 86400))} to {time.strftime('%b %d', time.gmtime(now))}".replace(" 0", " ")
@@ -417,17 +417,28 @@ def _action_digest(this_c, prev_c, reasons, req_split, wk: float, now: float) ->
     wrong = sum(this_c[c] for c in ("pricing_estimate_wrong", "wrong_location", "wrong_venue_details",
                                     "venue_closed", "duplicate_listing"))
     s = lambda n: "" if n == 1 else "s"
-    todo = (f"read the {low} low rating{s(low)}" if low else
-            f"check the {missing} asked-for venue{s(missing)} we could not match to a listing" if missing else
-            f"check the {pdfs} PDF problem report{s(pdfs)}" if pdfs else
-            f"fix the {wrong} wrong-listing report{s(wrong)}" if wrong else "")
+    refunds, thumbs, features = this_c["refund_request"], this_c["planner_thumbs_down"], this_c["feature_request"]
+    repeated = sorted((p for p in problems.values() if p["n"] >= 3), key=lambda p: -p["n"])
+    todos = [t for n, t in (
+        (refunds, f"answer the {refunds} refund request{s(refunds)}"),
+        (low, f"read the {low} low rating{s(low)}"),
+        (missing, f"check the {missing} asked-for venue{s(missing)}; our venue list could not be read" if no_list else
+                  f"check the {missing} asked-for venue{s(missing)} we could not match to a listing"),
+        (pdfs, f"check the {pdfs} PDF problem report{s(pdfs)}"),
+        (wrong, f"fix the {wrong} wrong-listing report{s(wrong)}"),
+        (repeated, f"check {repeated[0]['name']}: reported {repeated[0]['n']} times in 28 days" if repeated else ""),
+        (thumbs, f"read the {thumbs} Assistant thumbs down"),
+        (features, f"read the {features} feature request{s(features)}")) if n]
+    todo = todos[0] if todos else ""
     if not todo:
         return f"*#feedback, {span}:* nothing to act on."
     change = lambda a, b: "same as the week before" if a == b else f"{'+' if a > b else ''}{a - b} on the week before"
     out = [f"*#feedback, {span}: {todo}*",
            f"• Low ratings: {low} ({change(low, prev_c['nps_detractor'])}); happy ratings: {this_c['nps_promoter']}",
            f"• Venues asked for: {this_c['venue_request']} ({change(this_c['venue_request'], prev_c['venue_request'])})"]
-    if reasons:
+    if todos[1:]:
+        out.append("• Also: " + "; ".join(todos[1:]))
+    elif reasons:
         reason, n = reasons.most_common(1)[0]
         out.append(f"• Top paywall reason: {reason} ({n})")
     else:
@@ -442,6 +453,12 @@ def run_digest(bot, now: float | None = None) -> str:
     if not channel or not config.feedback_channel():
         return "trends:off"
     msgs = bot.slack.history_all(config.feedback_channel(), days=29, max_pages=config.trend_digest_max_pages())
+    import os
+    failed = getattr(bot.slack, "history_error", "")
+    if failed and os.environ.get("DIGEST_ACTION", "").strip().lower() in ("1", "true", "yes", "on"):
+        res = bot.slack.post_message(channel, f"*#feedback this week: could not read #feedback ({failed}); check it by hand*"
+                                     f"\n<https://slack.com/archives/{config.feedback_channel()}|See #feedback>", sanitize=True)
+        return f"trends:unread:{'ok' if res.get('ok') else res.get('error')}"
     rows = None
     if getattr(bot.xano, "enabled", False):
         try:
@@ -449,7 +466,8 @@ def run_digest(bot, now: float | None = None) -> str:
             rows = VendorDirectory(bot.xano).rows()
         except Exception:  # noqa: BLE001 - the digest still runs without the "already listed" split
             log.exception("trend digest: vendor read failed")
-    sign = "\n_Tulle Bot (automated, read-only)._"
+    sign = "" if os.environ.get("DIGEST_ACTION", "").strip().lower() in ("1", "true", "yes", "on") else \
+        "\n_Tulle Bot (automated, read-only)._"
     if not config.asked_for_list():
         text = build_digest(msgs, now=now, rows=rows) + sign
         res = bot.slack.post_message(channel, text, sanitize=True)

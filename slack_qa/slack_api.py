@@ -188,12 +188,14 @@ class Slack:
         Uncached: the weekly digest calls it once."""
         oldest = f"{time.time() - days * 86400:.6f}"
         out, cursor = [], None
+        self.history_error = ""                  # why the last read stopped short, "" when it did not
         for _ in range(max(1, max_pages)):
             params = {"channel": channel, "limit": 200, "oldest": oldest}
             if cursor:
                 params["cursor"] = cursor
             data = self._call("conversations.history", **params)
             if not data.get("ok"):
+                self.history_error = str(data.get("error") or "unknown error")
                 break
             out += data.get("messages", [])
             cursor = (data.get("response_metadata") or {}).get("next_cursor")

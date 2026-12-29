@@ -90,7 +90,10 @@ def build(slack, claude, state, hours: int = 24) -> tuple[str, int]:
     if action_style():
         flat = [(v, i) for v, its in order for i in its]
         say = lambda i, n: esc(EMAIL.sub("[email]", i.get("summary") or "")[:n])
-        lines = [f"*Feedback: fix {flat[0][0]} first: {say(flat[0][1], 120)}*"]
+        venue, item = flat[0]
+        verb = "add" if "missing" in KIND_LABEL.get(item.get("kind"), "") else "fix"
+        what = "this" if venue == "No specific venue" else venue
+        lines = [f"*Feedback: {verb} {what} first: {say(item, 120)}*"]
         lines += [f"• {v}: {say(i, 100)}" for v, i in flat[1:4]]
         more = f" · {len(flat) - 4} more" if len(flat) > 4 else ""
         lines.append(f"<https://slack.com/archives/{config.feedback_channel()}|See #feedback>{more}")
@@ -127,6 +130,6 @@ def run(slack, claude, state) -> str:
     target = config.rollup_target()
     draft = target == config.owner_user_id()
     msg = ("_Draft for review (only you see this): the daily #feedback roll-up. Set ROLLUP_CHANNEL to post it to the "
-           "team._\n" if draft else "") + text + "\n_Tulle Bot (automated, read-only)._"
+           "team._\n" if draft else "") + text + ("" if action_style() else "\n_Tulle Bot (automated, read-only)._")
     res = slack.post_message(target, msg, sanitize=True)
     return f"rollup:{n}:{'ok' if res.get('ok') else res.get('error')}"

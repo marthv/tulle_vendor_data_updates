@@ -131,8 +131,22 @@ def action_style():
     return os.environ.get("DIGEST_ACTION", "").strip().lower() in ("1", "true", "yes", "on")
 
 
-def _keep_running(row):
-    return _rec_label(row).lower().startswith("keep running")
+def _lock_dates():
+    """{id: read date fixed at launch} from the registry beside this code; {} when it can't be read."""
+    try:
+        import json
+        import os
+        p = os.path.join(os.path.dirname(os.path.dirname(os.path.abspath(__file__))), "experiments", "experiment_log.json")
+        with open(p, encoding="utf-8") as f:
+            exps = json.load(f).get("experiments") or []
+        return {e.get("id"): ((e.get("launch_lock") or {}).get("settings") or {}).get("read_date") for e in exps}
+    except Exception:  # noqa: BLE001 - the row's own dates still apply
+        return {}
+
+
+def _call_day(row, locks):
+    """The row's call date as YYYY-MM-DD (the latest of its review, read and locked dates); "" when it has none."""
+    return max(str(d or "")[:10] for d in (row.get("review_date"), row.get("read_date"), locks.get(row.get("id"))))
 
 
 def format_calls(snapshot, only_ids):
@@ -246,7 +260,9 @@ def format_weekly(snapshot, today=None):
         return None
     if action_style():
         running = rotation + backlog
-        need = [r for r in running if not _keep_running(r)]
+        open_rows, locks = [r for r in running if not r.get("decision_pending")], _lock_dates()
+        need = [r for r in open_rows if r.get("health") == "guardrail_breach"
+                or "" < _call_day(r, locks) <= today.isoformat()]
         if not need:
             return f"*Weekly call, {today.isoformat()}:* nothing to decide; {len(running)} tests running."
         out = [f"*Weekly call, {today.isoformat()}: decide {len(need)} test{'' if len(need) == 1 else 's'}*"]
