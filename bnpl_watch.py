@@ -150,6 +150,17 @@ def fetch_locations(token, user_ids):
     return locs
 
 
+def history_time(v):
+    """created_at of a Xano request-history row as naive UTC, or None if it cannot be read. Xano sends epoch
+    milliseconds (a number) since December 2026; before that it sent 'YYYY-MM-DD HH:MM:SS' text. Both are read."""
+    try:
+        if isinstance(v, (int, float)) or str(v).isdigit():
+            return dt.datetime(1970, 1, 1) + dt.timedelta(milliseconds=float(v))
+        return dt.datetime.strptime(str(v)[:19].replace("T", " "), "%Y-%m-%d %H:%M:%S")
+    except (ValueError, OverflowError):
+        return None
+
+
 def fetch_ep30_failures(token, hours=24):
     cutoff = dt.datetime.utcnow() - dt.timedelta(hours=hours)
     r = requests.post(f"{META_BASE}/workspace/{WORKSPACE_ID}/request_history/search",
@@ -158,8 +169,11 @@ def fetch_ep30_failures(token, hours=24):
                             "sort": {"created_at": "desc"}})
     r.raise_for_status()
     items = r.json().get("items", [])
-    recent = [i for i in items
-              if dt.datetime.strptime(i["created_at"][:19], "%Y-%m-%d %H:%M:%S") >= cutoff]
+    times = [history_time(i.get("created_at")) for i in items]
+    if items and not any(times):
+        raise ValueError(f"no webhook history row has a readable time (got {items[0].get('created_at')!r})")
+    # A row with no readable time counts as recent: better one false alarm than a hidden failed payment.
+    recent = [i for i, t in zip(items, times) if t is None or t >= cutoff]
     return len(recent), [i for i in recent if i.get("status") != 200]
 
 
@@ -391,7 +405,8 @@ def build(token, now_ms=None, short=False):
                         " :rotating_light: - " + ", ".join(sorted({str(b.get('status')) for b in bad30}))
                         + " (a failed webhook = paid but no access)"))
     except Exception as e:
-        lines.append(f"Stripe webhook ep30: could not read history ({e})")
+        k["ep30_error"] = str(e)[:120]
+        lines.append(f":warning: Stripe webhook ep30: could not read history ({e})")
 
     lines.append("_Kill switch (you run it): `python .claude/xano_backups/revert_geo_pricing.py --off`_")
     if not short:
@@ -423,6 +438,9 @@ def _short(k, live, post_days, cpost, mism):
     if k.get("leak"):
         checks.append(f":warning: {k['leak']} baseline BNPL buy(s)")
         alerts.append("Pricing test: BNPL is reaching the card-only baseline arm - check Stripe's payment method settings.")
+    if k.get("ep30_error"):
+        checks.append(":warning: Stripe webhook check could not run")
+        alerts.append(f"The Stripe webhook check could not run ({k['ep30_error']}) - check Stripe's webhook page by hand.")
     if k.get("bad30"):
         checks.append(f":rotating_light: {k['bad30']} Stripe webhook failure(s)")
         alerts.append(f"Stripe webhook ep30 failed {k['bad30']}x in 24h - someone may have paid without getting access.")

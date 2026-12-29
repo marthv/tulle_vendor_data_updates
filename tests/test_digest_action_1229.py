@@ -22,6 +22,8 @@ def brief(monkeypatch):
     monkeypatch.setattr(daily_brief, "payments", lambda t, n: {"rev24": 500.0, "n24": 9, "rev7": 400.0})
     monkeypatch.setattr(daily_brief, "signups", lambda t, n: (140, 108.0))
     monkeypatch.setattr(daily_brief, "rec_line", lambda t: ("", []))
+    import bnpl_watch
+    monkeypatch.setattr(bnpl_watch, "fetch_ep30_failures", lambda t: (5, []))          # no live read in a test
     monkeypatch.setattr(experiments_brief, "engine_recorded", lambda ids, reg, http=None: set())
     import ab_report
     import rec_watch

@@ -86,6 +86,8 @@ import sys
 
 import requests
 
+from bnpl_watch import history_time
+
 META_BASE = os.environ.get("XANO_META_BASE", "https://xqtb-2ma7-ijfy.n7e.xano.io/api:meta")
 WORKSPACE_ID = int(os.environ.get("XANO_WORKSPACE_ID", "1"))
 SLO_PATH = os.path.join(os.path.dirname(os.path.abspath(__file__)), "perf_slo.json")
@@ -131,24 +133,7 @@ def fetch_endpoint_history(token, hours, query_id, per_page=200):
     """Like fetch_history, but for ONE endpoint (server-side query_id filter), in smaller
     pages with retries. The daily health report only needs a handful of endpoints, and
     pulling all traffic with full headers is what made Xano's gateway time out."""
-    cutoff = dt.datetime.utcnow() - dt.timedelta(hours=hours)
-    headers = {"Authorization": f"Bearer {token}"}
-    rows, page = {}, 1
-    while page <= 200:
-        body = _post_with_retry(
-            f"{META_BASE}/workspace/{WORKSPACE_ID}/request_history/search", headers,
-            {"page": page, "per_page": per_page, "query_id": int(query_id),
-             "sort": {"created_at": "desc"}},
-        ).json()
-        items = body.get("items", [])
-        if not items:
-            break
-        for it in items:
-            rows[it["id"]] = it
-        if parse_ts(items[-1]) < cutoff or not body.get("nextPage"):
-            break
-        page += 1
-    return [it for it in rows.values() if parse_ts(it) >= cutoff]
+    return _history_window(token, hours, {"query_id": int(query_id)}, per_page, 200)
 
 
 def fetch_history(token, hours):
@@ -160,29 +145,50 @@ def fetch_history(token, hours):
     and guessing a filter that silently matches nothing would make this report a quiet
     all-clear, which is the one failure mode a health check must not have.
     """
+    return _history_window(token, hours, {}, PER_PAGE, MAX_PAGES)
+
+
+def _history_window(token, hours, only, per_page, max_requests):
+    """History rows for the last `hours`. Xano pages through at most the first 1000 rows of any search (page 6 of 200
+    is a 400, seen 2026-12-29), so instead of turning pages this asks again for page 1 of what is at or before the
+    oldest row already read."""
     cutoff = dt.datetime.utcnow() - dt.timedelta(hours=hours)
     headers = {"Authorization": f"Bearer {token}"}
-    rows, page = {}, 1
-
-    while page <= MAX_PAGES:
-        body = _post_with_retry(
-            f"{META_BASE}/workspace/{WORKSPACE_ID}/request_history/search", headers,
-            {"page": page, "per_page": PER_PAGE, "sort": {"created_at": "desc"}},
-        ).json()
+    rows, before = {}, None
+    for _ in range(max_requests):
+        ask = dict(only, page=1, per_page=per_page, sort={"created_at": "desc"})
+        if before is not None:
+            ask["search"] = {"created_at|<=": before}
+        body = _post_with_retry(f"{META_BASE}/workspace/{WORKSPACE_ID}/request_history/search", headers, ask).json()
         items = body.get("items", [])
-        if not items:
+        new = [it for it in items if it["id"] not in rows]
+        rows.update((it["id"], it) for it in items)
+        if not items or not body.get("nextPage") or _past_window(items, cutoff):
             break
-        for it in items:
-            rows[it["id"]] = it
-        if parse_ts(items[-1]) < cutoff or not body.get("nextPage"):
-            break
-        page += 1
-
-    return [it for it in rows.values() if parse_ts(it) >= cutoff]
+        before = next((it["created_at"] for it in reversed(items) if parse_ts(it)), None)
+        if not new or before is None:
+            raise ValueError("request history stopped moving back before the start of the window")
+    return [it for it in timed(rows.values()) if parse_ts(it) >= cutoff]
 
 
 def parse_ts(it):
-    return dt.datetime.strptime(it["created_at"][:19], "%Y-%m-%d %H:%M:%S")
+    return history_time(it.get("created_at"))
+
+
+def timed(items):
+    """The rows whose time can be read. Rows but none readable means Xano changed the format again: fail loudly
+    instead of reporting a quiet day."""
+    items = list(items)
+    good = [i for i in items if parse_ts(i) is not None]
+    if items and not good:
+        raise ValueError(f"no request-history row has a readable time (got {items[0].get('created_at')!r})")
+    return good
+
+
+def _past_window(items, cutoff):
+    """Newest-first paging: has this page gone past the window? Judged on its oldest row with a readable time."""
+    last = next((t for t in map(parse_ts, reversed(items)) if t), None)
+    return last is not None and last < cutoff
 
 
 def start_ts(it):
@@ -672,7 +678,7 @@ def endpoint_health(items, qid, app_host):
         "slow_drivers": [s for s in sorted(shapes, key=lambda x: -x["slow_excess_s"])
                          if s["slow_n"]][:5],
         "slowest": {"s": round(worst["duration"], 2), "query": query_label(worst),
-                    "at": worst["created_at"][:16]},
+                    "at": parse_ts(worst).strftime("%Y-%m-%d %H:%M")},
     }
 
 
@@ -686,7 +692,7 @@ def warmer_audit(items):
             and not hdr(i, "Referer") and not hdr(i, "User-Agent")]
     runs = {}
     for i in rows:
-        runs.setdefault(i["created_at"][:13], []).append(i)   # one run per hour-bucket
+        runs.setdefault(parse_ts(i).strftime("%Y-%m-%d %H"), []).append(i)   # one run per hour-bucket
     out = []
     for hour, its in sorted(runs.items()):
         out.append({
@@ -900,6 +906,7 @@ def build_health(items, slo, token=None, write_history=True):
     window_h = slo.get("window_hours", 24)
     app_host = slo.get("app_host", "tulletogether.app")
     watch = slo.get("health_watch", ["119", "121"])
+    items = timed(items)
     oldest = min((parse_ts(i) for i in items), default=dt.datetime.utcnow())
     newest = max((parse_ts(i) for i in items), default=dt.datetime.utcnow())
     coverage_h = (newest - oldest).total_seconds() / 3600

@@ -235,6 +235,8 @@ def _trim_health(health_text):
     if not lines:
         return health_text
     head, body = lines[0], lines[1:]
+    if "could not run" in head:
+        return health_text
     details = [l for l in body if l.startswith("_Details")]
     keep = [l for l in body if not l.startswith("_Details") and not l.startswith(":large_green_circle:")]
     if not keep:
@@ -278,6 +280,16 @@ def compose_compact(token, health_text, now_ms=None):
         head.append(f"sign-ups unavailable ({str(e)[:60]})")
     if ":red_circle:" in (health_text or ""):
         alerts.append("Endpoint health has a red line - Tulle Admin -> Health tab.")
+    if "History write FAILED" in (health_text or ""):
+        alerts.append("Today's endpoint health history was not saved - see the health-report-cron log.")
+    # The "paid but no access" alarm. It runs here because this short message never calls bnpl_watch.build.
+    try:
+        import bnpl_watch
+        _, bad30 = bnpl_watch.fetch_ep30_failures(token)
+        if bad30:
+            alerts.append(f"Stripe webhook ep30 failed {len(bad30)}x in 24h - someone may have paid without getting access.")
+    except Exception as e:
+        unread.append(f"the Stripe payment webhook check ({str(e)[:60]})")
     try:
         first, rec_alerts = rec_line(token)
         alerts += rec_alerts
@@ -319,8 +331,9 @@ def compose_compact(token, health_text, now_ms=None):
             out += ["", experiments_brief.block(token, now_ms)]
     except Exception as e:
         out += ["", f":warning: _Experiments block failed: {str(e)[:120]}_"]
-    if alerts:
-        out += ["", "*Needs you*"] + [f"• {a}" for a in alerts]
+    needs = alerts + [f":warning: Check failed, look by hand: {u}" for u in unread]
+    if needs:
+        out += ["", "*Needs you*"] + [f"• {a}" for a in needs]
     return "\n".join(out)
 
 
@@ -365,7 +378,10 @@ def compose_full(token, health_text, now_ms=None):
 
     # Endpoint health: count lights in the unchanged section.
     reds, ambers = health_text.count(":red_circle:"), health_text.count(":large_yellow_circle:")
-    if reds:
+    if "could not run" in health_text:
+        tldr.append(":warning: Endpoint health could not run")
+        decisions.append("The endpoint health check could not run - see Endpoint health below and check by hand.")
+    elif reds:
         tldr.append(f":red_circle: Endpoints: {reds} red - see Endpoint health below")
         decisions.append("Endpoint health has a red line - look at it first (Tulle Admin -> Health tab).")
     elif ambers:
