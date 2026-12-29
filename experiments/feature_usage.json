@@ -18,26 +18,6 @@
       "one_line_result": "0 of 5 couples shown the microphone tapped it in its first 2 days (to 12-28). Too early to read.",
       "result_as_of": "2026-12-28",
       "mixpanel_url": "https://mixpanel.com/project/3963130/app/boards#id=11724085"
-    },
-    {
-      "id": "USAGE-2026-12-next-day-email",
-      "plain_name": "Next-day email with three venues",
-      "kind": "ab",
-      "one_line_test": "Does a next-day 'Your pricing PDFs are ready' email with three venues bring new couples back? Half are held out.",
-      "one_line_result": "Not read yet. Sending since late on 12-27.",
-      "result_as_of": "2026-12-27",
-      "mixpanel_url": null,
-      "report_source": "Brevo"
-    },
-    {
-      "id": "USAGE-2026-12-welcome-body",
-      "plain_name": "Welcome email body: 'Start here' version",
-      "kind": "ab",
-      "one_line_test": "Does a 'Start here' welcome email body get more clicks than today's body? Half of new sign-ups get each.",
-      "one_line_result": "Not read yet. Started late on 12-27; read on clicks, about 45 days.",
-      "result_as_of": "2026-12-27",
-      "mixpanel_url": null,
-      "report_source": "Brevo"
     }
   ]
 }

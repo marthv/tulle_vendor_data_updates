@@ -8284,6 +8284,238 @@
         },
         "locked_on": "2026-12-28"
       }
+    },
+    {
+      "status": "live",
+      "framework_version": 2,
+      "tier": "ux",
+      "bucket": "onboarding",
+      "category": "Email & feedback",
+      "themes": [
+        "email",
+        "onboarding"
+      ],
+      "in_rotation": false,
+      "kind": "ab",
+      "owner": "owner",
+      "report_source": "Brevo",
+      "start_date": "2026-12-28",
+      "end_date": null,
+      "reporting": "manual",
+      "results": [],
+      "decision": "",
+      "outcome": null,
+      "decided_on": null,
+      "stat_sig": "not computed",
+      "decision_rule": {
+        "ship_p": 0.9
+      },
+      "id": "EXP-2026-12-nextday-pdfs",
+      "name": "Next-day email: three venues with pricing PDFs, vs no extra email",
+      "one_line_test": "Does a next-day 'Your pricing PDFs are ready' email with three venues bring new couples back? Half are held out.",
+      "one_line_result": "Not read yet. First emails sent 12-28; the first run was a backlog.",
+      "result_as_of": "2026-12-28",
+      "what_changed": "B = 'Your pricing PDFs are ready' (Brevo template 449) 24 h after sign-up; A = holdout. Replaces the never-launched second-email venue-picks draft.",
+      "surfaces": [
+        "xano:task 27",
+        "xano:fn 177",
+        "xano:fn 175",
+        "brevo:449"
+      ],
+      "audience": {
+        "segment": "new unpaid couples with a free view left, a venue page viewed, three showable venues, welcome delivered, no other email in 20 h",
+        "est_daily_exposed": 25
+      },
+      "hypothesis": "If a couple gets three relevant venues with a pricing PDF the day after sign-up, more of them open a pricing PDF, because the next step is one tap.",
+      "tests": "Does a next-day email with three venues get more new couples to open a pricing PDF?",
+      "goal": "Spec the next-day 'Your pricing PDFs are ready' email with venue links as an A/B test with a holdout (owner 2026-12-27).",
+      "primary_metric": "Share of each arm that opened any pricing PDF within 48 h of its table 102 row (Mixpanel viewed_vendor_pdf by account id)",
+      "metric": {
+        "key": "manual",
+        "params": {},
+        "direction": "increase",
+        "baseline": null,
+        "baseline_note": "Not measured at launch; the holdout arm is the comparison.",
+        "mde_rel": null,
+        "label": "opened any pricing PDF within 48 h of the table 102 row, both arms"
+      },
+      "guardrails": [
+        {
+          "key": "purchases_per_day",
+          "label": "purchases per day",
+          "params": {},
+          "max_drop_rel": 0.25
+        }
+      ],
+      "guardrail": "unsubscribes above 3% of delivered; 2+ spam complaints and over 0.1%",
+      "assignment": {
+        "type": "rollout",
+        "split": true,
+        "rule": "email_hash",
+        "salt": "ndp1",
+        "pct": 50,
+        "note": "50/50 by a hash of the email; the arm is stored in Xano table 102. The engine cannot assign these arms: read by hand."
+      },
+      "exposure": {
+        "source": "xano:table1",
+        "note": "New sign-ups; each one the job reaches has a row in Xano table 102 marked sent (B) or holdout (A)."
+      },
+      "planned_days": 56,
+      "max_days": 90,
+      "review_date": "2027-02-22",
+      "dates_note": "Real send start 2026-12-28 23:51 UTC. Switched on 2026-12-28 03:51 UTC but sent nothing: the task failed on every run until fixed at 23:01 UTC. The first run was a backlog (23 sent, 20 held back) reaching couples 24 to 44 h after sign-up, not at 24 h: allow for it at the read, or read it apart.",
+      "rollback": "Xano task 27 active = false",
+      "launched_by": "Marketing station (owner yes 2026-12-28)",
+      "links": [
+        "tulletogether .claude/decisions_2026-12-21/run/next-day-pdfs-email-2026-12-27/"
+      ],
+      "confounds_noted": [
+        "Backlog first run sent later than 24 h.",
+        "Christmas week traffic."
+      ],
+      "risks": [],
+      "launch_lock": {
+        "hash": "a60817dc897e7353",
+        "settings": {
+          "id": "EXP-2026-12-nextday-pdfs",
+          "type": "split",
+          "rule": "email_hash",
+          "salt": "ndp1",
+          "percent": 50.0,
+          "treatment": null,
+          "hash digits": null,
+          "forced ids": [],
+          "excluded ids": [],
+          "start": "2026-12-28T00:00Z",
+          "metric": "manual",
+          "metric params": {},
+          "direction": "increase",
+          "metric wording": "opened any pricing PDF within 48 h of the table 102 row, both arms",
+          "read_date": "2027-02-22",
+          "read date as written": "2027-02-22",
+          "exposure": {
+            "source": "xano:table1",
+            "surfaces": null,
+            "kinds": null
+          }
+        },
+        "locked_on": "2026-12-29"
+      }
+    },
+    {
+      "status": "live",
+      "framework_version": 2,
+      "tier": "ux",
+      "bucket": "onboarding",
+      "category": "Email & feedback",
+      "themes": [
+        "email",
+        "onboarding"
+      ],
+      "in_rotation": false,
+      "kind": "ab",
+      "owner": "owner",
+      "report_source": "Brevo",
+      "start_date": "2026-12-28",
+      "end_date": null,
+      "reporting": "manual",
+      "results": [],
+      "decision": "",
+      "outcome": null,
+      "decided_on": null,
+      "stat_sig": "not computed",
+      "decision_rule": {
+        "ship_p": 0.9
+      },
+      "id": "EXP-2026-12-welcome-body",
+      "name": "Welcome body: today's text vs 'Start here' with one button and three features (same subject)",
+      "one_line_test": "Does a 'Start here' welcome email body get more clicks than today's body? Half of new sign-ups get each.",
+      "one_line_result": "Not read yet. Running since 12-28; read on clicks, about 45 days.",
+      "result_as_of": "2026-12-28",
+      "what_changed": "Xano function 72: B body ('Start here', one button to Discovery, search by state, heart shortlist, Research Costs). Salt ewel2, 50%. Tags welcome_body_a / welcome_body_b; link src=welcome_b.",
+      "surfaces": [
+        "xano:fn 72",
+        "brevo:welcome"
+      ],
+      "audience": {
+        "segment": "every new sign-up",
+        "est_daily_exposed": 100
+      },
+      "hypothesis": "If the welcome has one first step toward a pricing PDF, more couples click and open one, because there is nothing else to choose.",
+      "tests": "Does a 'Start here' welcome body get more people to click through?",
+      "goal": "Owner 2026-12-27: test a rewritten welcome body ('start here' and a couple of features) against today's.",
+      "primary_metric": "unique welcome clicks per delivered person",
+      "metric": {
+        "key": "manual",
+        "params": {},
+        "direction": "increase",
+        "baseline": 0.033,
+        "baseline_note": "Unique welcome clicks per delivered, as recorded in the launch draft.",
+        "mde_rel": null,
+        "label": "unique clicks per delivered (welcome)"
+      },
+      "guardrails": [
+        {
+          "key": "purchases_per_day",
+          "label": "purchases per day",
+          "params": {},
+          "max_drop_rel": 0.25
+        }
+      ],
+      "guardrail": "unsubscribes B above A by 1 point; pricing PDF opened within 24 h not clearly lower in B",
+      "assignment": {
+        "type": "rollout",
+        "split": true,
+        "rule": "email_hash",
+        "salt": "ewel2",
+        "pct": 50,
+        "note": "50/50 by a hash of the email in function 72. The engine cannot assign these arms: read from Brevo."
+      },
+      "exposure": {
+        "source": "brevo:welcome_email_delivered"
+      },
+      "sample_per_arm": 2200,
+      "planned_days": 45,
+      "max_days": 75,
+      "review_date": "2027-02-11",
+      "dates_note": "On from 2026-12-28 04:22 UTC.",
+      "rollback": "BODY_SHARE = 0 in function 72 (or welcome_apply.py restore --apply)",
+      "launched_by": "Marketing station (owner yes 2026-12-27)",
+      "links": [
+        "tulletogether .claude/decisions_2026-12-21/run/next-day-pdfs-email-2026-12-27/"
+      ],
+      "confounds_noted": [
+        "The next-day email started the same day; it has its own split.",
+        "Christmas week traffic."
+      ],
+      "risks": [],
+      "launch_lock": {
+        "hash": "5e9858bc7a9bf46c",
+        "settings": {
+          "id": "EXP-2026-12-welcome-body",
+          "type": "split",
+          "rule": "email_hash",
+          "salt": "ewel2",
+          "percent": 50.0,
+          "treatment": null,
+          "hash digits": null,
+          "forced ids": [],
+          "excluded ids": [],
+          "start": "2026-12-28T00:00Z",
+          "metric": "manual",
+          "metric params": {},
+          "direction": "increase",
+          "metric wording": "unique clicks per delivered (welcome)",
+          "read_date": "2027-02-11",
+          "read date as written": "2027-02-11",
+          "exposure": {
+            "source": "brevo:welcome_email_delivered",
+            "surfaces": null,
+            "kinds": null
+          }
+        },
+        "locked_on": "2026-12-29"
+      }
     }
   ],
   "changes": [
@@ -9670,6 +9902,28 @@
       ],
       "source": "manual",
       "ref": "OPEN_ITEMS 2026-12-27"
+    },
+    {
+      "date": "2026-12-28",
+      "what": "Next-day email 'Your pricing PDFs are ready' (three venues) started sending 2026-12-28 23:51 UTC to half of eligible new unpaid couples; the other half is held out. The 03:51 UTC switch-on sent nothing. The first run was a backlog.",
+      "affects": [
+        "EXP-2026-12-price-anchors",
+        "EXP-2027-01-phone-plans-layout",
+        "EXP-2027-01-onboarding-abc"
+      ],
+      "source": "xano",
+      "ref": "Xano task 27; Brevo template 449; EXP-2026-12-nextday-pdfs"
+    },
+    {
+      "date": "2026-12-28",
+      "what": "Welcome email body test on from 04:22 UTC: half of new sign-ups get the 'Start here' body with three feature lines, same subject.",
+      "affects": [
+        "EXP-2026-12-price-anchors",
+        "EXP-2027-01-phone-plans-layout",
+        "EXP-2027-01-onboarding-abc"
+      ],
+      "source": "xano",
+      "ref": "Xano function 72; EXP-2026-12-welcome-body"
     }
   ]
 }
