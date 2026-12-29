@@ -486,7 +486,8 @@ def screen(uid):
         return off
     if uid <= 0 or config.KILL_SWITCH or not limit(uid):
         return off
-    return dict({"on": True, "half": "test" if split(uid) == ARM_TEST else "holdout"}, **({"preview": True} if _preview(uid) else {}))
+    # no word on the preview list: a listed id reads like any other in the test half
+    return {"on": True, "half": "test" if split(uid) == ARM_TEST else "holdout"}
 
 
 def status_override(user, usage=None):

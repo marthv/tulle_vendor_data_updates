@@ -131,8 +131,16 @@ def summary(name, details):
     extra = []      # service charge, menu and bar prices are left to the PDF (cut 2026-12-28)
     if _nums(spaces, "Ceremony_Fee"):
         extra.append("ceremony fee %s" % _span(_nums(spaces, "Ceremony_Fee")))
-    priced = bool(fee or food or extra)
-    if priced and any(s.get("Additional_Fees_Description") for s in spaces):
+    priced = bool(fee or food or extra)      # a figure is shown below
+    cut = [w for w, f in (("menu prices", "Base_Menu_Fee_Per_Person"), ("bar prices", "Base_Bar_Package_Per_Person"))
+           if _nums(spaces, f)]
+    if any(v <= 40 for v in _nums(spaces, "Admin_Service_Fee")):       # a percentage; anything larger is not one
+        cut.append("the service charge")
+    if cut:
+        named = cut[0] if len(cut) == 1 else "%s and %s" % (", ".join(cut[:-1]), cut[-1])
+        extra.append("%s %s in the PDF" % (named, "is" if cut == ["the service charge"] else "are"))
+    read = priced or bool(cut)               # we did read prices, shown or left to the PDF
+    if read and any(s.get("Additional_Fees_Description") for s in spaces):
         extra.append("other fees are listed in the PDF")
     if extra:
         lines.append(", ".join(extra))
@@ -147,9 +155,9 @@ def summary(name, details):
         facts.append("outside ceremony space")
     if facts:
         lines.append(", ".join(facts))
-    if not priced:
+    if not read:
         lines.insert(0, NO_DATA)
-    label = "%s (%s pricing)" % (name, newest) if newest and priced else str(name)
+    label = "%s (%s pricing)" % (name, newest) if newest and read else str(name)
     return "\n".join([label] + ["• " + x[0].upper() + x[1:] for x in lines]), priced
 
 

@@ -44,7 +44,7 @@ def test_switch_off_leaves_unlisted_accounts_exactly_as_today(off, user):
 
 
 def test_listed_account_gets_three_while_off_and_is_labelled_preview(off):
-    assert free_trial.screen(601) == {"on": True, "half": "test", "preview": True}
+    assert free_trial.screen(601) == {"on": True, "half": "test"}      # nothing says the id is on a list
     got = free_trial.status_override(LISTED)
     assert got["free_trial"] == {"left": 3, "limit": 3} and got["free_q_arm"] == "preview"
     for left in (2, 1, 0):

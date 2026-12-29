@@ -89,14 +89,26 @@ def turn(out):
 
 # ---- what a 1-week account gets
 
+@pytest.mark.parametrize("fields,said", [
+    ({"Base_Menu_Fee_Per_Person": 145, "Base_Bar_Package_Per_Person": 48, "Admin_Service_Fee": 22},
+     "Menu prices, bar prices and the service charge are in the PDF"),
+    ({"Base_Menu_Fee_Per_Person": 145}, "Menu prices are in the PDF"),
+    ({"Admin_Service_Fee": 22}, "The service charge is in the PDF")])
+def test_a_venue_with_only_menu_bar_or_service_prices_is_not_called_unread(fields, said):
+    block, priced = trial_prices.summary("Alder Hall", {"spaces": [dict(fields, space="Hall", Pricing_Year="2027")]})
+    assert trial_prices.NO_DATA not in block and said in block and "(2027 pricing)" in block, block
+    assert not priced and "$" not in block and "145" not in block and "22" not in block, block
+
+
 def test_one_week_gets_the_summary_and_the_pointer(account, reader, monkeypatch):
     out = model_answer(monkeypatch, account(ONE_WEEK))
     text = out["text"]
     for want in ("Alder Hall", "2027 pricing", "$3,900 to $8,400", "$120 per guest", "minimum $9,000",
                  "$900", "minimum 80", "up to 200", "semi-inclusive", "Open pricing PDF"):
         assert want in text, (want, text)
-    for cut in ("$75", "$38", "22%", "service charge", "menu $", "Menu $", "bar $", "Bar $"):   # left to the PDF
+    for cut in ("$75", "$38", "22%", "service charge 2", "menu $", "Menu $", "bar $", "Bar $"):   # left to the PDF
         assert cut not in text, (cut, text)
+    assert "Menu prices, bar prices and the service charge are in the PDF" in text
     assert text.index("Open pricing PDF") < text.index("Want more like it?")
 
 
