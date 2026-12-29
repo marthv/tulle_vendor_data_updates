@@ -300,6 +300,17 @@ def task_github_token() -> str:        # TASK_GITHUB_TOKEN: issues:write only. K
     return _s("TASK_GITHUB_TOKEN")
 
 
+def merge_queue_dm() -> bool:         # MERGE_QUEUE_DM=1 -> merge-queue waiting / resumed / finished notes go to the owner's DM
+    return _flag("MERGE_QUEUE_DM", False)
+
+
+def queue_note_target(channel: str, thread_ts: str | None = None) -> tuple[str, str | None]:
+    """Where a merge-queue note goes. A channel note moves to the owner's DM (no thread); a note already in a DM stays."""
+    if merge_queue_dm() and owner_user_id() and not str(channel or "").startswith("D"):
+        return owner_user_id(), None
+    return channel, thread_ts
+
+
 def rollup_enabled() -> bool:          # ROLLUP_ENABLED=1 -> daily #feedback roll-up by venue
     return _flag("ROLLUP_ENABLED", False)
 

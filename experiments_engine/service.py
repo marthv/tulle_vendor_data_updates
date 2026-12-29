@@ -581,6 +581,8 @@ class Engine:
             return None
         if self.is_running():
             return "wait"          # send from the finished run, not a half-updated one
+        if alerts.calls_stopped():
+            return "off"           # nothing is marked as sent: switching it back on sends what is still open
         t = self.snapshot_time()
         if t is None or now - t > _dt.timedelta(hours=12):
             return "stale_snapshot"

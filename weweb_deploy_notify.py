@@ -381,6 +381,15 @@ def message(d: dict) -> str:
     return f"{head}\n{body}\n<https://{STAGING_HOST}|Open staging>"
 
 
+def skip_note(text: str) -> bool:
+    """DEPLOY_NOTIFY_SKIP_EMPTY=1 (owner 2026-12-29): a note whose every bullet says there is nothing new to see is not
+    posted. A note with one real thing in it is posted whole."""
+    if os.environ.get("DEPLOY_NOTIFY_SKIP_EMPTY", "").strip().lower() not in ("1", "true", "yes", "on"):
+        return False
+    bullets = [x for x in text.splitlines() if x.lstrip().startswith(("•", "-", "*•"))]
+    return bool(bullets) and all(re.search(r"nothing new to (see|look at)", x, re.I) for x in bullets)
+
+
 def post(text: str) -> None:
     url = os.environ.get("DEPLOY_SLACK_WEBHOOK_URL", "")
     if not url:
@@ -428,12 +437,14 @@ def main(argv: list[str]) -> int:
     if "--dry-run" in argv:
         print(text)
         return 0
-    post(text)
+    skipped = skip_note(text)
+    if not skipped:
+        post(text)
     save(d / f"staging_snapshot_{prev['cv']}.json.gz", prev)  # keep the previous one for debugging
     for old in sorted(d.glob("staging_snapshot_*.json.gz"), key=lambda f: f.stat().st_mtime)[:-10]:
         old.unlink()  # keep the last 10
     save(snap_path, snap)
-    print(f"[deploy-notify] posted build {prev['cv']} -> {cv}")
+    print(f"[deploy-notify] {'nothing new to see, not posted:' if skipped else 'posted'} build {prev['cv']} -> {cv}")
     return 0
 
 
