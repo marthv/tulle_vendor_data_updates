@@ -10,7 +10,7 @@ from test_wrong_pdf_1227 import VENUES, World, pdf
 
 LONG = "Ceremony and reception details. " * 8
 MINE = "Quillfern Hollow Barn\nPricing 2027\n40 Lantern Rd, Columbus, OH 43004\nSaturday rental $4,000. " + LONG
-OTHER_PLACE = "Morrow Hill Park\nWedding packages\n510 Far Rd, Leesburg, VA 20176\nwww.morrowhill.example\n$5,000 " + LONG
+OTHER_PLACE = "Ostrander Mill\nWedding packages\n88 Quarry Bend Rd, Millbrook, NY 12545\nwww.ostrandermill.example\n$5,000 " + LONG
 EMAIL_NOTE = ("Thank you for reaching out. We relocated and are rebuilding. Unfortunately we would not be able to offer to "
               "host this wedding at this time. Kindest regards")
 CUT = "\n".join(["Sales kit", "Beverage Pac", "WINE SELECTIO", "BEER SELECTIO", "PREMIU", "All drinks per perso",
@@ -25,7 +25,7 @@ CUT = "\n".join(["Sales kit", "Beverage Pac", "WINE SELECTIO", "BEER SELECTIO", 
     ("“no preview available”", "wont_open"),
     ("No pricing (blank pdf)", "wont_open"),
     ("This is not pricing, this is an email saying they can't do someone's wedding.", "not_sheet"),
-    ("the venue is incorrect. the pricing doc is for morrow hill house, but the venue listed says Quillfern Camp which "
+    ("the venue is incorrect. the pricing doc is for ostrander mill house, but the venue listed says Quillfern Camp which "
      "are different venues", "wrong_venue"),
 ])
 def test_missed_pdf_wordings(details, kind):
@@ -67,33 +67,33 @@ def test_another_place_we_do_not_list_is_called_wrong_with_no_approve(monkeypatc
     w.report("V1", "The pdf is for a different venue")
     p = w.card()
     t = w.text(p)
-    assert "looks like the wrong file" in t and "Edit" in t and "tb_approve" not in w.buttons(p)
+    assert "may be the wrong file" in t and "Edit" in t and "tb_approve" not in w.buttons(p)
     assert w.press(p) != "approved:applied" and not w.posted
 
 
 @pytest.mark.parametrize("text", [
     "Quillfern weddings\nwww.quillfern.example\nSaturday $4,000 " + LONG,       # a short trading name and its own domain
     "Wedding package\nAll packages include a suite\n$2,000 " + LONG,            # no name, no other address or domain
-    MINE + "\nAlso see www.morrowhill.example",                                 # ours, with another site mentioned
-    "Hollow weddings\n510 Far Rd, Leesburg, VA 20176\n$5,000 " + LONG,          # one of our words: can't tell
+    MINE + "\nAlso see www.ostrandermill.example",                                 # ours, with another site mentioned
+    "Hollow weddings\n88 Quarry Bend Rd, Millbrook, NY 12545\n$5,000 " + LONG,          # one of our words: can't tell
     "Saturday $4,000\nbooked through www.honeybook.com " + LONG,                # a booking platform is not another venue
 ])
 def test_a_file_that_may_be_ours_is_never_called_wrong(monkeypatch, tmp_path, text):
     w = World(monkeypatch, tmp_path, [pdf(11, "P1", "V1")], {"P1": text})
     w.report("V1", "The pdf is for a different venue")
-    assert "looks like the wrong file" not in w.text(w.card()) and "tb_approve" not in w.buttons(w.card())
+    assert "may be the wrong file" not in w.text(w.card()) and "tb_approve" not in w.buttons(w.card())
 
 
 def test_the_operator_after_by_is_not_the_venue(monkeypatch, tmp_path):
-    listing = dict(VENUES[0], Name="The Noblet by Harbor Kitchen")
-    got = {"state": "text", "text": "The Barnet brochure\n3207 Wide Blvd, St. Louis, MO 63103\nharbor kitchen catering\n$1 "
+    listing = dict(VENUES[0], Name="The Vellum by Harbor Kitchen")
+    got = {"state": "text", "text": "Ostrander brochure\n88 Quarry Bend Rd, Millbrook, NY 12545\nharbor kitchen catering\n$1 "
                                     + LONG, "pages": 4}
     assert wrong_pdf.check(listing, got, [])["verdict"] == "likely_other"
 
 
 def test_a_restaurant_under_its_short_name_is_a_match():
     listing = dict(VENUES[0], Name="The Quillet Restaurant")
-    got = {"state": "text", "text": "The Quillet banquets\nwww.tbequillet.example\n$40 per person " + LONG, "pages": 2}
+    got = {"state": "text", "text": "The Quillet banquets\nwww.quilletfood.example\n$40 per person " + LONG, "pages": 2}
     assert wrong_pdf.check(listing, got, [])["verdict"] == "match"
 
 
@@ -184,7 +184,7 @@ def test_every_stored_figure_printed_is_said(monkeypatch, tmp_path):
 
 
 def test_euros_are_read(monkeypatch, tmp_path):
-    w = W(monkeypatch, tmp_path, text="38.100 € all prices for 130 persons\n" + FILL,
+    w = W(monkeypatch, tmp_path, text="Full buyout 38.100 € for 90 guests\n" + FILL,
           prices=[dict(ROW, Venue_Fee_on_a_Peak_Season_Saturday=None,
                        Food_and_Beverage_Min_on_a_Peak_Season_Saturday=38100)])
     w.report("V1", "The pricing intelligence is double counting the food and beverage and rental fee")
@@ -212,3 +212,79 @@ def test_a_year_the_file_also_prints_is_not_called_wrong(monkeypatch, tmp_path):
     w = W(monkeypatch, tmp_path, text="Pricing 2025 and 2027\n" + FILL)
     w.report("V1", "This is 2025 pricing, not 2027")
     assert "year label looks wrong" not in w.text(w.card())
+
+
+# --- check of 2026-12-29: nothing untrue on a card ----------------------------------------------------------------
+NONE, PICTURES = {"state": "none"}, {"state": "text", "text": "", "pages": 3, "size": 900000}
+
+
+def _wont_open(got, printed):
+    c = dict(wrong_pdf.check_for("wont_open", VENUES[0], got, printed), row=pdf(11, "P1", "V1"))
+    return wrong_pdf.build_card(VENUES[0], "wont_open", None, [c], None, [])["plain"]["happens"]
+
+
+@pytest.mark.parametrize("printed", [[], [VENUES[0]["Name"]]])
+def test_an_unread_file_is_never_said_to_open(printed):
+    t = _wont_open(NONE, printed)
+    assert "could not open it" in t and "open and read" not in t and "Proposal:* no change" not in t
+
+
+def test_a_picture_only_file_is_said_to_be_pictures():
+    t = _wont_open(PICTURES, [VENUES[0]["Name"]])
+    assert "pictures" in t and "almost empty" not in t and "Proposal:* no change" not in t
+
+
+def test_a_tiny_file_with_no_text_is_a_placeholder_and_one_with_a_price_is_not():
+    assert "empty placeholder" in _wont_open({"state": "text", "text": "", "pages": 1, "size": 2188}, [])
+    t = _wont_open({"state": "text", "text": "Barn rental $5,000 Saturday", "pages": 1, "size": 2188}, [])
+    assert "placeholder" not in t
+
+
+@pytest.mark.parametrize("details", ["Denver not Utah", "Portland Oregon not Maine", "Dayton not Michigan",
+                                     "this is not in Utah, showing up on the map near Denver"])
+def test_a_listing_is_not_vouched_for_when_another_place_is_named(monkeypatch, tmp_path, details):
+    w = W(monkeypatch, tmp_path, text=FILL)
+    w.report("V1", details)
+    assert "no listing change" not in w.text(w.card())
+
+
+def test_initials_and_another_domain_are_only_a_may_be(monkeypatch, tmp_path):
+    w = World(monkeypatch, tmp_path, [pdf(11, "P1", "V1")],
+              {"P1": "QHB Weddings\nwww.ostrandermill.example\nSaturday $4,000 " + LONG})
+    w.report("V1", "The pdf is for a different venue")
+    t = w.text(w.card())
+    assert "may be the wrong file, or a caterer" in t and "looks like the wrong file" not in t
+    assert "tb_approve" not in w.buttons(w.card())
+
+
+def test_a_common_short_name_is_not_a_match():
+    listing = dict(VENUES[0], Name="The Terrace Restaurant")
+    got = {"state": "text", "text": "Drinks are served on the terrace. $40 per person " + LONG, "pages": 1}
+    assert wrong_pdf.check(listing, got, [])["verdict"] != "match"
+
+
+def test_only_the_files_read_are_vouched_for(monkeypatch, tmp_path):
+    w = W(monkeypatch, tmp_path, text="Atrium $4,000\n" + FILL, prices=[ROW])
+    monkeypatch.setattr(wrong_pdf, "shown", lambda rows: [dict(rows[0], id=i) for i in range(5)])
+    w.report("V1", "Out of date")
+    t = w.text(w.card())
+    assert "first 4" in t and "Every figure we store" not in t
+
+
+def test_a_euro_price_is_shown_in_euros(monkeypatch, tmp_path):
+    w = W(monkeypatch, tmp_path, text="Full buyout 38.100 € for 90 guests\n" + FILL.replace("$", "€"),
+          prices=[dict(ROW, Venue_Fee_on_a_Peak_Season_Saturday=None,
+                       Food_and_Beverage_Min_on_a_Peak_Season_Saturday=38100)])
+    w.report("V1", "Out of date")
+    t = w.text(w.card())
+    assert "€38,100" in t and "$38,100" not in t
+
+
+def test_yen_is_an_amount():
+    assert wrong_pdf.ANY_MONEY.search("¥500000")
+
+
+def test_an_unread_file_is_never_vouched_for_on_an_old_price_reading():
+    c = wrong_pdf.check_for("wrong_venue", VENUES[0], NONE, [VENUES[0]["Name"]])
+    assert c["verdict"] == "unsure"
+    assert wrong_pdf.check_for("wrong_venue", VENUES[0], PICTURES, [VENUES[0]["Name"]])["verdict"] == "match"

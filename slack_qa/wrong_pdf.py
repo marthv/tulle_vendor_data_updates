@@ -75,7 +75,7 @@ TYPE_WORDS = {"mansion", "ballroom", "chateau", "castle", "pavilion", "loft", "s
               "banquet", "station", "plantation", "cottage", "terrace"}     # shared by many venues: no proof of which one
 KIND_WORDS = {"restaurant", "banquets", "banquet"}          # a place trades under its name without these
 # any way an amount gets written; one hit and a file is never called "not a price sheet"
-ANY_MONEY = re.compile(r"[$€£]\s?\d|\d[\d,.]*\s?(?:€|usd\b|dollars?\b|euros?\b|gbp\b|\+\+)|\b(?:usd|eur|gbp)\s?\d|"
+ANY_MONEY = re.compile(r"[$€£¥]\s?\d|\d[\d,.]*\s?(?:€|usd\b|dollars?\b|euros?\b|gbp\b|\+\+)|\b(?:usd|eur|gbp)\s?\d|"
                        r"\b\d{1,3}(?:,\d{3})+\b|\bper\s+(?:person|guest|head)\b|"
                        r"\b(?:saturday|friday|sunday|rental|fee|rate|price|package|minimum)\b[^\n\d]{0,20}\d{3,}", re.I)
 # words a price sheet ends lines with; a line ending in the front half of one was cut (see cut_off)
@@ -176,7 +176,7 @@ def held_elsewhere(listing: dict, pages: list[str], others: list[dict]) -> str:
 
 
 def cut_off(text: str) -> int:
-    """Lines that end part-way through a common word ("Beverage Pac", "WINE SELECTIO"): what a cropped page leaves."""
+    """Lines that end part-way through a common word ("WINE SELECTIO", "PREMIU"): what a cropped page leaves."""
     n = 0
     for line in text.split("\n"):
         m = re.search(r"(?:^|\s)([A-Za-z]{4,})$", line.rstrip())
@@ -195,6 +195,16 @@ def venue_words(name: str) -> set:
         if core:
             return core
     return set(_words(name))
+
+
+def is_stub(got: dict) -> bool:
+    """A file too small to hold a price sheet, with next to no text and no amount in what text there is."""
+    return got["state"] == "text" and 0 < int(got.get("size") or 0) < 10_000 and len(got["text"].strip()) < 80 \
+        and not ANY_MONEY.search(got["text"])
+
+
+def pictures(got: dict) -> bool:
+    return got["state"] == "text" and not got["text"].strip() and int(got.get("size") or 0) >= 10_000
 
 
 def another_identity(listing: dict, text: str) -> str:
@@ -229,11 +239,13 @@ def check(listing: dict, got: dict, printed: list[str], others: list[dict] = ())
         return {"verdict": "unsure", "saw": ["the stored file is not a PDF (a picture or a document), so I can't judge it"]}
     if got["state"] != "text" or len(got["text"].strip()) < 80:
         saw = ["I could not read the file's text" if got["state"] != "text" else "the file has almost no readable text"]
-        stub = got["state"] == "text" and bool(got["text"].strip()) and 0 < int(got.get("size") or 0) < 10_000
+        stub = is_stub(got)
         if stub:
-            saw = [f"the whole file is {max(1, round(got['size'] / 1024))} KB with one short line of text and no prices: "
-                   "an empty placeholder, so the venue needs a real file"]
-        if printed and any(set(core) <= set(_words(p)) for p in printed):
+            saw = [f"the whole file is {max(1, round(got['size'] / 1024))} KB, I can read almost no text in it and no "
+                   "prices: an empty placeholder, so the venue needs a real file"]
+        elif pictures(got):
+            saw = ["I can't read any text in it (likely pictures of pages)"]
+        if got["state"] == "text" and printed and any(set(core) <= set(_words(p)) for p in printed):
             return {"verdict": "match", "saw": saw + ["our earlier price reading of it has this venue's name"], "stub": stub}
         return {"verdict": "unsure", "saw": saw, "stub": stub}
     pages = got["text"].split("\f")
@@ -273,6 +285,7 @@ def check(listing: dict, got: dict, printed: list[str], others: list[dict] = ())
     plain = lambda s: re.findall(r"[a-z0-9]+", str(s).lower())            # dedupe.norm drops "the", which matters here
     short = " ".join(w for w in plain(name) if w not in KIND_WORDS)
     trades = short != " ".join(plain(name)) and len(short.split()) > 1 and not elsewhere \
+        and bool(set(short.split()) - GENERIC - TYPE_WORDS) \
         and f" {short} " in f" {' '.join(plain(got['text']))} "
     squashed = re.sub(r"[^a-z0-9]", "", got["text"].lower())
     which = venue_words(name) - TYPE_WORDS or venue_words(name)
@@ -307,11 +320,18 @@ def check_for(kind: str, listing: dict, got: dict, printed: list[str], others: l
     if kind == "not_sheet" and text.strip() and len(text) < 2500 and not ANY_MONEY.search(text):
         c = dict(c, short_note=True, saw=c["saw"] + [f"it is {len(text.strip())} characters of text with no amount of any "
                                                      "kind: likely not a price sheet"])
-    if kind == "wont_open" and got["state"] == "text":
-        if len(text.strip()) < 80:
-            c = {"verdict": "unsure", "stub": c.get("stub"), "saw": [f"it opens, but shows only {len(text.strip())} "
-                 "characters of text"] + [s for s in c["saw"] if "empty placeholder" in s]}
-        else:
+    if kind == "wont_open":
+        # "opens" is only ever said about text this bot read itself; an earlier price reading proves nothing about today
+        if got["state"] == "none":
+            c = {"verdict": "unsure", "unread": True, "saw": ["I could not open it, so I can't tell"]}
+        elif got["state"] == "not_pdf":
+            c = dict(c, not_pdf=True)
+        elif got["state"] == "text" and pictures(got):
+            c = {"verdict": "unsure", "pictures": True, "saw": ["I can't read any text in it (likely pictures of pages)"]}
+        elif got["state"] == "text" and len(text.strip()) < 80:
+            c = {"verdict": "unsure", "stub": c.get("stub"), "saw": [s for s in c["saw"] if "empty placeholder" in s]
+                 or [f"it opens, but shows only {len(text.strip())} characters of text"]}
+        elif got["state"] == "text":
             c = {"verdict": "match", "saw": [f"it opens for me ({got.get('pages', '?')} pages, text readable)"]}
     if kind == "cropped":
         n = cut_off(text)
@@ -439,9 +459,9 @@ def build_card(listing: dict, kind: str, row: dict | None, checks: list[dict], e
                  "*Confidence:* likely. Use Edit if you have looked and want to hide one anyway."]
     elif any(c["verdict"] == "likely_other" for c in checks):
         odd = ", ".join(label(c["row"]) for c in checks if c["verdict"] == "likely_other")
-        lines = [f"*Proposal:* this looks like the wrong file: {odd}. It has none of this venue's name and carries another "
-                 "address or domain. I can't prove whose it is, so there is no Approve: open it, and use Edit to hide it.",
-                 "*Confidence:* likely"]
+        lines = [f"*Proposal:* none yet. This may be the wrong file, or a caterer's or parent company's sheet: {odd}. It "
+                 "has none of this venue's name and carries another address or domain. There is no Approve: open it, and "
+                 "use Edit to hide it if it is not this venue's.", "*Confidence:* cannot tell"]
     elif any(c.get("cut") for c in checks):
         lines = ["*Proposal:* no hide. The text is cut off mid-word, so the file is likely cropped and the venue needs a "
                  "fresh copy. This card does not add it to any list.", "*Confidence:* likely"]
@@ -453,7 +473,7 @@ def build_card(listing: dict, kind: str, row: dict | None, checks: list[dict], e
                  "hide it.", "*Confidence:* likely"]
     else:
         why = ("I can't tell whether it is cropped." if kind == "cropped" else
-               "It opens but is almost empty; open it and look." if kind == "wont_open" else
+               _why_shut(checks) if kind == "wont_open" else
                "I can't tell from the file whether it is a price sheet." if kind == "not_sheet" else
                "I could not find this venue's name in the file; I can't tell whether it is the wrong file."
                if any(c.get("named") is False for c in checks) else "I can't tell whether it is the wrong file.")
@@ -471,6 +491,17 @@ def build_card(listing: dict, kind: str, row: dict | None, checks: list[dict], e
                         "no_approve": no_approve, "confirm": confirm, "effect": e, "picked": picked,
                         "checks": [{"row_id": c["row"]["id"], "verdict": c["verdict"], "saw": c["saw"], "named": c.get("named")}
                                    for c in checks]}}
+
+
+def _why_shut(checks: list[dict]) -> str:
+    """The "will not open" card when it can neither say the file opens nor propose anything."""
+    if any(c.get("unread") for c in checks):
+        return "I could not open " + ("it" if len(checks) == 1 else "every file") + ", so I can't tell."
+    if any(c.get("pictures") for c in checks):
+        return "It is likely pictures of pages: I can't read text in it, so I can't tell whether it opens properly."
+    if any(c.get("not_pdf") for c in checks):
+        return "It is not a PDF, so I can't tell whether it opens."
+    return "It opens but is almost empty; open it and look."
 
 
 # --- from the post to the card -----------------------------------------------------------------------------------

@@ -153,6 +153,19 @@ def _states_said(details: str, stored: set) -> set:
     return (said - stored) or said
 
 
+# the words a "not <State>" report may use without naming somewhere else
+NOT_A_PLACE = set("""this that the a an venue listing it its is isn t s are be being not but and or in on of at to for from as
+with has have here there map pin pinned pinning pins show shows showing shown up location located state listed wrong incorrect
+please fix put place says say actually""".split())
+
+
+def _names_elsewhere(listing: dict, details: str, stored: set, denied: set) -> bool:
+    """True when a word of the report could be a place other than the listing's own or the state it rules out."""
+    known = " ".join([str(listing.get("Name") or ""), dedupe.city(str(listing.get("Address") or "")), *stored, *denied])
+    codes = {c.lower() for c, s in wp.STATES.items() if s in stored | denied}
+    return bool(set(re.findall(r"[a-z]+", details.lower())) - NOT_A_PLACE - set(re.findall(r"[a-z]+", known.lower())) - codes)
+
+
 def already_says(listing: dict, details: str, stored: set) -> str:
     """The sentence when the listing already holds what a map-style report asks for, else "". Never for a report about
     the address or city: the right state says nothing about those."""
@@ -173,7 +186,7 @@ def already_says(listing: dict, details: str, stored: set) -> str:
         return ""
     if is_in and is_in <= stored:
         return f"The listing already says State “{now}”, which is where the report says it is."
-    if not is_in and denied:
+    if not is_in and denied and not _names_elsewhere(listing, details, stored, denied):
         return f"The listing says State “{now}”, not the state the report rules out."
     return ""
 
@@ -335,8 +348,15 @@ def status(payload: dict) -> dict:
 
 
 # --- price: propose only -------------------------------------------------------------------------------------------
-def _money(v) -> str:
-    return f"${v:,.0f}" if float(v) == int(float(v)) else f"${v:,.2f}"
+def _money(v, sym: str = "$") -> str:
+    return f"{sym}{v:,.0f}" if float(v) == int(float(v)) else f"{sym}{v:,.2f}"
+
+
+def _currency(text: str) -> str:
+    """The sign the file's own amounts carry. Dollars unless it prints none and does print euros or pounds."""
+    if AMOUNT.search(text) or not EURO.search(text):
+        return "$"
+    return "£" if "£" in text else "€"
 
 
 def _clean(line: str) -> str:
@@ -401,6 +421,8 @@ def price_card(xano, listing: dict, visible: list[dict], details: str = "") -> d
             printed_all = printed_all and got["state"] == "text" and not mine
             continue
         found, years = pdf_lines(got["text"])
+        sym = _currency(got["text"])
+        cash = lambda v: _money(v, sym)
         every = {a for x in found for a in x["amounts"]}
         for col, (what, words) in FIELDS.items():
             stored = sorted({float(p[col]) for p in mine if p.get(col) not in (None, "", 0)})
@@ -417,14 +439,14 @@ def price_card(xano, listing: dict, visible: list[dict], details: str = "") -> d
             sat = [x for x in about if re.search(r"saturday", x["line"], re.I)]
             about = sat or about
             amounts = sorted({a for x in about for a in x["amounts"]})
-            head = f"• {wp.label(r)}, {what}{read}: we store {', '.join(_money(s) for s in stored)}"
+            head = f"• {wp.label(r)}, {what}{read}: we store {', '.join(cash(s) for s in stored)}"
             quote = "; ".join(f"page {x['page']}: “{_clean(x['line'])}”" for x in about[:3])
             if len(stored) == 1 and amounts == stored:
                 seen.append(f"{head}; the file matches ({quote})")
             elif len(stored) == 1 and len(amounts) == 1 and stored[0] / 2 <= amounts[0] <= stored[0] * 2 \
                     and all(plainly(x, col, own) for x in about):
                 seen.append(f"{head}; {quote}")
-                proposals.append(f"Proposed correction: {_money(stored[0])} -> {_money(amounts[0])} ({what}{read})")
+                proposals.append(f"Proposed correction: {cash(stored[0])} -> {cash(amounts[0])} ({what}{read})")
             else:
                 cant = True
                 if set(stored) <= every:
@@ -432,6 +454,9 @@ def price_card(xano, listing: dict, visible: list[dict], details: str = "") -> d
                 else:
                     seen.append(f"{head}; I can't tell which printed figure it is"
                                 + (f" ({quote})" if quote else " (no line about it)"))
+    if len(visible) > 4:                                   # nothing is vouched for on the strength of a part of the files
+        seen.append(f"• I checked the first 4 of {len(visible)} PDFs only")
+        cant, printed_all = True, False
     if proposals:
         lines = proposals + ["*Not applied:* price changes are switched off until the write and its read-back are built.",
                              "*Confidence:* read by a simple line match; check the page before believing it."]
