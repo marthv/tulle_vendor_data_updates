@@ -208,15 +208,14 @@ def _trim(paras, limit, sentences):
 
 
 def finish(text, shape, facts=(), figures=None):
-    """The shown answer, or None = use today's form (no shape, no text, or a short answer that is an itemised list).
+    """The shown answer, or None = use today's form (only when there is no shape or no text: once words were written and
+    may have streamed, they are never swapped for the one-line headline).
     A sentence that judges a price, or carries a dollar figure the model was not given, is removed. When what is left is
     too thin, the neutral factual sentences (`facts`, the cards' own price lines) stand in: never an empty answer."""
     if not shape or not str(text or "").strip():
         return None
     allowed = _allowed(figures, text)
-    if _LIST.search(str(text)):
-        if shape != "full":
-            return None
+    if _LIST.search(str(text)):     # an itemised answer keeps its lines (a cost question): never swapped for the one line
         lines = [_clean_line(line.strip(), allowed) if line.strip() else "" for line in str(text).strip().split("\n")]
         out = re.sub(r"\n{3,}", "\n\n", "\n".join(lines)).strip()
         return _not_thin(out, text, facts)

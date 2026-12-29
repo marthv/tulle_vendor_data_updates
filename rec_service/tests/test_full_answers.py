@@ -60,7 +60,6 @@ def test_judging_sentence_is_removed_and_fallback():
     t = "Juliette's minimum is $19,000 (its PDF). That is expensive. The estimate for 120 guests is $45,000."
     assert full_answers.finish(t, "short") == "Juliette's minimum is $19,000 (its PDF). The estimate for 120 guests is $45,000."  # 13 words kept
     assert full_answers.finish("Yes, it is expensive. It is a great value too.", "short") == full_answers.NEUTRAL
-    assert full_answers.finish("- Rental: $1\n- Food: $2", "short") is None
     listed = "Here is Dobbin St for 120 guests.\n\n• Rental: $11,500, from the PDF\n• Food and drink: $13,320, from the PDF\nThat is a great deal."
     assert full_answers.finish(listed, "full") == listed.replace("\nThat is a great deal.", "")
     assert full_answers.finish("", "full") is None and full_answers.finish("Hello there friend.", "") is None
@@ -170,3 +169,12 @@ def test_a_wrong_figure_is_dropped_through_the_real_agent_loop(monkeypatch):
         full_answers.SOURCES.set(None)
     got = full_answers.finish(res["text"], "short", (), holder["figures"])
     assert "$18,250" in res["text"] and "$18,250" not in got and "$40,000" in got
+
+
+COST_LIST = ("Dobbin St for 100 guests:\n\n• Rental: $11,500, from the PDF\n• Food and drink: $11,100, from the PDF\n"
+             "• Total: $27,120 before tax and gratuity, an estimate")
+
+
+def test_a_short_cost_answer_with_a_list_keeps_its_words():
+    got = full_answers.finish(COST_LIST, "short")
+    assert got and "$27,120" in got and "$11,500" in got and got.startswith("Dobbin St for 100 guests")
