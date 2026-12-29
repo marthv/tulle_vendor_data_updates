@@ -307,15 +307,31 @@ def format_weekly(snapshot, today=None):
 WEEKLY_MAX = 8
 
 
+# What each live test is about, in everyday words, for the weekly call. Kept here and not in the registry, so the
+# Experiments tab does not change. A plain_name in the registry wins.
+WEEKLY_NAMES={
+"EXP-2026-12-price-anchors":"Higher plan prices for half of new accounts ($39 / $89 / $150)",
+"EXP-2027-01-event-qr-offer":"A lower price for couples who scan our code at the DC and Chicago expos",
+"EXP-2026-12-signup-consent":"Asking for an optional mobile number on the sign-up form",
+"EXP-2027-01-phone-plans-layout":"All three plan prices on the first phone screen",
+"EXP-2026-12-price-report-total-first":"Price Report opens on the total price",
+"EXP-2027-01-onboarding-abc":"Three versions of the new sign-up welcome steps",
+"EXP-2027-01-hide-venue":"Letting couples hide venues and see which they viewed",
+"EXP-2026-12-nextday-pdfs":"A next-day email with three venues that have pricing PDFs",
+"EXP-2026-12-welcome-body":"A shorter welcome email with one 'Start here' button",
+}
+
+
 def _plain_names():
-    """{id: the registry's plain_name}: what the test is about in everyday words. {} when it can't be read."""
+    """{id: what the test is about in everyday words}: the list above, then any plain_name in the registry."""
     try:
         import json
         p = os.path.join(os.path.dirname(os.path.dirname(os.path.abspath(__file__))), "experiments", "experiment_log.json")
         with open(p, encoding="utf-8") as f:
-            return {e.get("id"): e.get("plain_name") for e in json.load(f).get("experiments") or [] if e.get("plain_name")}
-    except Exception:  # noqa: BLE001 - the row's own name is used
-        return {}
+            own = {e.get("id"): e.get("plain_name") for e in json.load(f).get("experiments") or [] if e.get("plain_name")}
+        return dict(WEEKLY_NAMES, **own)
+    except Exception:  # noqa: BLE001 - the list above still applies
+        return dict(WEEKLY_NAMES)
 
 
 def _weekly_action(rows, today):

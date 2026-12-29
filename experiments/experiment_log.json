@@ -7325,7 +7325,6 @@
     },
     {
       "id": "EXP-2026-12-price-anchors",
-      "plain_name": "Higher plan prices for half of new accounts ($39 / $89 / $150)",
       "kind": "ab",
       "one_line_test": "Do higher prices ($39 / $89 / $150) bring in more money per plans-page viewer than $35 / $60 / $135?",
       "one_line_result": "Not read yet: running; read on its review date. The board undercounts until the server feed is on.",
@@ -7461,7 +7460,6 @@
     },
     {
       "id": "EXP-2027-01-event-qr-offer",
-      "plain_name": "A lower price for couples who scan our code at the DC and Chicago expos",
       "kind": "usage",
       "one_line_test": "How many couples who scan the expo QR code claim the offer, and how many of them buy? No control.",
       "mixpanel_url": "https://mixpanel.com/project/3963130/app/boards#id=11724085",
@@ -7550,7 +7548,6 @@
     },
     {
       "id": "EXP-2026-12-signup-consent",
-      "plain_name": "Asking for an optional mobile number on the sign-up form",
       "kind": "ab",
       "one_line_test": "Does an optional mobile number box on the sign-up form lose sign-ups?",
       "one_line_result": "Not read yet: running; rule read on 01-07 (new visitors, by browser).",
@@ -7680,7 +7677,6 @@
     },
     {
       "id": "EXP-2027-01-phone-plans-layout",
-      "plain_name": "All three plan prices on the first phone screen",
       "kind": "ab",
       "one_line_test": "Does showing all three prices on the first phone screen get more phone couples to click a pay button?",
       "one_line_result": "Not read yet. Live since 12-26.",
@@ -7811,7 +7807,6 @@
     },
     {
       "id": "EXP-2026-12-price-report-total-first",
-      "plain_name": "Price Report opens on the total price",
       "kind": "usage",
       "one_line_test": "Does the total-first Price Report hold free unlock taps and PDF opens? Before and after only.",
       "mixpanel_url": "https://mixpanel.com/project/3963130/app/boards#id=11724085",
@@ -7902,7 +7897,6 @@
     },
     {
       "id": "EXP-2027-01-onboarding-abc",
-      "plain_name": "Three versions of the new sign-up welcome steps",
       "kind": "ab",
       "one_line_test": "Do tappable venues (B) or a tools screen (C) get more new couples to the plans page within 24 hours than today's flow (A)?",
       "one_line_result": "Not read yet. Live since 12-26; arm C changed on 12-27, so read C from then.",
@@ -8032,7 +8026,6 @@
     },
     {
       "id": "EXP-2027-01-hide-venue",
-      "plain_name": "Letting couples hide venues and see which they viewed",
       "kind": "usage",
       "one_line_test": "Do couples use Hide a venue, and do they come back to it? Usage only, no held-out half.",
       "mixpanel_url": "https://mixpanel.com/project/3963130/app/boards#id=11724085",
@@ -8318,7 +8311,6 @@
         "ship_p": 0.9
       },
       "id": "EXP-2026-12-nextday-pdfs",
-      "plain_name": "A next-day email with three venues that have pricing PDFs",
       "name": "Next-day email: three venues with pricing PDFs, vs no extra email",
       "one_line_test": "Does a next-day 'Your pricing PDFs are ready' email with three venues bring new couples back? Half are held out.",
       "one_line_result": "Not read yet. First emails sent 12-28; the first run was a backlog.",
@@ -8436,7 +8428,6 @@
         "ship_p": 0.9
       },
       "id": "EXP-2026-12-welcome-body",
-      "plain_name": "A shorter welcome email with one 'Start here' button",
       "name": "Welcome body: today's text vs 'Start here' with one button and three features (same subject)",
       "one_line_test": "Does a 'Start here' welcome email body get more clicks than today's body? Half of new sign-ups get each.",
       "one_line_result": "Not read yet. Running since 12-28; read on clicks, about 45 days.",
