@@ -9939,6 +9939,21 @@
       ],
       "source": "weweb",
       "ref": "WeWeb deployment d1a00269-7ff3-4bfd-8e6f-883f0c6d1e2f"
+    },
+    {
+      "date": "2026-12-29",
+      "what": "2026-12-29 14:54:52 UTC production publish (WeWeb build 1582, was 1581): Assistant chat 1.0.4 (the Assistant page and chat now make one status call and one chat-list call; past chats arrive about 1.4 s sooner for Forever couples; the free-question test is still OFF). The locked Assistant card's clip opens on three example venues and no longer restarts (a price stays on screen about 3.5 s sooner, measured on staging files). The 'video started' event's labels change (reason can read forever_only where it read free; recheck is gone), so a jump in that event is the label. No experiment launched or ended.",
+      "affects": [
+        "EXP-2026-12-price-anchors",
+        "EXP-2027-01-onboarding-abc",
+        "EXP-2027-01-phone-plans-layout",
+        "EXP-2026-12-signup-consent",
+        "EXP-2026-12-welcome-body",
+        "EXP-2026-12-nextday-pdfs",
+        "EXP-2027-01-hide-venue"
+      ],
+      "source": "weweb",
+      "ref": "WeWeb deployment 8ac28060-4560-4470-8011-523f3b3f66b8"
     }
   ]
 }
