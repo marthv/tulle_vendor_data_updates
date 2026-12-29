@@ -9924,6 +9924,21 @@
       ],
       "source": "xano",
       "ref": "Xano function 72; EXP-2026-12-welcome-body"
+    },
+    {
+      "date": "2026-12-29",
+      "what": "2026-12-29 13:38 UTC production publish (WeWeb build 1581, was 1578): saved hearts show right after sign-in; 'Your session expired' notice; signed-out pages no longer request favourites and packages; Assistant chat 1.0.3 (plans buttons read 'View Plans', a long answer opens at its start; the free-question test is still OFF); Inbox 0.4.0 for internal accounts only; the full stop after 'Trusted by 60,000+' on the plans page removed. No experiment launched or ended.",
+      "affects": [
+        "EXP-2026-12-price-anchors",
+        "EXP-2027-01-onboarding-abc",
+        "EXP-2027-01-phone-plans-layout",
+        "EXP-2026-12-signup-consent",
+        "EXP-2026-12-welcome-body",
+        "EXP-2026-12-nextday-pdfs",
+        "EXP-2027-01-hide-venue"
+      ],
+      "source": "weweb",
+      "ref": "WeWeb deployment d1a00269-7ff3-4bfd-8e6f-883f0c6d1e2f"
     }
   ]
 }
