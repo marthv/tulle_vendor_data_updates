@@ -89,6 +89,7 @@ class Tracker:
     def __init__(self, entry):
         self._e = entry
         self.first_text_at = None      # time.time() of the first streamed words (timing only)
+        self.guard = None              # REC_FULL_ANSWERS: the streamed words are filtered before the page sees them
 
     def set(self, label):
         """Show a new label; step goes up only when the label actually changes."""
@@ -102,11 +103,19 @@ class Tracker:
     def text(self, partial):
         """Streamed answer text so far (2026-10-31): the page polls it and shows it while the model is still writing.
         "" clears it (a bounced present_recommendations: that draft is never shown). Capped at TEXT_MAX chars."""
+        if partial and self.guard:
+            partial = self.guard(partial)
         with _lock:
             if self._e["state"] == "running":
                 self._e["text"] = (partial or "")[:TEXT_MAX]
                 if partial and self.first_text_at is None:
                     self.first_text_at = time.time()
+
+    def full_answer(self, guard):
+        """REC_FULL_ANSWERS with REC_FIRST_WORDS: this answer's words are shown as they are written, under photo-first too."""
+        self.guard = guard
+        with _lock:
+            self._e["full"] = True
 
     def cancelled(self):
         with _lock:
@@ -203,8 +212,11 @@ def get(request_id, owner):
         state = e["state"]
         if state == "running" and now - e["started_at"] > MAX_RUNNING_S:
             state = "done"
-        return {"state": state, "label": e["label"] if state == "running" else "", "step": e["step"],
-                "text": e.get("text", "") if state == "running" else ""}
+        out = {"state": state, "label": e["label"] if state == "running" else "", "step": e["step"],
+               "text": e.get("text", "") if state == "running" else ""}
+        if e.get("full"):
+            out["full"] = True
+        return out
 
 
 def cancel(request_id, owner):

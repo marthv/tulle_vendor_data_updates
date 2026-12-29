@@ -63,6 +63,7 @@ import core_v2
 import core_v2c
 import core_v2f
 import core_v2g
+import full_answers
 import core_v2b
 import anthropic
 from chips import (STARTER_CHIPS, STARTER_CHIPS_COST_TOOLS, CHIP_TOPUPS, dedupe_chips, ensure_chips,
@@ -309,6 +310,24 @@ def _public(out, **extra):
                 questions=list(out.get("questions") or []), upsell_prompt=out.get("upsell_prompt"), **extra)
 
 
+def _answer_shape(kind, user, messages, paid, access):
+    """REC_FULL_ANSWERS: "short" | "full" | "" (today). Full members' typed questions only."""
+    if not (full_answers.on_for(user) and kind == "refine" and paid and access) or free_trial.current(user):
+        return ""
+    last = (messages[-1] if messages else {}).get("content")
+    return full_answers.shape_for(last if isinstance(last, str) else "", full_answers.ENTRY.get())
+
+
+def _fact_lines(result):
+    """"Dobbin St: About $31,800 for 120 guests before tax and tip, an estimate." from the answer's own venue cards."""
+    out = []
+    for c in (result.get("cards") or [])[:2]:
+        line = photo_first.price_line(c, "full") if isinstance(c, dict) else None
+        if line and line.get("text") and c.get("name"):
+            out.append("%s: %s." % (c["name"], line["text"].rstrip(".")))
+    return out
+
+
 def _pf(out, user, asked=None):
     """REC_PHOTO_FIRST (photo_first.py): one short line, card facts and a sourced price line for members. Off = `out` as is.
     A new dict: the full answer (out["text"]) is still what is stored and what the model reads back."""
@@ -322,6 +341,8 @@ def _pf(out, user, asked=None):
         profile = {}
     level = "free" if (out.get("price_locked") or not out.get("has_access")) else _detail(out.get("paid"), True)
     res = photo_first.apply(out, level, profile, card_totals=out.get("is_more") and _card_totals(user, level), asked=asked)
+    if out.get("answer_shape") and level == "full":     # REC_FULL_ANSWERS: the answer itself, not the one line
+        res = dict(res, text=out.get("text"), full_answer=True)
     if free_trial.current() and free_trial.current().pdf_only:     # the one short line must not swallow the PDF pointer
         res = dict(res, text=trial_prices.keep(res.get("text"), out.get("text")))
     return res
@@ -353,6 +374,8 @@ def _stored_cards(out):
         stored.append({"meta": "search", "filters": out["search_filters"]})
     # Cost-tool widgets ride along the same way (2026-10-25), so a reopened chat redraws them.
     stored += [{"meta": "widget", "widget": w} for w in out.get("widgets") or []]
+    if out.get("answer_shape"):     # REC_FULL_ANSWERS: a reopened chat shows this answer in full too
+        stored.append({"meta": "full", "shape": out["answer_shape"]})
     # Thin-profile questions (so the next turn can save the couple's answer) and the upgrade prompt (once per
     # chat), 2026-10-26 - hidden entries the same way.
     if out.get("questions"):
@@ -1018,6 +1041,12 @@ def _run_guarded(kind, token, user, messages, chat_id=0, prior_ids=(), active_fi
         # Detail: full members get figures; a non-member with a plan gets fit, not numbers ("light"); no plan at
         # all gets no price of any kind ("free", 2026-10-14).
         t_model = time.time()
+        shape = _answer_shape(kind, user, messages, paid, access)
+        full_answers.SHAPE.set(shape)
+        sources = {} if shape else None
+        full_answers.SOURCES.set(sources)
+        if shape and tracker and full_answers.first_words_for(user) and hasattr(tracker, "full_answer") and photo_first.on(user):
+            tracker.full_answer(lambda words, s=shape, src=sources: full_answers.streamed(words, s, src.get("figures")))
         result, usage = agent.run(token, user, access, messages, memory_notes=notes, user_context=user_context,
                                   detail=_detail(paid, access),
                                   prior_vendor_ids=prior_ids, active_filters=active_filters,
@@ -1073,6 +1102,12 @@ def _run_guarded(kind, token, user, messages, chat_id=0, prior_ids=(), active_fi
         result = trial_prices.pdf_only(result, free_trial.current().summaries)
     if saved_lines:
         result["notes_saved"] = list(saved_lines) + list(result.get("notes_saved") or [])
+    if shape:     # REC_FULL_ANSWERS: the guard and the length; None = today's form, with the model's text untouched
+        shown = full_answers.finish(result.get("text"), shape, _fact_lines(result), (sources or {}).get("figures"))
+        if shown:
+            result.update(text=shown, answer_shape=shape)
+        full_answers.SHAPE.set("")
+        full_answers.SOURCES.set(None)
     if reuse_fp is not None and not (tracker and tracker.cancelled()):
         # stores only a normal answer (opening_reuse.reusable); then release anyone waiting on this run
         opening_reuse.STORE.put(user["id"], reuse_fp, result, parts=reuse_parts, src="prewarm" if prewarm else "opening")
@@ -1468,6 +1503,8 @@ def _lookup_fast(token, user, text, last_assistant="", chat_id=0, tracker=None, 
         #                      the type (pricing_models); never "We don't have X yet", never a missing-venue log
     if status == "unsure":
         return None          # "aspen", "North": several equal venues for one bare word - the model reads it
+    if status in ("found", "best") and full and full_answers.on_for(user) and not free_trial.current(user) and full_answers.DETAIL.search(text):
+        return None          # REC_FULL_ANSWERS: "tell me about <venue we hold>" gets the written answer, not the name card
     if q.get("nf_question") and status not in ("found", "best", "elsewhere", "choices", "dym"):
         return None          # REC_LOOKUP_NAME_FIXES: a question the lookup could not place goes to the model, as before
     if status == "not_found" and not q["cue"] and q["words"] == 1:
@@ -2225,6 +2262,7 @@ def refine(body: RefineBody, background: BackgroundTasks, authorization: str = H
 
 def _refine_route(token, user, body, background):
     _assistant_guard(user, "refine", body.chat_id)
+    full_answers.ENTRY.set(None if body.quote is not None else (body.entry or ""))   # REC_FULL_ANSWERS: typed questions only
     if config.CORE_V2:      # 12-12: chip vs typed rides on the existing rec_server_request event (core_v2c.entry_props)
         core_v2c.set_entry(body.entry, body.chip_idx, body.chip_id)
     if body.quote is not None and not _can_attach(user):
@@ -2498,7 +2536,11 @@ def chat_detail(chat_id: int, authorization: str = Header(None)):
                                          "search_filters": t.get("filters") or last_f, "price_locked": not access,
                                          "is_more": bool(t.get("is_more"))}, lvl, prof,
                                         reopened=True, card_totals=bool(t.get("is_more")) and _card_totals(user, lvl))
+                full = full_answers.on_for(user) and t.get("full_answer") and lvl == "full"     # REC_FULL_ANSWERS: as it was first shown
+                said = t.get("text")
                 t.update({k: got[k] for k in ("text", "cards", "photo_first", "understood", "widgets")})   # widgets: free hides "typical cost"
+                if full:
+                    t["text"] = said
                 if got.get("upsell_prompt") and not access:   # T0-53: a reopened price answer keeps the upgrade card
                     t["upsell_prompt"] = got["upsell_prompt"]
                 if got.get("not_found"):

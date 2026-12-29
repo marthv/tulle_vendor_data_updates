@@ -1544,6 +1544,8 @@ def parse_message_row(r):
             "sources": list(smeta.get("sources") or []) if smeta else []}
     if meta and isinstance(meta.get("filters"), dict):
         turn["filters"] = meta["filters"]
+    if any(isinstance(c, dict) and c.get("meta") == "full" for c in (r.get("cards") or [])):   # REC_FULL_ANSWERS
+        turn["full_answer"] = True
     pmeta = next((c for c in (r.get("cards") or []) if isinstance(c, dict) and c.get("meta") == "pf"), None)   # REC_PHOTO_FIRST rows only
     if pmeta:
         turn["pf_meta"] = {k: pmeta.get(k) for k in ("lookup", "venue_request", "unmatched_name")}

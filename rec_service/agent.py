@@ -43,6 +43,7 @@ import cost_tools
 import dead_ends
 import estimate
 import free_mode
+import full_answers
 import lookup
 import neighbors
 import profile_questions as profile_questions_mod
@@ -1927,7 +1928,7 @@ def run(token, user, paid, messages, profile_override=None, memory_notes=None, o
     deferred = _OrderedAppend()   # one per search_venues call with candidates still being priced
     # REC_EAGER_STREAM: the answer's arguments stream token by token (only on a turn that streams to the page).
     _present_deco = (beta_tool(eager_input_streaming=True)
-                     if ((config.EAGER_STREAM or config.FIRST_WORDS) and config.STREAM_TEXT and progress is not None and detail != "free")
+                     if ((config.EAGER_STREAM or full_answers.first_words_for(user)) and config.STREAM_TEXT and progress is not None and detail != "free")
                      else beta_tool)
     par_on = bool(config.PARALLEL_TOOLS and detail != "free")
     tool_pool = ThreadPoolExecutor(max_workers=6) if par_on else None
@@ -2114,13 +2115,40 @@ def run(token, user, paid, messages, profile_override=None, memory_notes=None, o
         p = raw_pricing_or_none(vid)
         return shape(p) if p else None
 
+    full_on = bool(full_answers.SHAPE.get())     # REC_FULL_ANSWERS: this answer is read out in the model's own words
     evidence = []        # every tool result this request, for the figure check
     guard = {"bounced": False, "unsupported": []}
 
     def _ev(obj):
         out = json.dumps(obj)
+        if full_on:
+            out = full_answers.reword(out)
         evidence.append(out)
         return out
+
+    def _given_figures(answer=""):
+        """REC_FULL_ANSWERS: every number this turn's answer may put a dollar sign on (tool results, context, the chat, and
+        plain arithmetic on them: per guest x guests, a total against the budget, two rates the answer quotes, added, x guests)."""
+        blobs = evidence + [context] + [m.get("content") for m in messages if isinstance(m.get("content"), str)]
+        allowed = set()
+        for blob in list(blobs):
+            allowed |= numbers_in(blob)
+        totals = [n for blob in evidence for n in numbers_in(" ".join(
+            re.findall(r'"total_(?:before_tax_and_gratuity|with_tax)": (\d+)', blob)))]
+        allowed |= derived_numbers(guests, budget, totals)
+        per_head = {v for blob in blobs for _, v in dollar_figures(blob) if 20 <= v < 1000}
+        per_head |= {float(n) for blob in evidence for n in re.findall(r'"per_guest": (\d+)', blob)}
+        allowed |= {v * guests for v in per_head if guests}
+        if budget:
+            allowed |= {abs(budget - t) for t in totals}
+        quoted = {v for _, v in dollar_figures(answer) if v < 1000 and v in allowed}
+        allowed |= {v * guests for v in quoted if guests}
+        allowed |= {(a + b) * guests for a in quoted for b in quoted if a != b and guests}
+        return allowed
+
+    facts_out = full_answers.SOURCES.get()
+    if facts_out is not None:
+        facts_out["figures"] = _given_figures
 
     def _search_venues(states: list[str], guests: int = 0, max_venue_fee: int = 0,
                        max_food_per_person: int = 0, venue_types: list[str] = None,
@@ -3512,9 +3540,11 @@ def run(token, user, paid, messages, profile_override=None, memory_notes=None, o
         **({"stream": True} if stream_on else {}),
         model=config.MODEL,
         max_tokens=8000,
-        system=[{"type": "text", "text": system_prompt(listings_on) + ("\n\n" + COST_TOOLS_RULES if cost_on else "")
-                 + ("\n\n" + MESSAGE_FIRST_RULE if (config.FIRST_WORDS and stream_on) else ""),
+        system=[{"type": "text", "text": (full_answers.reword if full_on else str)(system_prompt(listings_on)) + ("\n\n" + COST_TOOLS_RULES if cost_on else "")
+                 + ("\n\n" + MESSAGE_FIRST_RULE if (full_answers.first_words_for(user) and stream_on) else ""),
                  "cache_control": system_cache_control()}]
+               # REC_FULL_ANSWERS: this question's length and price rule, outside the cached block
+               + ([{"type": "text", "text": full_answers.block()}] if full_answers.block() else [])
                + ([{"type": "text", "text": free_mode.RULES + ("\n" + free_mode.COST_TOOLS_RULE if cost_on else "")}]
                   if free else []),
         tools=tool_list,
