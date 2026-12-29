@@ -117,7 +117,7 @@ _ABSENT = (r"(?:" + _PDF + r"[^.;,]{0,40}?\b(?:(?:does(?:n['’]t| not)|did(?:n[
            r"\bno\s+" + _ITEM + r"(?:\s+(?:is|are))?\s+(?:listed|shown|given|stated|printed)\b|"
            r"\b(?:has|have|there(?:['’]s| is| are))\s+no\s+" + _ITEM + r"|"
            r"\bonly\s+(?:one|a single)\s+(?:price|rate|figure|number|option)\b|\b(?:one|a single) price only\b|"
-           r"\b(?:only|just) (?:lists|shows|gives|the minimum)\b)")
+           r"\b(?:only|just) (?:lists|shows|gives)\b)")
 _DOUBT = (r"(?:\b(?:price|figure|data|rate|number|pricing|Tulle)\w*\b[^.;]{0,50}?\b(?:(?:not|aren['’]t|isn['’]t)\s+(?:always\s+)?"
           r"(?:reliable|accurate)|unreliable|inaccurate)\b|\b(?:unreliable|inaccurate)\s+(?:price|figure|data|rate|number)s?\b)")
 _UNSAID = re.compile(_ABSENT + "|" + _DOUBT, re.I)
@@ -298,6 +298,9 @@ def _rank(k, units):
     return 5 if k == len(units) - 1 and text.rstrip().endswith("?") else 6
 
 
+_LEANS = re.compile(r"(?:It|That|This)(?:['’]s| is| would be)\b")
+
+
 def _trim(units, limit, sentences):
     """At most `limit` words, list lines included, in whole sentences and whole lines (and at most `sentences` sentences of
     prose). Kept first: the opening, then the total, where a figure comes from, the other figures, how many it seats, a
@@ -309,6 +312,9 @@ def _trim(units, limit, sentences):
             keep_.add(k)
             used += n
             said += prose
+    for k in sorted(keep_):     # "It's about $5,166 less." goes when the sentence it answers was cut
+        if k and k - 1 not in keep_ and not units[k][1] and _LEANS.match(units[k][2]) and _words(units[k][2]) <= 8:
+            keep_.discard(k)
     # "Here is the breakdown:" with no line left under it goes too
     return [u for k, u in enumerate(units) if k in keep_ and not (
         u[2].endswith(":") and not any(j > k and units[j][1] for j in keep_))]

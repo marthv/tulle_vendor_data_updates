@@ -234,3 +234,10 @@ def test_lists_count_toward_the_cap_and_keep_the_figures():
     for shape, cap in (("full", 130), ("short", 60)):
         for got in (full_answers.finish(text, shape), full_answers.streamed(text + " ", shape)):
             assert len(got.split()) <= cap and "$27,120" in got and "$1,000" in got and "\n• " in got, (shape, len(got.split()), got)
+
+
+def test_no_sentence_is_left_leaning_on_one_that_was_cut():
+    filler = " ".join(["The rooftop has wide views over the river and the city at night."] * 9)
+    text = ("The estimate is $46,432 for 120 guests. " + filler + " Open to a December to March Saturday? It's about $5,166 less.")
+    got = full_answers.finish(text, "full")
+    assert "$46,432" in got and ("$5,166" not in got or "March Saturday" in got), got
