@@ -26,7 +26,8 @@ NO_ID = re.compile(r"reported an issue with (?P<vendor>[^\n(]{3,120}?)\s*\.?\s*D
 STATE_WORD = "|".join(sorted(wp.STATES.values(), key=len, reverse=True))
 LOC_RX = re.compile(r"(?:wrong|incorrect)\s+(?:state|city|town|address|location)|(?:address|location|state|city)\s+(?:is\s+|listed\s+is\s+)?"
                     r"(?:wrong|incorrect|off)|(?:is|it'?s)\s+(?:actually\s+)?(?:located\s+)?in\s+(?:" + STATE_WORD + r")\b|"
-                    r"\bnot\s+in\s+(?-i:[A-Z][a-z]+)|\bon\s+the\s+map\b|wrong\s+pin|shows?\s+up\s+in\b|\b(?:near\s+me|too\s+far|far\s+from)\b",
+                    r"\bnot\s+in\s+(?-i:[A-Z][a-z]+)|\bon\s+the\s+map\b|wrong\s+pin|shows?\s+up\s+in\b|\b(?:near\s+me|too\s+far|far\s+from)\b|"
+                    r"\b(?-i:[A-Z][a-z]+)\s+not\s+(?:" + STATE_WORD + r")\b|show(?:s|ing)\s+up\s+(?:on|in)\b[^.]{0,30}\bmap\b",
                     re.I)
 VAGUE = re.compile(r"\b(?:near\s+me|near\s+us|too\s+far|far\s+from)\b", re.I)
 NOT_ITS = re.compile(r"\b(?:office|corporate|headquarters|hq|mailing|owne[dr]|managed?|management|llc|inc|group|hospitality|"
@@ -34,7 +35,12 @@ NOT_ITS = re.compile(r"\b(?:office|corporate|headquarters|hq|mailing|owne[dr]|ma
 PIN_ONLY = re.compile(r"\b(?:pin|map)\b", re.I)
 PRICE_RX = re.compile(r"(?:price|prices|pricing|cost|fee|rate|minimum|quote)[^.]{0,60}(?:wrong|incorrect|old|outdated|out\s+of\s+date|"
                       r"increased|changed|higher|lower|not\s+accurate|inaccurate)|(?:wrong|incorrect|old|outdated)\s+"
-                      r"(?:price|prices|pricing|cost|fee|rate)", re.I)
+                      r"(?:price|prices|pricing|cost|fee|rate)|\binaccurate\s+(?:price|prices|pricing)|^\W*(?:out\s+of\s+date|outdated)\W*$|"
+                      r"\b20\d\d\s+(?:pricing|prices),?\s+not\s+20\d\d|double[\s-]+count", re.I)
+# the report disputes no particular figure, so "every stored figure is printed in the file" answers it
+GENERAL = re.compile(r"out\s+of\s+date|outdated|^\W*inaccurate\s+pric\w*\W*$|double[\s-]+count", re.I)
+MAPPISH = re.compile(r"\b(?:map|pin|pinning)\b|show(?:s|ing)?\s+up\b|\bstate\s+is\s+(?:wrong|incorrect)|\b(?-i:[A-Z][a-z]+)\s+not\s+[A-Z]", re.I)
+ABOUT_ADDRESS = re.compile(r"\b(?:address|city|town|street|zip)\b", re.I)
 NO_PRICE = re.compile(r"\bno\s+(?:useful\s+|real\s+)?pric", re.I)
 FULL_ADDR = re.compile(r"(\d{1,6}[ \t]+[A-Za-z0-9 .'#-]{2,40}?)[ \t]*[,\n|•·]\s*([A-Z][A-Za-z .'-]{1,29}),[ \t]*([A-Z]{2})[ \t]+(\d{5})\b")
 # stored price column -> (what it is, words a PDF line must have to be about it)
@@ -44,6 +50,7 @@ FIELDS = {"Venue_Fee_on_a_Peak_Season_Saturday": ("venue fee, peak Saturday", r"
           "Food_and_Beverage_Min_on_a_Peak_Season_Saturday": ("food and drink minimum", r"minimum|\bmin\b"),
           "Hourly_Rate": ("hourly rate", r"per hour|hourly|/\s?h(?:ou)?r")}
 AMOUNT = re.compile(r"\$\s?(\d[\d,]*(?:\.\d\d)?)")
+EURO = re.compile(r"[€£]\s?(\d{1,3}(?:[.,]\d{3})+|\d+)|\b(\d{1,3}(?:[.,]\d{3})+|\d+)\s?€")
 YEAR = re.compile(r"\b20[2-3]\d\b")
 # the only words a price line or the heading above it may have, besides the stored space's or the listing's own name
 PLAIN = set("""saturday saturdays rental venue fee site facility price prices pricing rate rates peak season wedding weddings the a an
@@ -98,9 +105,11 @@ def handle(watcher, ev: dict, text: str) -> str | None:
     if len(hits) != 1:
         return ask(f"I can't find {vid} as one listing (merged or removed?). Which listing is meant?")
     listing = hits[0]
+    if said.lower() in ("undefined", "null"):
+        said, same = "", []
     a, b = set(wp._words(listing.get("Name"))) - wp.GENERIC, set(wp._words(said)) - wp.GENERIC
     own = dedupe.norm(listing.get("Name"))
-    if (a and b and not a & b) or (dedupe.norm(said) != own and any(r is not listing for r in same)):
+    if (a and b and not a & b) or (said and dedupe.norm(said) != own and any(r is not listing for r in same)):
         return ask(f"the report's venue name does not match {vid} ({esc(listing.get('Name'))}). Which listing is meant?")
     if kind == "location":
         if VAGUE.search(details) and not re.search(rf"\b(?:{STATE_WORD}|state|city|address)\b", details, re.I):
@@ -112,7 +121,7 @@ def handle(watcher, ev: dict, text: str) -> str | None:
                            "Which is meant?")
     try:
         visible = wp.shown(wp.pdf_rows(watcher.xano, vid))
-        pr = location_card(watcher, listing, details, visible) if kind == "location" else price_card(watcher.xano, listing, visible)
+        pr = location_card(watcher, listing, details, visible) if kind == "location" else price_card(watcher.xano, listing, visible, details)
     except Exception as e:  # noqa: BLE001 - no read = no card
         log.warning("%s report read failed: %s", kind, type(e).__name__)
         return ask(f"I could not read what we hold for {vid} just now, so nothing is proposed.")
@@ -139,9 +148,34 @@ def _card(listing: dict, what: str, seen: list[str], lines: list[str], payload: 
 # --- location ----------------------------------------------------------------------------------------------------
 def _states_said(details: str, stored: set) -> set:
     """States the report says the venue IS in ("not in X" and the stored one, when another is named too, are left out)."""
-    said = {s for s in wp.STATES.values() if re.search(rf"(?<!not in )\b{s}\b", details, re.I)}
+    said = {s for s in wp.STATES.values() if re.search(rf"(?<!not in )(?<!not )\b{s}\b", details, re.I)}
     said |= {wp.STATES[c] for c in re.findall(r"(?:\b[Ii]n|\b[Bb]e|\b[Tt]o|,)\s+([A-Z]{2})\b", details) if c in wp.STATES}
     return (said - stored) or said
+
+
+def already_says(listing: dict, details: str, stored: set) -> str:
+    """The sentence when the listing already holds what a map-style report asks for, else "". Never for a report about
+    the address or city: the right state says nothing about those."""
+    if not stored or ABOUT_ADDRESS.search(details) or not MAPPISH.search(details):
+        return ""
+    def named(pre: str) -> set:
+        out = {s for s in wp.STATES.values() if re.search(rf"{pre}\s+{s}\b", details, re.I)}
+        return out | {wp.STATES[c] for c in re.findall(rf"(?i:{pre})\s+([A-Z]{{2}})\b", details) if c in wp.STATES}
+    is_in = named(r"(?<!not )\b(?:is|it'?s)\s+(?:actually\s+)?(?:located\s+)?in")
+    denied = named(r"\bnot(?:\s+in)?")
+    city = dedupe.city(str(listing.get("Address") or ""))
+    other_city = re.search(r"\bin\s+(?-i:([A-Z][a-z]+))", details)
+    if other_city and other_city.group(1).lower() not in city and \
+            not any(other_city.group(1).lower() in s for s in wp.STATES.values()):
+        return ""
+    now = esc(str(listing.get("State") or ""))
+    if denied & stored:
+        return ""
+    if is_in and is_in <= stored:
+        return f"The listing already says State “{now}”, which is where the report says it is."
+    if not is_in and denied:
+        return f"The listing says State “{now}”, not the state the report rules out."
+    return ""
 
 
 def location_card(watcher, listing: dict, details: str, visible: list[dict]) -> dict:
@@ -204,6 +238,10 @@ def location_card(watcher, listing: dict, details: str, visible: list[dict]) -> 
         lines = ["*Proposal:*"] + [f"• {c['field']}: before “{esc(c['old_value'] or '(empty)')}”, after “{esc(c['new_value'])}”" for c in changes]
         lines += [f"Also changes: the state filter and searches by state, and the address on the venue's page. {pin} "
                   "Searches can show the old value for up to a day.", "*Confidence:* likely (the venue's own file)"]
+    elif not changes and not others and len(found) <= 1 and already_says(listing, details, stored) \
+            and (verdict == "match" or not found):
+        lines = [f"*Proposal:* no listing change. {already_says(listing, details, stored)} If a map shows it somewhere "
+                 "else, that is the map pin, which I can't check or change.", "*Confidence:* likely (the listing's own fields)"]
     elif verdict == "match":
         lines = ["*Proposal:* none. The file prints the address we already store, but it may be older than a move, so I can't "
                  "tell whether the report is right. Use Edit to type a new value. " + pin, "*Confidence:* cannot tell"]
@@ -313,11 +351,12 @@ def pdf_lines(text: str) -> tuple[list[dict], list[str]]:
     for n, page in enumerate(text.split("\f"), 1):
         head = ""                                     # the last short heading above that says more than price words
         for line in page.split("\n"):
-            hit = YEAR.findall(AMOUNT.sub(" ", line))
+            hit = YEAR.findall(EURO.sub(" ", AMOUNT.sub(" ", line)))
             if hit:
                 year = hit[-1]
                 years += hit
             amounts = [float(a.replace(",", "")) for a in AMOUNT.findall(line)]
+            amounts += [float(re.sub(r"[.,](?=\d{3})", "", a or b)) for a, b in EURO.findall(line)]
             if amounts:
                 out.append({"page": n, "line": line, "amounts": amounts, "year": year, "head": head})
             elif 0 < len(line.split()) <= 6 and not line.rstrip().endswith(".") and set(re.findall(r"[a-z]+", line.lower())) - PLAIN:
@@ -333,23 +372,42 @@ def plainly(x: dict, col: str, own: set) -> bool:
     return not (words(x["line"]) | words(x["head"])) - PLAIN - own
 
 
-def price_card(xano, listing: dict, visible: list[dict]) -> dict:
+def wrong_year(row: dict, details: str, text: str) -> str:
+    """The sentence when we label a file with a year it never prints and the report names one it does, else ""."""
+    label = str(row.get("Year_of_Pricing") or "").strip()
+    printed = set(YEAR.findall(AMOUNT.sub(" ", text)))
+    said = set(YEAR.findall(details))
+    if label not in said or label in printed or not (said - {label}) & printed:
+        return ""
+    return f"we label it {esc(label)}, the only years it prints are {', '.join(sorted(printed))}"
+
+
+def price_card(xano, listing: dict, visible: list[dict], details: str = "") -> dict:
     priced = wp.price_rows(xano, str(listing.get("Vendor_ID")))
     seen, lines, proposals, cant = [], [], [], False
+    printed_all, checked, year_note = True, 0, ""
     if not visible:
         seen.append("• no PDF is shown on this listing, so I cannot check the price against a source")
     for r in visible[:4]:
         mine = [p for p in priced if p.get("PDF_ID") == r.get("PDF_ID") and p.get("VENDOR_ID")]
         got = wp.file_text(r)
+        if got["state"] == "text" and not year_note:
+            year_note = wrong_year(r, details, got["text"])
+            if year_note:
+                seen.append(f"• {wp.label(r)}: {year_note}")
         if got["state"] != "text" or not mine:
             seen.append(f"• {wp.label(r)}: " + ("I could not read its text" if got["state"] != "text" else "no stored price from it"))
             cant = True
+            printed_all = printed_all and got["state"] == "text" and not mine
             continue
         found, years = pdf_lines(got["text"])
+        every = {a for x in found for a in x["amounts"]}
         for col, (what, words) in FIELDS.items():
             stored = sorted({float(p[col]) for p in mine if p.get(col) not in (None, "", 0)})
             if not stored:
                 continue
+            checked += 1
+            printed_all = printed_all and set(stored) <= every
             about = [x for x in found if re.search(words, x["line"], re.I)]
             if years:                                              # several years printed: read the latest only
                 about = [x for x in about if x["year"] == years[-1]]
@@ -369,10 +427,21 @@ def price_card(xano, listing: dict, visible: list[dict]) -> dict:
                 proposals.append(f"Proposed correction: {_money(stored[0])} -> {_money(amounts[0])} ({what}{read})")
             else:
                 cant = True
-                seen.append(f"{head}; I can't tell which printed figure it is" + (f" ({quote})" if quote else " (no line about it)"))
+                if set(stored) <= every:
+                    seen.append(f"{head}; printed in the file, but I can't tell which line is this price")
+                else:
+                    seen.append(f"{head}; I can't tell which printed figure it is"
+                                + (f" ({quote})" if quote else " (no line about it)"))
     if proposals:
         lines = proposals + ["*Not applied:* price changes are switched off until the write and its read-back are built.",
                              "*Confidence:* read by a simple line match; check the page before believing it."]
+    elif year_note:
+        lines = ["*Proposal:* the year label looks wrong. There is no write for it here: correct it by hand.",
+                 "*Confidence:* likely (the years printed in the file)"]
+    elif GENERAL.search(details) and checked and printed_all:
+        lines = ["*Proposal:* none. Every figure we store from the file(s) is printed in them (I have not checked each sits "
+                 "under the right label). A changed price would need a newer file.",
+                 "*Confidence:* likely the stored figures are the file's"]
     elif not visible:
         lines = ["*Proposal:* none. There is no PDF to check against, so I cannot check this price."]
     elif cant or not seen:

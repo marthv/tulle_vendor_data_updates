@@ -42,13 +42,18 @@ RULES = (   # first match wins
                     rf"\b{_OTHER}venue['’]?s?\s+{_DOC}\b|^\W*(?:this is (?:the |a )?)?{_OTHER}venue\W*$|"
                     r"not\s+(?:a|the)\s+pdf\s+for|isn['’]?t\s+a\s+pdf\s+for|is\s+(?:actually\s+)?the\s+pdf\s+for|"
                     r"(?:sheet|pdf|guide|document)\s+(?:listed\s+here\s+)?is\s+(?:not\s+)?for\s+(?!20\d\d)|"
-                    r"\bwrong\s+(?:pdf|file|sheet)\b"),
+                    r"\bwrong\s+(?:pdf|file|sheet)\b|"
+                    r"\b(?:doc|pdf|sheet|document)\b[^.]{0,120}\bbut\s+the\s+(?:venue|listing)\s+listed\b"),
     ("says_right", r"\bpdf\s+is\s+(?:actually\s+)?(?:the\s+)?(?:right|correct|fine)\b|\b(?:right|correct)\s+(?:venue|pdf)\b"),
-    ("not_sheet", r"not\s+(?:a|an|the)\s+(?:price|pricing)\s*(?:sheet|list|guide|pdf|document)|isn['’]?t\s+(?:a\s+)?pric"),
+    ("not_sheet", r"not\s+(?:a|an|the)\s+(?:price|pricing)\s*(?:sheet|list|guide|pdf|document)|isn['’]?t\s+(?:a\s+)?pric|"
+                  r"\b(?:this|it)(?:\s+is|['’]s)\s+not\s+(?:even\s+)?pricing\b(?!\s+for)"),
     ("cropped", rf"\b{_DOC}\b[^.]{{0,40}}(?:cropped|cut\s+off)|^\W*(?:it(?:['’]s| is)\s+)?(?:cropped|cut off)"),
     ("wont_open", r"(?:pdf|file|link|document|guide|sheet)[^.]{0,40}(?:blank|won['’]?t\s+open|will\s+not\s+open|not\s+opening|"
                   r"doesn['’]?t\s+(?:open|work|load)|didn['’]?t\s+open|is\s+(?:dead|broken)|black\s+screen)|\b404\b|"
-                  r"(?:won['’]?t|can['’]?t|cannot|doesn['’]?t)\s+(?:open|load)\s+(?:the\s+)?(?:pdf|file)"),
+                  r"(?:won['’]?t|can['’]?t|cannot|doesn['’]?t)\s+(?:open|load)\s+(?:the\s+)?(?:pdf|file)|"
+                  r"\b(?:pdf|file|document|doc|sheet|guide|link)\s+(?:is\s+)?(?:not\s+(?:visible|available|viewable|loading)|unavailable)\b|"
+                  r"\bno\s+preview\s+available\b|\berror\s+(?:in\s+|while\s+|when\s+)?(?:viewing|opening|loading)\b|"
+                  r"\bblank\s+(?:pdf|page|file|document)\b"),
 )
 # words that don't say WHICH venue
 GENERIC = set("""the a an at of and on in by venue venues estate estates farm farms barn barns house hall halls manor club
@@ -60,6 +65,25 @@ DOMAIN = re.compile(r"(?:https?://|www\.)([a-z0-9-]+(?:\.[a-z0-9-]+)+)|@([a-z0-9
                     r"\b([a-z0-9-]{3,}\.(?:com|net|org|co|us|biz|events|info|example))\b", re.I)
 MONEY = re.compile(r"\$\s?\d")
 FREE_MAIL = {"gmail.com", "yahoo.com", "outlook.com", "hotmail.com", "icloud.com", "aol.com"}
+PLATFORMS = ("honeybook.", "google.", "instagram.", "facebook.", "theknot.", "weddingwire.", "youtube.", "pinterest.",
+             "tiktok.", "dubsado.", "canva.", "zola.", "squarespace.", "wix.", "apple.", "dropbox.")
+PARENT_CO = re.compile(r"\b(?:hospitality\s+(?:group|company|management|partners)|management\s+(?:group|company)|"
+                       r"corporate\s+(?:office|headquarters)|headquarters|head\s+office|(?:estate|hotel|venue)s?\s+collection|"
+                       r"collection\s+of\s+(?:venues|properties|estates)|family\s+of\s+(?:venues|brands)|"
+                       r"our\s+(?:other\s+)?(?:venues|properties))\b", re.I)
+TYPE_WORDS = {"mansion", "ballroom", "chateau", "castle", "pavilion", "loft", "studio", "restaurant", "banquets",
+              "banquet", "station", "plantation", "cottage", "terrace"}     # shared by many venues: no proof of which one
+KIND_WORDS = {"restaurant", "banquets", "banquet"}          # a place trades under its name without these
+# any way an amount gets written; one hit and a file is never called "not a price sheet"
+ANY_MONEY = re.compile(r"[$€£]\s?\d|\d[\d,.]*\s?(?:€|usd\b|dollars?\b|euros?\b|gbp\b|\+\+)|\b(?:usd|eur|gbp)\s?\d|"
+                       r"\b\d{1,3}(?:,\d{3})+\b|\bper\s+(?:person|guest|head)\b|"
+                       r"\b(?:saturday|friday|sunday|rental|fee|rate|price|package|minimum)\b[^\n\d]{0,20}\d{3,}", re.I)
+# words a price sheet ends lines with; a line ending in the front half of one was cut (see cut_off)
+SHEET_WORDS = """service services selection package packages premium celebration information entertainment inclusive
+coordinator reception ceremony gratuity beverage cocktail requirements required additional availability consumption
+personalized complimentary decorations photography seating catering minimum cancellation deposit""".split()
+WHOLE_WORDS = set("""serv pack cock cent enter entertain inform bever select recept cater coord prem addit requ require
+decor photo seat posit mini available include inclusive avail person perso celebrate decorate personal complim""".split()) - {"perso"}
 STATES = {"AL": "alabama", "AK": "alaska", "AZ": "arizona", "AR": "arkansas", "CA": "california", "CO": "colorado",
           "CT": "connecticut", "DE": "delaware", "FL": "florida", "GA": "georgia", "HI": "hawaii", "ID": "idaho",
           "IL": "illinois", "IN": "indiana", "IA": "iowa", "KS": "kansas", "KY": "kentucky", "LA": "louisiana",
@@ -111,7 +135,7 @@ def file_text(row: dict) -> dict:
         if mime != "application/pdf":
             return {"state": "not_pdf"}
         text, pages = d.text(fid, time.time() + 40)
-        return {"state": "text", "text": text, "pages": pages}
+        return {"state": "text", "text": text, "pages": pages, "size": int(meta.get("size") or 0)}
     except Exception as e:  # noqa: BLE001
         # only a parse failure says the FILE is bad; an HTTP or timeout error may be our own access
         bad = mime == "application/pdf" and type(e).__name__ in ("PdfReadError", "PdfStreamError", "EmptyFileError")
@@ -151,6 +175,49 @@ def held_elsewhere(listing: dict, pages: list[str], others: list[dict]) -> str:
     return ""
 
 
+def cut_off(text: str) -> int:
+    """Lines that end part-way through a common word ("Beverage Pac", "WINE SELECTIO"): what a cropped page leaves."""
+    n = 0
+    for line in text.split("\n"):
+        m = re.search(r"(?:^|\s)([A-Za-z]{4,})$", line.rstrip())
+        w = m.group(1).lower() if m else ""
+        if w and w not in WHOLE_WORDS and w not in SHEET_WORDS and any(
+                v.startswith(w) and v[len(w):] not in ("s", "es", "d", "ed", "ing", "al", "er") for v in SHEET_WORDS):
+            n += 1
+    return n
+
+
+def venue_words(name: str) -> set:
+    """The words that say which venue. In "X by Y" that is X: Y is who runs it, and prints on their other venues too."""
+    head = re.split(r"\s+by\s+", str(name or ""), flags=re.I)[0]
+    for s in (head, name):
+        core = {w for w in _words(s) if w not in GENERIC and len(w) > 2}
+        if core:
+            return core
+    return set(_words(name))
+
+
+def another_identity(listing: dict, text: str) -> str:
+    """A line naming the other address or web domain the file carries, or "". Only asked when the file has none of this
+    venue's name words, street or domain; it never earns an Approve."""
+    if PARENT_CO.search(text):              # a group's own sheet prints its office and its site, and may still be ours
+        return ""
+    address = str(listing.get("Address") or "")
+    my_zip = re.findall(r"\b\d{5}\b", address)[-1:]
+    if my_zip and my_zip[0] not in text:
+        for m in re.finditer(r"\b([A-Z]{2})\s+(\d{5})\b", text):
+            if m.group(1) in STATES and m.group(2) != my_zip[0] and STREET.search(text[max(0, m.start() - 80):m.start()]):
+                return f"it prints another street address ({m.group(1)} {m.group(2)}), not this listing's"
+    mine = _domain(listing.get("Website"))
+    core = venue_words(listing.get("Name"))
+    for a, b, c in DOMAIN.findall(text):
+        d = (a or b or c).lower().removeprefix("www.")
+        if mine and d not in FREE_MAIL and not any(p in d for p in PLATFORMS) and not d.endswith(mine) \
+                and not any(w in d for w in core | set(re.findall(r"[a-z]{4,}", mine.split(".")[0]))):
+            return f"it prints another web or email domain ({esc(d)}), not this venue's ({esc(mine)})"
+    return ""
+
+
 def check(listing: dict, got: dict, printed: list[str], others: list[dict] = ()) -> dict:
     """{"verdict": match | other | not_sheet | broken | unsure, "saw": [lines for the card]}. `printed` = the venue names
     our earlier price reading stored for this file (used to support "match" only, never to hide on)."""
@@ -162,9 +229,13 @@ def check(listing: dict, got: dict, printed: list[str], others: list[dict] = ())
         return {"verdict": "unsure", "saw": ["the stored file is not a PDF (a picture or a document), so I can't judge it"]}
     if got["state"] != "text" or len(got["text"].strip()) < 80:
         saw = ["I could not read the file's text" if got["state"] != "text" else "the file has almost no readable text"]
+        stub = got["state"] == "text" and bool(got["text"].strip()) and 0 < int(got.get("size") or 0) < 10_000
+        if stub:
+            saw = [f"the whole file is {max(1, round(got['size'] / 1024))} KB with one short line of text and no prices: "
+                   "an empty placeholder, so the venue needs a real file"]
         if printed and any(set(core) <= set(_words(p)) for p in printed):
-            return {"verdict": "match", "saw": saw + ["our earlier price reading of it has this venue's name"]}
-        return {"verdict": "unsure", "saw": saw}
+            return {"verdict": "match", "saw": saw + ["our earlier price reading of it has this venue's name"], "stub": stub}
+        return {"verdict": "unsure", "saw": saw, "stub": stub}
     pages = got["text"].split("\f")
     words = set(_words(got["text"]))
     at = lambda rx: next((i + 1 for i, p in enumerate(pages) if re.search(rx, p, re.I)), None)
@@ -199,6 +270,14 @@ def check(listing: dict, got: dict, printed: list[str], others: list[dict] = ())
         saw.append(("it prints " if not elsewhere else "it prints only ") + where)
     saw.append("it has prices ($ amounts)" if money else "I found no $ amounts in it")
     other = "" if on_street or on_domain else held_elsewhere(listing, pages, others)
+    plain = lambda s: re.findall(r"[a-z0-9]+", str(s).lower())            # dedupe.norm drops "the", which matters here
+    short = " ".join(w for w in plain(name) if w not in KIND_WORDS)
+    trades = short != " ".join(plain(name)) and len(short.split()) > 1 and not elsewhere \
+        and f" {short} " in f" {' '.join(plain(got['text']))} "
+    squashed = re.sub(r"[^a-z0-9]", "", got["text"].lower())
+    which = venue_words(name) - TYPE_WORDS or venue_words(name)
+    named_at_all = which & words or any(len(w) > 4 and w in squashed for w in which)
+    foreign = "" if on_street or on_domain or named_at_all else another_identity(listing, got["text"])
     if on_street or on_domain:
         verdict = "match"
     elif other and not set(core) & words:              # not one distinguishing word of this venue's name in the file
@@ -206,6 +285,12 @@ def check(listing: dict, got: dict, printed: list[str], others: list[dict] = ())
         verdict = "other"
     elif full and not elsewhere:
         verdict = "match"
+    elif trades:
+        saw.append(f"it prints the venue's short name (“{esc(short)}”)")
+        verdict = "match"
+    elif foreign:
+        saw.append(foreign)
+        verdict = "likely_other"
     else:
         # the name being absent, one shared word, or an address in another state proves nothing on its own
         verdict = "unsure"
@@ -218,10 +303,23 @@ def check_for(kind: str, listing: dict, got: dict, printed: list[str], others: l
     c = check(listing, got, printed, others)
     if kind == "not_sheet" and c["verdict"] != "broken":
         c = dict(c, verdict="unsure")          # no "$" proves nothing ("6,500 USD"); a person decides through Edit
+    text = got.get("text", "") if got["state"] == "text" else ""
+    if kind == "not_sheet" and text.strip() and len(text) < 2500 and not ANY_MONEY.search(text):
+        c = dict(c, short_note=True, saw=c["saw"] + [f"it is {len(text.strip())} characters of text with no amount of any "
+                                                     "kind: likely not a price sheet"])
     if kind == "wont_open" and got["state"] == "text":
-        c = {"verdict": "match", "saw": [f"it opens for me ({got.get('pages', '?')} pages, text readable)"]}
+        if len(text.strip()) < 80:
+            c = {"verdict": "unsure", "stub": c.get("stub"), "saw": [f"it opens, but shows only {len(text.strip())} "
+                 "characters of text"] + [s for s in c["saw"] if "empty placeholder" in s]}
+        else:
+            c = {"verdict": "match", "saw": [f"it opens for me ({got.get('pages', '?')} pages, text readable)"]}
     if kind == "cropped":
-        c = dict(c, verdict="unsure", saw=c["saw"] + ["I can't see cropping: someone has to look at the pages"])
+        n = cut_off(text)
+        if n >= 3:                            # 605 real price PDFs on disk, 2026-12-29: none had more than one such line
+            c = dict(c, verdict="unsure", cut=True,
+                     saw=c["saw"] + [f"{n} lines stop part-way through a word: the text is cut off"])
+        else:
+            c = dict(c, verdict="unsure", saw=c["saw"] + ["I can't see cropping: someone has to look at the pages"])
     return c
 
 
@@ -327,17 +425,36 @@ def build_card(listing: dict, kind: str, row: dict | None, checks: list[dict], e
         supports = verdict == PROPOSES.get(kind)
         no_approve = not approvable(e) or not (supports or picked)
         if picked and not supports:
-            confirm = "My check of this file did not support the report. Hide it anyway?"
+            confirm = ("My check could not prove this is another venue's file. Hide it?" if verdict == "likely_other"
+                       else "My check of this file did not support the report. Hide it anyway?")
         elif e["pdfs_after"] == 0 or e["prices_after"] == 0:
             confirm = "This takes the only PDF, or the only price read from a PDF, off this venue. Hide it?"
         conf = "your choice, not the bot's" if picked and not supports else \
             ("likely (the file's own text supports the report)" if supports else "cannot tell")
         lines.append(f"*Confidence:* {conf}")
     elif checks and all(c["verdict"] == "match" for c in checks):
-        lines = ["*Proposal:* no change. I found a match: the file(s) fit this venue, so the report looks wrong.",
+        lines = ["*Proposal:* no change. " + ("The file(s) open and read for me, so the file is not the fault; the app may "
+                 "have failed to show it." if kind == "wont_open" else
+                 "I found a match: the file(s) fit this venue, so the report looks wrong."),
                  "*Confidence:* likely. Use Edit if you have looked and want to hide one anyway."]
+    elif any(c["verdict"] == "likely_other" for c in checks):
+        odd = ", ".join(label(c["row"]) for c in checks if c["verdict"] == "likely_other")
+        lines = [f"*Proposal:* this looks like the wrong file: {odd}. It has none of this venue's name and carries another "
+                 "address or domain. I can't prove whose it is, so there is no Approve: open it, and use Edit to hide it.",
+                 "*Confidence:* likely"]
+    elif any(c.get("cut") for c in checks):
+        lines = ["*Proposal:* no hide. The text is cut off mid-word, so the file is likely cropped and the venue needs a "
+                 "fresh copy. This card does not add it to any list.", "*Confidence:* likely"]
+    elif any(c.get("stub") for c in checks):
+        lines = ["*Proposal:* this file is an empty placeholder, so the venue needs a real one. There is no Approve: open "
+                 "it, and use Edit to hide it.", "*Confidence:* likely"]
+    elif any(c.get("short_note") for c in checks):
+        lines = ["*Proposal:* this looks like a message, not a price sheet. There is no Approve: open it, and use Edit to "
+                 "hide it.", "*Confidence:* likely"]
     else:
-        why = ("I can't tell from the file whether it is a price sheet." if kind == "not_sheet" else
+        why = ("I can't tell whether it is cropped." if kind == "cropped" else
+               "It opens but is almost empty; open it and look." if kind == "wont_open" else
+               "I can't tell from the file whether it is a price sheet." if kind == "not_sheet" else
                "I could not find this venue's name in the file; I can't tell whether it is the wrong file."
                if any(c.get("named") is False for c in checks) else "I can't tell whether it is the wrong file.")
         lines = [f"*Proposal:* none. {why} Open it and use Edit to choose a PDF to hide, or close with no change.",
@@ -388,13 +505,15 @@ def handle(watcher, ev: dict, text: str) -> str | None:
         return ask(watcher, ev, today, f"The report names {vid}, which I can't find as one listing (merged or removed?). "
                                        "Which listing is it?")
     listing = hits[0]
+    if req["name"].lower() in ("undefined", "null"):             # the form sometimes sends no name
+        req["name"] = ""
     a, b = set(_words(listing.get("Name"))) - GENERIC, set(_words(req["name"])) - GENERIC
     if a and b and not a & b:
         return ask(watcher, ev, today, f"The report's venue name does not match {vid} "
                                        f"({esc(listing.get('Name'))}), so I have not picked a venue or a file. "
                                        "Which listing is meant?")
     said, own = dedupe.norm(req["name"]), dedupe.norm(listing.get("Name"))
-    twin = next((r for r in watcher.directory.rows() if said != own and dedupe.norm(r.get("Name")) == said), None)
+    twin = next((r for r in watcher.directory.rows() if said and said != own and dedupe.norm(r.get("Name")) == said), None)
     if twin:
         return ask(watcher, ev, today, f"The report gives {vid} ({esc(listing.get('Name'))}) but the name of another "
                                        f"listing, {esc(twin.get('Vendor_ID'))} ({esc(twin.get('Name'))}). Which one is meant?")
