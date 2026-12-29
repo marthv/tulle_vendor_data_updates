@@ -1034,7 +1034,7 @@ def _run_guarded(kind, token, user, messages, chat_id=0, prior_ids=(), active_fi
         shape = _answer_shape(kind, user, messages, paid, access)
         full_answers.SHAPE.set(shape)
         if shape and tracker and config.FIRST_WORDS and hasattr(tracker, "full_answer") and photo_first.on(user):
-            tracker.full_answer(full_answers.streamed)
+            tracker.full_answer(lambda words, s=shape: full_answers.streamed(words, s))
         result, usage = agent.run(token, user, access, messages, memory_notes=notes, user_context=user_context,
                                   detail=_detail(paid, access),
                                   prior_vendor_ids=prior_ids, active_filters=active_filters,

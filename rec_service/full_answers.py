@@ -38,7 +38,8 @@ def shape_for(question, entry):
 
 _NEVER = (" Never say or imply that a price is high, low, average, mid-range, expensive, cheap, reasonable, good value or worth it, and never "
           "place a price in a range as a verdict. Asked whether something is expensive, say plainly what it costs, what that covers and "
-          "where the figure comes from, and, if useful, the typical figure for that state as a number.")
+          "where the figure comes from, and, if useful, the typical figure for that state as a number. If a venue name matches more "
+          "than one venue, answer about the one they saved, else the one in their area; if neither, ask which one they mean.")
 BLOCKS = {
     "short": ("ANSWER LENGTH FOR THIS QUESTION (this replaces every other length and paragraph rule, including the message description on "
               "present_recommendations): 2 or 3 sentences, 40 to 55 words in total, including any closing question. One paragraph. Answer "
@@ -91,17 +92,19 @@ def _paragraphs(text):
 
 
 _LABEL = re.compile(r"\bestimate|\bPDF\b|\bTulle data\b", re.I)
+_ROOM = re.compile(r"\bseats?\b|\bseated\b|\bcapacity\b", re.I)     # "it seats 110, you have 120" matters more than a trailing extra
 
 
 def _trim(paras, limit, sentences):
-    """Whole sentences only. Kept first: the opening sentence, then the ones saying where a figure comes from, then a closing
-    question, then the rest in order, as far as they fit."""
+    """Whole sentences only. Kept first: the opening sentence, then the ones saying where a figure comes from, then how many
+    it seats, then a closing question, then the rest in order, as far as they fit."""
     flat = [(i, s) for i, p in enumerate(paras) for s in p]
     if sum(_words(s) for _, s in flat) <= limit and (not sentences or len(flat) <= sentences):
         return paras
     last = len(flat) - 1
     rank = sorted(range(len(flat)), key=lambda k: (0 if k == 0 else 1 if _LABEL.search(flat[k][1]) else
-                                                   2 if k == last and flat[k][1].rstrip().endswith("?") else 3, k))
+                                                   2 if _ROOM.search(flat[k][1]) else
+                                                   3 if k == last and flat[k][1].rstrip().endswith("?") else 4, k))
     keep, used = set(), 0
     for k in rank:
         n = _words(flat[k][1])
@@ -144,11 +147,15 @@ def finish(text, shape):
     return "\n\n".join(" ".join(p) for p in _trim(clean, FULL_MAX, 0))
 
 
-def streamed(partial):
-    """Words still being written: only finished sentences that pass, so a judging sentence never flashes on screen."""
+def streamed(partial, shape="full"):
+    """Words still being written: only finished sentences that pass, so a judging sentence never flashes on screen, cut to
+    the same length as the finished answer."""
     text = str(partial or "")
     m = re.search(r"^.*[.!?](?=\s|$)", text, re.S)
     if not m:
         return ""
     paras = [[s for s in p if not judges(s)] for p in _paragraphs(m.group(0))]
-    return "\n\n".join(" ".join(p) for p in paras if p)
+    paras = [p for p in paras if p]
+    if paras:
+        paras = _trim(paras, SHORT_MAX if shape == "short" else FULL_MAX, SHORT_SENTENCES if shape == "short" else 0)
+    return "\n\n".join(" ".join(p) for p in paras)
