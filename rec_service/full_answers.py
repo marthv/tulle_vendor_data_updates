@@ -23,7 +23,7 @@ DETAIL = re.compile(
     r"go deeper|deep dive|full picture|everything (?:about|on)|context)\b", re.I)
 
 SHORT_MAX, SHORT_SENTENCES = 60, 3      # the prompt asks for 55; the cut allows a sentence to finish
-FULL_MAX, FULL_PARAS = 130, 3           # the prompt asks for 120
+FULL_MAX, FULL_PARAS = 130, 3           # the prompt asks for 120; lists count too
 MIN_WORDS = 12
 _LIST = re.compile(r"(?m)^\s*(?:[•*-]|\d+[.)])\s+")
 
@@ -64,7 +64,7 @@ _NEVER = (" Never say or imply that a price is high, low, average, mid-range, ex
 BLOCKS = {
     "short": ("ANSWER LENGTH FOR THIS QUESTION (this replaces every other length and paragraph rule, including the message description on "
               "present_recommendations): 2 or 3 sentences, 40 to 55 words in total, including any closing question. One paragraph. Answer "
-              "the question first. Keep the label that says a figure is an estimate. Only a cost breakdown the couple asked for is longer."
+              "the question first. Keep the label that says a figure is an estimate. A cost breakdown keeps to the same limit: its total and biggest lines."
               + _NEVER),
     "full": ("ANSWER LENGTH FOR THIS QUESTION (this replaces every other length rule, including the message description on "
              "present_recommendations): the couple asked for detail. Up to 3 short paragraphs separated by one blank line, 120 words in total "
@@ -236,7 +236,7 @@ def keep(sentence, allowed):
 
 def _needs_confirm(original, out):
     """A claim about the PDF or our data was taken out: point at the PDF instead, unless the words already do."""
-    return restate(original) != original and bool(out) and "confirm" not in out.lower()
+    return restate(original) != original and bool(out) and not re.search(r"\b(?:confirm|check)\b", out, re.I)
 
 
 def _clean_line(line, allowed):
@@ -250,68 +250,105 @@ def _words(s):
     return len(str(s).split())
 
 
-def _paragraphs(text):
+# A unit is what stays or goes as one piece: (paragraph number, is it a list line, its words). A sentence, or a whole list line.
+def _units(text):
     out = []
-    for p in re.split(r"\n\s*\n", str(text or "").strip()):
-        s = [x.strip() for line in p.split("\n") if line.strip() for x in textsplit.split(line.strip()) if x.strip()]
-        if s:
-            out.append(s)
+    for i, p in enumerate(re.split(r"\n\s*\n", str(text or "").strip())):
+        for line in (x.strip() for x in p.split("\n")):
+            if not line:
+                continue
+            if _LIST.match(line):
+                out.append((i, True, line))
+            else:
+                out += [(i, False, x.strip()) for x in textsplit.split(line) if x.strip()]
+    return out
+
+
+def _clean(units, allowed):
+    out = []
+    for i, is_list, text in units:
+        if is_list:
+            mark = _LIST.match(text).group(0)
+            body = _clean_line(text[len(mark):], allowed)
+            said = mark + body if body else ""
+        else:
+            said = keep(text, allowed)
+        if said:
+            out.append((i, is_list, said))
     return out
 
 
 _LABEL = re.compile(r"\bestimate|\bPDF\b|\bTulle data\b", re.I)
 _ROOM = re.compile(r"\bseats?\b|\bseated\b|\bcapacity\b", re.I)     # "it seats 110, you have 120" matters more than a trailing extra
+_TOTAL = re.compile(r"\b(?:total|comes? to|estimate)", re.I)
 
 
-def _trim(paras, limit, sentences):
-    """Whole sentences only. Kept first: the opening sentence, then the ones saying where a figure comes from, then how many
-    it seats, then a closing question, then the rest in order, as far as they fit."""
-    flat = [(i, s) for i, p in enumerate(paras) for s in p]
-    if sum(_words(s) for _, s in flat) <= limit and (not sentences or len(flat) <= sentences):
-        return paras
-    last = len(flat) - 1
-    rank = sorted(range(len(flat)), key=lambda k: (0 if k == 0 else 1 if _LABEL.search(flat[k][1]) else
-                                                   2 if _ROOM.search(flat[k][1]) else
-                                                   3 if k == last and flat[k][1].rstrip().endswith("?") else 4, k))
-    keep, used = set(), 0
-    for k in rank:
-        n = _words(flat[k][1])
-        if not keep or (used + n <= limit and (not sentences or len(keep) < sentences)):
-            keep.add(k)
+def _rank(k, units):
+    text = units[k][2]
+    if k == 0:
+        return 0
+    if "$" in text and _TOTAL.search(text):
+        return 1
+    if _LABEL.search(text):
+        return 2
+    if "$" in text:
+        return 3
+    if _ROOM.search(text):
+        return 4
+    return 5 if k == len(units) - 1 and text.rstrip().endswith("?") else 6
+
+
+def _trim(units, limit, sentences):
+    """At most `limit` words, list lines included, in whole sentences and whole lines (and at most `sentences` sentences of
+    prose). Kept first: the opening, then the total, where a figure comes from, the other figures, how many it seats, a
+    closing question, then the rest in order."""
+    keep_, used, said = set(), 0, 0
+    for k in sorted(range(len(units)), key=lambda k: (_rank(k, units), k)):
+        n, prose = _words(units[k][2]), not units[k][1]
+        if not keep_ or (used + n <= limit and not (prose and sentences and said >= sentences)):
+            keep_.add(k)
             used += n
-    out = [[] for _ in paras]
-    for k, (i, s) in enumerate(flat):
-        if k in keep:
-            out[i].append(s)
-    return [p for p in out if p]
+            said += prose
+    # "Here is the breakdown:" with no line left under it goes too
+    return [u for k, u in enumerate(units) if k in keep_ and not (
+        u[2].endswith(":") and not any(j > k and units[j][1] for j in keep_))]
+
+
+def _render(units, one_paragraph=False):
+    out, last = "", None
+    for i, is_list, text in units:
+        if not out:
+            out = text
+        else:
+            gap = "\n\n" if i != last[0] and not one_paragraph else ""
+            out += (gap or ("\n" if is_list or last[1] else " ")) + text
+        last = (i, is_list)
+    return out
+
+
+def _shaped(units, shape):
+    if shape == "short":
+        units = _trim(units, SHORT_MAX, SHORT_SENTENCES)
+        return _render(units, one_paragraph=not any(u[1] for u in units))
+    if not any(u[1] for u in units):     # at most FULL_PARAS paragraphs of prose
+        order = sorted({u[0] for u in units})
+        units = [(min(order.index(u[0]), FULL_PARAS - 1), u[1], u[2]) for u in units]
+    return _render(_trim(units, FULL_MAX, 0))
 
 
 def finish(text, shape, facts=(), figures=None):
     """The shown answer, or None = use today's form (only when there is no shape or no text: once words were written and
     may have streamed, they are never swapped for the one-line headline).
-    A sentence that judges a price, or carries a dollar figure the model was not given, is removed. When what is left is
-    too thin, the neutral factual sentences (`facts`, the cards' own price lines) stand in: never an empty answer."""
+    A sentence that judges a price, carries a dollar figure the model was not given, or claims a PDF lacks something is
+    removed or reworded, and the length is capped. When what is left is too thin, the neutral factual sentences (`facts`,
+    the cards' own price lines) stand in: never an empty answer."""
     if not shape or not str(text or "").strip():
         return None
-    allowed = _allowed(figures, text)
-    if _LIST.search(str(text)):     # an itemised answer keeps its lines (a cost question): never swapped for the one line
-        lines = [_clean_line(line.strip(), allowed) if line.strip() else "" for line in str(text).strip().split("\n")]
-        out = re.sub(r"\n{3,}", "\n\n", "\n".join(lines)).strip()
-        if _needs_confirm(str(text), out):
-            out += "\n\n" + CONFIRM
-        return _not_thin(out, text, facts)
-    paras = _paragraphs(text)
-    clean = [[x for x in (keep(s, allowed) for s in p) if x] for p in paras]
-    clean = [p for p in clean if p]
-    if clean and _needs_confirm(str(text), " ".join(s for p in clean for s in p)):
-        clean[-1] = clean[-1] + [CONFIRM]
-    if shape == "short":
-        clean = _trim([[s for p in clean for s in p]] if clean else [], SHORT_MAX, SHORT_SENTENCES)
-    else:
-        if len(clean) > FULL_PARAS:
-            clean = clean[:FULL_PARAS - 1] + [[s for p in clean[FULL_PARAS - 1:] for s in p]]
-        clean = _trim(clean, FULL_MAX, 0)
-    return _not_thin("\n\n".join(" ".join(p) for p in clean), text, facts)
+    units = _clean(_units(text), _allowed(figures, text))
+    if units and _needs_confirm(str(text), " ".join(u[2] for u in units)):
+        at = len(units) - 1 if units[-1][2].endswith("?") and len(units) > 1 else len(units)     # before the closing question
+        units.insert(at, (units[at - 1][0], False, CONFIRM))
+    return _not_thin(_shaped(units, shape), text, facts)
 
 
 def _not_thin(out, original, facts):
@@ -326,16 +363,11 @@ def _not_thin(out, original, facts):
 
 
 def streamed(partial, shape="full", figures=None):
-    """Words still being written: only finished sentences that pass, so a judging sentence never flashes on screen, cut to
-    the same length as the finished answer. A sentence counts as finished once something follows its full stop, so an
-    amount is never shown cut at its decimal point."""
+    """Words still being written: only finished sentences and list lines that pass, so a judging sentence never flashes on
+    screen, cut to the same length as the finished answer. A sentence counts as finished once something follows its full
+    stop, so an amount is never shown cut at its decimal point."""
     text = str(partial or "")
-    m = re.search(r"^.*[.!?](?=\s)", text, re.S)
+    m = re.search(r"^.*(?:[.!?](?=\s)|\n)", text, re.S)
     if not m:
         return ""
-    allowed = _allowed(figures, text)
-    paras = [[x for x in (keep(s, allowed) for s in p) if x] for p in _paragraphs(m.group(0))]
-    paras = [p for p in paras if p]
-    if paras:
-        paras = _trim(paras, SHORT_MAX if shape == "short" else FULL_MAX, SHORT_SENTENCES if shape == "short" else 0)
-    return "\n\n".join(" ".join(p) for p in paras)
+    return _shaped(_clean(_units(m.group(0)), _allowed(figures, text)), shape)

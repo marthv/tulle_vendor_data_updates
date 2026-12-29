@@ -204,6 +204,8 @@ def test_no_claim_about_what_a_pdf_lacks_or_our_data_being_unreliable():
     assert full_answers.restate("It adds three lines the PDF doesn't give, so they are estimates.") == "It adds three lines, so they are estimates."
     assert full_answers.restate(UNTRUE[6]) == "Rental, ceremony and the 20% service charge are market estimates."
     assert full_answers.restate("Its PDF lists a $19,000 minimum but no rental fee.") == "Its PDF lists a $19,000 minimum."
+    asked = full_answers.finish("Juliette seats up to 110 guests at a seated dinner. Its PDF shows no cheaper Saturday rates. Want the breakdown?", "full")
+    assert asked.endswith("The PDF is the place to confirm that. Want the breakdown?"), asked
     for fine in ("I don't have a Friday figure for this venue; the PDF is the place to confirm.", "The PDF also lists a $1,000 close-out fee.",
                  "No outside caterers are allowed.", "Gratuity is not included in that total.", "Its PDF lists a $19,000 food and drink minimum."):
         assert full_answers.restate(fine) == fine, fine
@@ -223,3 +225,12 @@ def test_the_model_is_handed_no_internal_rule_and_no_absence_claim(monkeypatch):
     base = agent.system_prompt(True)
     for old, _ in full_answers.REWORD[2:5]:
         assert old in base + contract or old in base, old     # a drifted prompt line would otherwise stop being reworded in silence
+
+
+def test_lists_count_toward_the_cap_and_keep_the_figures():
+    rows = "\n".join("• Line %d for the room and the evening, from the venue's own sheet: $%d,000" % (n, n) for n in range(1, 15))
+    text = ("Here is Dobbin St for 100 guests, line by line, with where each figure comes from.\n\n" + rows +
+            "\n• Total: $27,120 before tax and gratuity, an estimate\n\n" + "Some more words about the rooms and the evening. " * 8)
+    for shape, cap in (("full", 130), ("short", 60)):
+        for got in (full_answers.finish(text, shape), full_answers.streamed(text + " ", shape)):
+            assert len(got.split()) <= cap and "$27,120" in got and "$1,000" in got and "\n• " in got, (shape, len(got.split()), got)
