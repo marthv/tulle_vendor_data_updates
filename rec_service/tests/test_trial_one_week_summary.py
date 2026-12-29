@@ -100,6 +100,23 @@ def test_a_venue_with_only_menu_bar_or_service_prices_is_not_called_unread(field
     assert not priced and "$" not in block and "145" not in block and "22" not in block, block
 
 
+@pytest.mark.parametrize("fields", [{"Base_Menu_Fee_Per_Person": 145}, {"Admin_Service_Fee": 22},
+                                    {"Base_Bar_Package_Per_Person": 48}])
+def test_no_refusal_sits_beside_prices_said_to_be_in_the_pdf(reader, monkeypatch, fields):
+    reader["spaces"][7] = [dict(fields, space="Hall", Pricing_Year="2027")]
+    out = trial_prices.pdf_only({"text": "Alder Hall fits your group. I don't have pricing for this venue.",
+                                 "cards": [dict(VENUE)]}, summaries=True)
+    text = out["text"]
+    assert "in the PDF" in text and "don't have pricing" not in text and "fits your group" in text, text
+    assert "check these against" not in text, text      # no figure shown, so nothing to check
+
+
+def test_a_venue_with_nothing_read_keeps_the_refusal(reader, monkeypatch):
+    reader["spaces"][7] = [{"space": "Hall", "Max_Capacity_Seated": 90}]
+    out = trial_prices.pdf_only({"text": "I don't have pricing for this venue.", "cards": [dict(VENUE)]}, summaries=True)
+    assert "don't have pricing" in out["text"] and trial_prices.NO_DATA in out["text"], out["text"]
+
+
 def test_one_week_gets_the_summary_and_the_pointer(account, reader, monkeypatch):
     out = model_answer(monkeypatch, account(ONE_WEEK))
     text = out["text"]

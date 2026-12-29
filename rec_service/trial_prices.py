@@ -199,7 +199,7 @@ def pdf_only(result, summaries=False):
         out["widgets"] = free_mode.widgets(result["widgets"])
     n = _venues(result.get("cards") or [])
     found = _summaries(out.get("cards") or []) if summaries else []
-    if any(priced for _, priced in found):
+    if any(NO_DATA not in b for b, _ in found):      # prices were read, shown or left to the PDF
         text = _no_refusals(text)
     ticket = free_trial.current()
     if n or removed or had or found or (ticket and ticket.cut):
