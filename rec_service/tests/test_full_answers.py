@@ -153,7 +153,7 @@ def test_a_figure_the_model_was_not_given_is_not_shown():
 
 
 def test_a_wrong_figure_is_dropped_through_the_real_agent_loop(monkeypatch):
-    from tests.test_listings import _fake_client, _mods
+    from test_listings import _fake_client, _mods
     agent, xano_, _ = _mods()
     said = "Juliette's minimum is $18,250 for that room. It seats up to 110 guests. Your budget is $40,000 in total."
     args = {"message": said, "vendor_ids": [], "reasons": [], "chips": []}
@@ -165,7 +165,7 @@ def test_a_wrong_figure_is_dropped_through_the_real_agent_loop(monkeypatch):
     try:
         res, _ = agent.run("tok", {"id": 0, "Wedding_Budget": 40000}, True,
                            [{"role": "user", "content": "what is the minimum at Juliette?"}],
-                           profile_override={"Wedding_Location_Updated": ["New York"]}, detail="full")
+                           profile_override={"Wedding_Location_Updated": ["New York"], "Wedding_Budget": 40000}, detail="full")
     finally:
         full_answers.SOURCES.set(None)
     got = full_answers.finish(res["text"], "short", (), holder["figures"])
