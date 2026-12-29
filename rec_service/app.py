@@ -312,7 +312,7 @@ def _public(out, **extra):
 
 def _answer_shape(kind, user, messages, paid, access):
     """REC_FULL_ANSWERS: "short" | "full" | "" (today). Full members' typed questions only."""
-    if not (config.FULL_ANSWERS and kind == "refine" and paid and access) or free_trial.current(user):
+    if not (full_answers.on_for(user) and kind == "refine" and paid and access) or free_trial.current(user):
         return ""
     last = (messages[-1] if messages else {}).get("content")
     return full_answers.shape_for(last if isinstance(last, str) else "", full_answers.ENTRY.get())
@@ -1033,7 +1033,7 @@ def _run_guarded(kind, token, user, messages, chat_id=0, prior_ids=(), active_fi
         t_model = time.time()
         shape = _answer_shape(kind, user, messages, paid, access)
         full_answers.SHAPE.set(shape)
-        if shape and tracker and config.FIRST_WORDS and hasattr(tracker, "full_answer") and photo_first.on(user):
+        if shape and tracker and full_answers.first_words_for(user) and hasattr(tracker, "full_answer") and photo_first.on(user):
             tracker.full_answer(lambda words, s=shape: full_answers.streamed(words, s))
         result, usage = agent.run(token, user, access, messages, memory_notes=notes, user_context=user_context,
                                   detail=_detail(paid, access),
@@ -2521,7 +2521,7 @@ def chat_detail(chat_id: int, authorization: str = Header(None)):
                                          "search_filters": t.get("filters") or last_f, "price_locked": not access,
                                          "is_more": bool(t.get("is_more"))}, lvl, prof,
                                         reopened=True, card_totals=bool(t.get("is_more")) and _card_totals(user, lvl))
-                full = config.FULL_ANSWERS and t.get("full_answer") and lvl == "full"     # REC_FULL_ANSWERS: as it was first shown
+                full = full_answers.on_for(user) and t.get("full_answer") and lvl == "full"     # REC_FULL_ANSWERS: as it was first shown
                 said = t.get("text")
                 t.update({k: got[k] for k in ("text", "cards", "photo_first", "understood", "widgets")})   # widgets: free hides "typical cost"
                 if full:

@@ -15,6 +15,20 @@ def test_off_by_default():
     assert full_answers.block() == ""
 
 
+def test_preview_list_turns_it_on_for_those_accounts_only(monkeypatch):
+    monkeypatch.setattr(config, "FULL_ANSWERS", False)
+    monkeypatch.setattr(config, "FIRST_WORDS", False)
+    monkeypatch.setattr(config, "FULL_ANSWERS_PREVIEW_IDS", frozenset(), raising=False)
+    assert not full_answers.on_for({"id": 7}) and not full_answers.first_words_for({"id": 7})
+    monkeypatch.setattr(config, "FULL_ANSWERS_PREVIEW_IDS", config._int_set(" 7, x,"), raising=False)
+    monkeypatch.setattr(config, "FIRST_WORDS_PREVIEW_IDS", config._int_set("9"), raising=False)
+    assert full_answers.on_for({"id": 7}) and full_answers.on_for({"id": "7"}) and not full_answers.on_for({"id": 8})
+    assert not full_answers.on_for(None) and not full_answers.on_for({})
+    assert full_answers.first_words_for({"id": 9}) and not full_answers.first_words_for({"id": 7})
+    monkeypatch.setattr(config, "FULL_ANSWERS", True)
+    assert full_answers.on_for({"id": 8})
+
+
 def test_shape_rule_on_the_replay_list():
     got = [(x["q"], x["expect"], full_answers.shape_for(x["q"], "typed")) for x in LIST]
     assert len(got) >= 30

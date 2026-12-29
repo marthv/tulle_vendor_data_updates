@@ -11,6 +11,7 @@ sentence is removed, and when what is left is too little the whole answer falls 
 import contextvars
 import re
 
+import config
 import textsplit
 
 ENTRY = contextvars.ContextVar("rec_full_entry", default=None)    # set by /rec/refine only: the page's entry id, "" from older pages
@@ -25,6 +26,23 @@ SHORT_MAX, SHORT_SENTENCES = 60, 3      # the prompt asks for 55; the cut allows
 FULL_MAX, FULL_PARAS = 130, 3           # the prompt asks for 120
 MIN_WORDS = 8
 _LIST = re.compile(r"(?m)^\s*(?:[•*-]|\d+[.)])\s+")
+
+
+def _listed(user, ids):
+    try:
+        return int((user or {}).get("id")) in ids
+    except (TypeError, ValueError):
+        return False
+
+
+def on_for(user):
+    """Full answers for this account: the switch for everyone, or the account is on the preview list."""
+    return bool(config.FULL_ANSWERS) or _listed(user, config.FULL_ANSWERS_PREVIEW_IDS)
+
+
+def first_words_for(user):
+    """REC_FIRST_WORDS for this account: the switch for everyone, or the account is on the preview list."""
+    return bool(config.FIRST_WORDS) or _listed(user, config.FIRST_WORDS_PREVIEW_IDS)
 
 
 def shape_for(question, entry):

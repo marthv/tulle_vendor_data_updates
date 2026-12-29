@@ -1928,7 +1928,7 @@ def run(token, user, paid, messages, profile_override=None, memory_notes=None, o
     deferred = _OrderedAppend()   # one per search_venues call with candidates still being priced
     # REC_EAGER_STREAM: the answer's arguments stream token by token (only on a turn that streams to the page).
     _present_deco = (beta_tool(eager_input_streaming=True)
-                     if ((config.EAGER_STREAM or config.FIRST_WORDS) and config.STREAM_TEXT and progress is not None and detail != "free")
+                     if ((config.EAGER_STREAM or full_answers.first_words_for(user)) and config.STREAM_TEXT and progress is not None and detail != "free")
                      else beta_tool)
     par_on = bool(config.PARALLEL_TOOLS and detail != "free")
     tool_pool = ThreadPoolExecutor(max_workers=6) if par_on else None
@@ -3514,7 +3514,7 @@ def run(token, user, paid, messages, profile_override=None, memory_notes=None, o
         model=config.MODEL,
         max_tokens=8000,
         system=[{"type": "text", "text": system_prompt(listings_on) + ("\n\n" + COST_TOOLS_RULES if cost_on else "")
-                 + ("\n\n" + MESSAGE_FIRST_RULE if (config.FIRST_WORDS and stream_on) else ""),
+                 + ("\n\n" + MESSAGE_FIRST_RULE if (full_answers.first_words_for(user) and stream_on) else ""),
                  "cache_control": system_cache_control()}]
                # REC_FULL_ANSWERS: this question's length and price rule, outside the cached block
                + ([{"type": "text", "text": full_answers.block()}] if full_answers.block() else [])
