@@ -330,7 +330,8 @@ def check_for(kind: str, listing: dict, got: dict, printed: list[str], others: l
             c = {"verdict": "unsure", "pictures": True, "saw": ["I can't read any text in it (likely pictures of pages)"]}
         elif got["state"] == "text" and len(text.strip()) < 80:
             c = {"verdict": "unsure", "stub": c.get("stub"), "saw": [s for s in c["saw"] if "empty placeholder" in s]
-                 or [f"it opens, but shows only {len(text.strip())} characters of text"]}
+                 or [f"it opens, but shows only {len(text.strip())} characters of text" if text.strip()
+                     else "I got no text from it, so I can't tell"]}
         elif got["state"] == "text":
             c = {"verdict": "match", "saw": [f"it opens for me ({got.get('pages', '?')} pages, text readable)"]}
     if kind == "cropped":
@@ -340,6 +341,8 @@ def check_for(kind: str, listing: dict, got: dict, printed: list[str], others: l
                      saw=c["saw"] + [f"{n} lines stop part-way through a word: the text is cut off"])
         else:
             c = dict(c, verdict="unsure", saw=c["saw"] + ["I can't see cropping: someone has to look at the pages"])
+    if got["state"] == "text" and str(got.get("text") or "").strip():
+        c["has_text"] = True
     return c
 
 
@@ -501,7 +504,9 @@ def _why_shut(checks: list[dict]) -> str:
         return "It is likely pictures of pages: I can't read text in it, so I can't tell whether it opens properly."
     if any(c.get("not_pdf") for c in checks):
         return "It is not a PDF, so I can't tell whether it opens."
-    return "It opens but is almost empty; open it and look."
+    if any(c.get("has_text") for c in checks):           # "opens" only when this bot got text out of some file
+        return "It opens but is almost empty; open it and look."
+    return ("The file did not open" if len(checks) == 1 else "The files did not open") + " for me; open and look."
 
 
 # --- from the post to the card -----------------------------------------------------------------------------------

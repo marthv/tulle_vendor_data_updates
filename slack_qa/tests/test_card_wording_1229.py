@@ -1,5 +1,7 @@
 """2026-12-29: the wordings and the plain cases the cards missed on 68 real posts (10-30 to 12-19). The report wordings are
 the real ones with names replaced; every venue, address, domain and file here is made up. Attack cases included."""
+import itertools
+
 import pytest
 
 import cards
@@ -288,3 +290,23 @@ def test_an_unread_file_is_never_vouched_for_on_an_old_price_reading():
     c = wrong_pdf.check_for("wrong_venue", VENUES[0], NONE, [VENUES[0]["Name"]])
     assert c["verdict"] == "unsure"
     assert wrong_pdf.check_for("wrong_venue", VENUES[0], PICTURES, [VENUES[0]["Name"]])["verdict"] == "match"
+
+
+# every pair of file states: "opens" is only said when some file gave text (re-check of 2026-12-29)
+_STATES = {"broken": {"state": "broken"}, "none": {"state": "none"}, "not_pdf": {"state": "not_pdf"},
+           "pics": {"state": "text", "text": "", "pages": 3, "size": 900000},
+           "stub": {"state": "text", "text": "", "pages": 1, "size": 2000},
+           "short": {"state": "text", "text": "Barn rental $5,000 Saturday", "pages": 1, "size": 50000},
+           "spaces": {"state": "text", "text": "\f\f\n", "pages": 3, "size": 0},
+           "good": {"state": "text", "text": "Quillfern Hollow Barn $4,000 " + LONG, "pages": 2, "size": 50000}}
+
+
+@pytest.mark.parametrize("a,b", list(itertools.combinations_with_replacement(_STATES, 2)) + [(k, None) for k in _STATES])
+def test_opens_is_only_said_when_some_file_gave_text(monkeypatch, tmp_path, a, b):
+    ks = [x for x in (a, b) if x]
+    w = World(monkeypatch, tmp_path, [pdf(11 + i, f"P{i+1}", "V1") for i in range(len(ks))], {})
+    monkeypatch.setattr(wrong_pdf, "file_text", lambda row: dict(_STATES[ks[row["id"] - 11]]))
+    w.report("V1", "document not visible")
+    plain = w.card()["plain"]
+    says = "open and read" in plain["happens"] or "It opens" in plain["happens"] or "it opens" in plain["why"]
+    assert not says or any(_STATES[k].get("text", "").strip() for k in ks), plain
