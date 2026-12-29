@@ -1503,6 +1503,8 @@ def _lookup_fast(token, user, text, last_assistant="", chat_id=0, tracker=None, 
         #                      the type (pricing_models); never "We don't have X yet", never a missing-venue log
     if status == "unsure":
         return None          # "aspen", "North": several equal venues for one bare word - the model reads it
+    if status in ("found", "best") and full and full_answers.on_for(user) and not free_trial.current(user) and full_answers.DETAIL.search(text):
+        return None          # REC_FULL_ANSWERS: "tell me about <venue we hold>" gets the written answer, not the name card
     if q.get("nf_question") and status not in ("found", "best", "elsewhere", "choices", "dym"):
         return None          # REC_LOOKUP_NAME_FIXES: a question the lookup could not place goes to the model, as before
     if status == "not_found" and not q["cue"] and q["words"] == 1:
