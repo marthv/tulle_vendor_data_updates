@@ -94,3 +94,26 @@ def test_f_cost_sentence_follows_the_account_and_no_words_overrides_the_model():
     assert detractor.assemble(free, "", "paywall", "free")[2] == []
     assert any("exact sentence" in p for p in detractor.assemble(free, "", "paywall", "paid")[2])
     assert any("exact sentence" in p for p in detractor.assemble(VENUE, "", "", "free")[2])
+
+
+def _xs():
+    import pathlib
+    t = (pathlib.Path(detractor.__file__).parent / "ready" / "detractor_mail_endpoint.xs").read_text(encoding="utf-8")
+    return "\n".join(l for l in t.splitlines() if not l.strip().startswith("//"))
+
+
+def test_a_endpoint_file():
+    """Text checks only: XanoScript cannot run here."""
+    x = _xs()
+    assert "$known" not in x and '($to|ends_with:"@tulletogether.com")' in x
+    assert "int rating_id filters=min:1" in x and "rating_id > 0" not in x
+    assert "$rating.score >= 1 && $rating.score <= 3" in x
+    assert x.index("data = {reply_sent_at: \"now\"}") < x.index("api.request") < x.index("data = {reply_sent_at: null}")
+    assert "DETRACTOR_MAIL_SECRET|to_text|strlen) >= 32" in x and "ANALYTICS_EXPORT_SECRET" not in x
+    assert x.count("{") == x.count("}") and "history = false" in x
+
+
+def test_a_a_server_claim_already_taken_is_said_and_not_retried():
+    s, r = drafted(sender=Sender("already"))
+    assert tap(r, detractor.ACT_APPROVE) == "detractor:already-on-server" and "already started" in s.posts[-1]["text"]
+    assert tap(r, detractor.ACT_APPROVE) == "detractor:already-done" and len(r.sender.sent) == 1

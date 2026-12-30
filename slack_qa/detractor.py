@@ -330,7 +330,8 @@ class ReplyStore:
 # --- sending (an interface; tests use a fake) ----------------------------------------------------------------------
 class XanoSender:
     """Calls the Xano endpoint in ready/detractor_mail_endpoint.xs. Returns (outcome, message):
-    sent = the mail service accepted it; refused = it was not sent; unknown = it may have been."""
+    sent = the mail service accepted it; refused = it was not sent; unknown = it may have been;
+    already = Xano had this rating claimed, so nothing new was sent."""
 
     def __init__(self, post=None):
         self._post = post
@@ -357,7 +358,7 @@ class XanoSender:
         msg = sanitize.scrub_text(str(data.get("message") or ""))[:200]
         if 400 <= r.status_code < 500:
             return "refused", msg or f"HTTP {r.status_code}"
-        if r.status_code != 200 or data.get("outcome") not in ("sent", "refused"):
+        if r.status_code != 200 or data.get("outcome") not in ("sent", "refused", "already"):
             return "unknown", msg or f"HTTP {r.status_code}"
         return data["outcome"], msg or str(data.get("status") or "")
 
@@ -776,6 +777,10 @@ class Replies:
             self.say(cur["channel"], cur["thread"], f"Not sent: the mail service refused it ({message}). You can press Approve again.")
             return "detractor:refused"
         self.store.update(rid, lambda r: (dict(r, status="unknown"), None))
+        if outcome == "already":
+            self.say(cur["channel"], cur["thread"], "Xano shows a reply for this rating was already started, so nothing new "
+                     "was sent. Check hello@'s sent mail.")
+            return "detractor:already-on-server"
         self.say(cur["channel"], cur["thread"],
                  "I don't know whether that email went (no clear answer from the mail service). Look for the copy at hello@. "
                  "I won't send it again.")

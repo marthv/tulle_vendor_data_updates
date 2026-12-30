@@ -1,14 +1,20 @@
 // READY, NOT APPLIED. NOT RUN: XanoScript cannot be checked without writing it. A live Xano write: its own yes.
 // New endpoint detractor/reply_send in the "slack" API group (id 3). Sends ONE plain-text email from hello@ through
 // Brevo, because Brevo refuses calls from the bot's host. The bot side is slack_qa/detractor.py (XanoSender).
-// With rating_id and no `to`, it sends to the account on that rating: the bot never sees the address. With `to`
-// (test mode) it sends only there, after the same look-up, so a test proves the look-up too.
+// It sends to ONE of two places: the account that owns the rating (no `to`; the bot never sees the address), or, in
+// test mode, a `to` ending in @tulletogether.com. Nothing else. Only for a 1 to 3 star rating. A real send is claimed on
+// the rating (table 77 reply_sent_at) BEFORE Brevo is called, so one rating gets one email; a test send claims nothing.
 //
-// Before applying: confirm $env.ANALYTICS_EXPORT_SECRET and $env.brevo_api_key exist in Xano (names only).
+// Before applying, in this order: (1) the column in detractor_mail_column_77.md, its own yes; (2) the owner makes the
+// Xano setting DETRACTOR_MAIL_SECRET (a new random value of 32 or more characters, not the export secret) and puts the
+// same value on the bot; (3) confirm $env.brevo_api_key exists (names only).
 // Undo: delete the endpoint (nothing else calls it).
-// After applying, test in this order: wrong secret -> 403; unknown address -> refused; right secret, rating_id of a
-// team test account and to = hello@tulletogether.com -> the mail arrives with subject and body (this proves the
-// lists were not swallowed).
+// After applying, test in this order: wrong secret -> 403; a `to` outside tulletogether.com -> 400; a 4 or 5 star
+// rating_id -> 400; a team test account's low rating with to = hello@tulletogether.com -> the mail arrives with subject
+// and body (this proves the lists were not swallowed) and reply_sent_at stays empty; the same rating without `to` ->
+// sent, reply_sent_at filled; the same call again -> outcome "already" and no second email.
+// NOT CHECKED until then: that Xano accepts `lock = true` on db.get (if it refuses the line, remove it: the claim is then
+// read-then-write) and that db.edit writes null back after a refusal.
 //
 // XanoScript trap (2026-12-29): a |push: filter inside an object literal swallows every key after it. Lists are built
 // in their own variables with array.push, as in couple_inbox/mail_send.
@@ -20,7 +26,7 @@ query "detractor/reply_send" verb=POST {
       sensitive = true
     }
 
-    int rating_id?
+    int rating_id filters=min:1
     text to? filters=trim|lower {
       sensitive = true
     }
@@ -34,7 +40,7 @@ query "detractor/reply_send" verb=POST {
   }
 
   stack {
-    precondition (($env.ANALYTICS_EXPORT_SECRET|to_text|strlen) > 0 && $input.secret == $env.ANALYTICS_EXPORT_SECRET) {
+    precondition (($env.DETRACTOR_MAIL_SECRET|to_text|strlen) >= 32 && $input.secret == $env.DETRACTOR_MAIL_SECRET) {
       error_type = "accessdenied"
       error = "Invalid or missing secret."
     }
@@ -49,64 +55,87 @@ query "detractor/reply_send" verb=POST {
     }
 
     // error messages never carry an address
+    // test mode: one address, on our own domain
+    precondition ($to == "" || (($to|ends_with:"@tulletogether.com") && ($to|split:"@"|count) == 2)) {
+      error_type = "inputerror"
+      error = "A typed address must be one of ours."
+    }
+
+    db.get nps_response {
+      field_name = "id"
+      field_value = $input.rating_id
+    } as $rating
+
+    precondition ($rating != null && $rating.user_id > 0) {
+      error_type = "inputerror"
+      error = "That rating has no account."
+    }
+
+    precondition ($rating.score >= 1 && $rating.score <= 3) {
+      error_type = "inputerror"
+      error = "Replies are only for 1 to 3 star ratings."
+    }
+
+    db.get user {
+      field_name = "id"
+      field_value = $rating.user_id
+      output = ["id", "email"]
+    } as $account
+
+    precondition ($account != null && ($account.email|to_text|trim) != "") {
+      error_type = "inputerror"
+      error = "The account has no email address (it may have been deleted)."
+    }
+
+    // ep308 is public and takes the client's user_id: the account's address must be the one on the rating
+    precondition (($account.email|to_lower|trim) == ($rating.user_email|to_text|to_lower|trim)) {
+      error_type = "inputerror"
+      error = "The address on the account is not the one on the rating."
+    }
+
+    // a real send goes to the couple and is claimed on the rating first
+    var $real {
+      value = $to == ""
+    }
+
+    var $go {
+      value = true
+    }
+
     conditional {
-      if ($input.rating_id > 0) {
-        db.get nps_response {
-          field_name = "id"
-          field_value = $input.rating_id
-        } as $rating
-
-        precondition ($rating != null && $rating.user_id > 0) {
-          error_type = "inputerror"
-          error = "That rating has no account."
+      if ($real) {
+        var.update $to {
+          value = $account.email|to_lower|trim
         }
 
-        db.get user {
-          field_name = "id"
-          field_value = $rating.user_id
-          output = ["id", "email"]
-        } as $account
-
-        precondition ($account != null && ($account.email|to_text|trim) != "") {
-          error_type = "inputerror"
-          error = "The account has no email address (it may have been deleted)."
+        var.update $go {
+          value = false
         }
 
-        // ep308 is public and takes the client's user_id: the account's address must be the one on the rating
-        precondition (($account.email|to_lower|trim) == ($rating.user_email|to_text|to_lower|trim)) {
-          error_type = "inputerror"
-          error = "The address on the account is not the one on the rating."
-        }
+        db.transaction {
+          stack {
+            db.get nps_response {
+              field_name = "id"
+              field_value = $input.rating_id
+              lock = true
+            } as $locked
 
-        conditional {
-          if ($to == "") {
-            var.update $to {
-              value = $account.email|to_lower|trim
+            conditional {
+              if ($locked.reply_sent_at == null) {
+                db.edit nps_response {
+                  field_name = "id"
+                  field_value = $input.rating_id
+                  data = {reply_sent_at: "now"}
+                } as $claimed
+
+                var.update $go {
+                  value = true
+                }
+              }
             }
           }
         }
       }
-    }
-
-    // Limits what a leaked secret could do: a typed address must be our own domain or an existing account.
-    conditional {
-      if ($input.to != null && $input.to != "") {
-        db.get user {
-          field_name = "email"
-          field_value = $input.to
-          output = ["id"]
-        } as $known
-
-        precondition ($known != null || ($input.to|ends_with:"@tulletogether.com")) {
-          error_type = "inputerror"
-          error = "That address has no account."
-        }
-      }
-    }
-
-    precondition ($to != "") {
-      error_type = "inputerror"
-      error = "Nobody to send to."
     }
 
     var $to_list {
@@ -147,7 +176,7 @@ query "detractor/reply_send" verb=POST {
       value = "api-key: " ~ $env.brevo_api_key
     }
 
-    // sent | refused | unknown
+    // sent | refused | unknown | already
     var $outcome {
       value = "unknown"
     }
@@ -160,49 +189,74 @@ query "detractor/reply_send" verb=POST {
       value = ""
     }
 
-    try_catch {
-      try {
-        api.request {
-          url = "https://api.brevo.com/v3/smtp/email"
-          method = "POST"
-          params = $mail
-          headers = []
-            |push:"Content-Type: application/json"
-            |push:$key_header
-          timeout = 15
-        } as $brevo
+    conditional {
+      if ($go) {
+        try_catch {
+          try {
+            api.request {
+              url = "https://api.brevo.com/v3/smtp/email"
+              method = "POST"
+              params = $mail
+              headers = []
+                |push:"Content-Type: application/json"
+                |push:$key_header
+              timeout = 15
+            } as $brevo
 
-        var.update $code {
-          value = $brevo.response.status
+            var.update $code {
+              value = $brevo.response.status
+            }
+
+            // api.request does not throw on a refusal: read the status
+            conditional {
+              if ($code >= 400) {
+                var.update $message {
+                  value = $brevo.response.result|get:"message":""
+                }
+              }
+            }
+          }
+
+          catch {
+            var.update $message {
+              value = "Brevo did not answer"
+            }
+          }
         }
 
-        // api.request does not throw on a refusal: read the status
         conditional {
-          if ($code >= 400) {
-            var.update $message {
-              value = $brevo.response.result|get:"message":""
+          if ($code >= 200 && $code < 300) {
+            var.update $outcome {
+              value = "sent"
             }
+          }
+
+          elseif ($code >= 400 && $code < 500) {
+            var.update $outcome {
+              value = "refused"
+            }
+          }
+        }
+
+        // Brevo said no: nothing went, so give the claim back. No clear answer: keep it.
+        conditional {
+          if ($real && $outcome == "refused") {
+            db.edit nps_response {
+              field_name = "id"
+              field_value = $input.rating_id
+              data = {reply_sent_at: null}
+            } as $released
           }
         }
       }
 
-      catch {
+      else {
+        var.update $outcome {
+          value = "already"
+        }
+
         var.update $message {
-          value = "Brevo did not answer"
-        }
-      }
-    }
-
-    conditional {
-      if ($code >= 200 && $code < 300) {
-        var.update $outcome {
-          value = "sent"
-        }
-      }
-
-      elseif ($code >= 400 && $code < 500) {
-        var.update $outcome {
-          value = "refused"
+          value = "A reply for this rating was already claimed"
         }
       }
     }
