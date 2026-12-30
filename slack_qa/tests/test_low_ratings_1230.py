@@ -7,6 +7,7 @@ from datetime import datetime, timedelta, timezone
 import pytest
 from fakes import FakeClaude, mention
 
+import config
 import detractor
 import low_ratings
 import rollup
@@ -113,7 +114,9 @@ class Bot:
 
 
 @pytest.fixture(autouse=True)
-def switches(monkeypatch):
+def switches(monkeypatch, tmp_path):
+    # config.state_dir() probes the folder with one shared file: two threads can lose the race and fall back to /data
+    monkeypatch.setattr(config, "state_dir", lambda: tmp_path)
     for k, v in {"DETRACTOR_REPLY": "1", "DETRACTOR_AUTO": "1", "DETRACTOR_AUTO_SINCE": "2027-01-01",
                  "DETRACTOR_REPLY_SEND": "live", "DETRACTOR_REPLY_TEST_TO": "our.test@tulletogether.com",
                  "REPLY_APPROVERS": "UDES,UKATE", "FEEDBACK_CHANNEL": CH}.items():
