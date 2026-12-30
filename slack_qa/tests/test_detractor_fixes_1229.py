@@ -85,7 +85,7 @@ def test_f_greets_by_name_names_their_words_and_says_the_one_action():
     claude = Claude(VENUE)
     s, r = drafted(claude=claude, xano=Xano(comment="orchard barn not listed", first="robin"))
     body = r.store.get("7")["body"]
-    assert body == "Hi Robin,\n\n" + VENUE["message"] + "\n\nDes, Tulle Together" and len(body.split()) < 110
+    assert body == "Hi Robin,\n\n" + VENUE["message"] + "\n\nDes\nTulle Together" and len(body.split()) < 110
     assert "Robin" not in claude.asked[0] and "someone has to do it" in str(s.cards()[0]["blocks"])
     assert COUPLE not in s.everything()
 

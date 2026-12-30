@@ -141,14 +141,43 @@ def first_name(raw: str) -> str:
     return _one_name(t[0]) if t else ""
 
 
+_GREETING = re.compile(r"(?:(?:hi|hello|hey) there\b[,!.]?|(?:hi|hello|hey|dear)\b[^,.!?\n]{0,40},)", re.I)
+# "Des, Tulle Together" (with or without "Thanks," before it) at the very end
+_SIGN_OFF = re.compile(r"(?:(?<=[.?!])|(?<=\n))\s*(?:(?P<bye>best|best wishes|thanks|thank you|cheers|warmly|regards|"
+                       r"kind regards),?\s+)?(?P<who>[A-Z][\w'\u2019-]+)(?:\s*,\s*|\s*\n\s*)(?P<org>Tulle(?: Together)?)\.?\s*$",
+                       re.I)
+_SENTENCE = re.compile(r"(?<=[.?!])(?<!\bSt\.)(?<!\bMt\.)(?<!\bMr\.)(?<!\bMs\.)(?<!\bDr\.)(?<!\bMrs\.)\s+(?=[A-Z\"'])")
+
+
+def layout(body: str) -> str:
+    """A short email's shape: greeting, blank line, one or two paragraphs, blank line, sign-off on two lines. Only the
+    white space changes (and the comma between the two sign-off lines goes); the words stay."""
+    text = str(body or "").replace("\r\n", "\n").strip()
+    head, tail = [], []
+    m = _GREETING.match(text)
+    if m:
+        head, text = [m.group(0)], text[m.end():].strip()
+    m = _SIGN_OFF.search(text)
+    if m:
+        lines = ([m.group("bye") + ","] if m.group("bye") else []) + [m.group("who"), m.group("org")]
+        tail, text = ["\n".join(lines)], text[:m.start()].strip()
+    paras = [p.strip() for p in re.split(r"\n\s*", text) if p.strip()]
+    if len(paras) == 1:
+        s = _SENTENCE.split(paras[0])
+        if len(s) > 2:
+            half = (len(s) + 1) // 2
+            paras = [" ".join(s[:half]), " ".join(s[half:])]
+    return "\n\n".join(head + paras + tail)
+
+
 def assemble(data: dict, name: str, words: str, cohort: str) -> tuple[str, str, list[str]]:
     """(subject, full email, why it may not be shown) from the model's middle paragraph."""
     subject = str(data.get("subject") or "").strip()
     kind = str(data.get("kind") or "") if words else "no_words"
     msg = str(data.get("message") or "").replace("\u2019", "'").strip()
     msg = re.sub(r"^\s*(?:hi|hello|hey|dear)\b[^,\n]{0,40},\s*", "", msg, flags=re.I)
-    msg = re.sub(r"\s*\n\s*Des,?\s*(?:Tulle Together)?\s*$", "", msg).strip()
-    body = (f"Hi {name}," if name else "Hi,") + f"\n\n{msg}\n\n{SIGNATURE}"
+    msg = re.sub(r"(?:\s*\n\s*Des,?\s*(?:Tulle Together)?|\s+Des,\s*Tulle Together\.?)\s*$", "", msg).strip()
+    body = layout((f"Hi {name}," if name else "Hi,") + f"\n\n{msg}\n\n{SIGNATURE}")
     problems = check_draft(subject, body)
     if kind not in KINDS or (words and kind == "no_words"):
         problems.append("it has no usable kind of comment")
@@ -239,7 +268,7 @@ def check_draft(subject: str, body: str, written_by_model: bool = True) -> list[
     if written_by_model:
         if len(b.split()) >= 110:
             out.append("it is 110 words or more")
-        if not re.search(r"Des,\s*Tulle Together\W*$", b):
+        if not re.search(r"Des(?:,\s*|\s+)Tulle Together\W*$", b):
             out.append('it is not signed "Des, Tulle Together"')
         if re.search(r"https?://|www\.|\*\*|^\s*#|<[a-z/!]", both, re.I | re.M):
             out.append("it is not plain text")
@@ -585,7 +614,7 @@ class Replies:
             if self.state is not None:
                 self.state.add_spend(usd)
             if current:
-                s, b = str(data.get("subject") or "").strip(), str(data.get("body") or "").strip()
+                s, b = str(data.get("subject") or "").strip(), layout(data.get("body"))
                 problems = check_draft(s, b)
             else:
                 s, b, problems = assemble(data, name, words, meta["cohort"])
@@ -676,6 +705,8 @@ class Replies:
             return "detractor:change-cancelled"
         if is_replacement(text):
             subject, body = split_replacement(text, rec["subject"])
+            if "\n" not in body:                            # typed on one line: give it an email's shape
+                body = layout(body)
             problems = check_draft(subject, body, written_by_model=False)
             if problems:
                 self.say(channel, thread, "I can't use that wording: " + "; ".join(problems) +

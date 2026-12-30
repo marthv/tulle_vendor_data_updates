@@ -18,9 +18,9 @@ ASK = ("can you draft an email response that we should send to this user and let
        "to them from our gmail account? Include subject line and body")
 CLOSING = "What were you looking for, and where did we fall short?"
 GOOD = {"subject": "What were you looking for?", "kind": "no_words", "message": "Thank you for the rating. " + CLOSING}
-GOOD_BODY = "Hi,\n\n" + GOOD["message"] + "\n\nDes, Tulle Together"
+GOOD_BODY = "Hi,\n\n" + GOOD["message"] + "\n\nDes\nTulle Together"
 SECOND = {"subject": "About your venue search",
-          "body": "Hi there,\n\nThanks for rating us. Which venue were you looking for? Just reply here.\n\nDes, Tulle Together"}
+          "body": "Hi there,\n\nThanks for rating us. Which venue were you looking for?\n\nJust reply here.\n\nDes\nTulle Together"}
 
 
 def alert(score=2, kind="detractor", comment="> nnnnnnnnnnnn"):
@@ -181,8 +181,10 @@ def test_ordinary_prose_with_at_is_shown_exactly():
     said = "Tell us what you were looking at yesterday. Thanks. " + CLOSING
     words = {"subject": "Your search", "body": "Hi,\n\n" + said + "\n\nDes, Tulle Together"}
     s, r = drafted(claude=Claude({"subject": "Your search", "kind": "no_words", "message": said}))
-    assert words["body"] in s.cards()[0]["blocks"][1]["text"]["text"]
-    assert tap(r, detractor.ACT_APPROVE) == "detractor:sent" and r.sender.sent[0]["body"] == words["body"]
+    shown = detractor.layout(words["body"])
+    assert shown.split() == words["body"].replace("Des,", "Des").split()
+    assert shown in s.cards()[0]["blocks"][1]["text"]["text"]
+    assert tap(r, detractor.ACT_APPROVE) == "detractor:sent" and r.sender.sent[0]["body"] == shown
 
 
 # --- Approve ------------------------------------------------------------------------------------------------------
@@ -381,6 +383,51 @@ def test_xano_sender_outcomes(monkeypatch, status, data, want):
     sent = []
     assert detractor.XanoSender(post=lambda *a, **k: sent.append(k["json"]) or R()).send(7, "b", "c", "live", "")[0] == want
     assert sorted(sent[0]) == ["body", "mode", "rating_id", "secret", "subject", "test_to"]
+
+
+# --- the layout -----------------------------------------------------------------------------------------------------
+ONE_LINE = ("Hi Sam, Thank you for taking the time to give feedback. We noticed you were not happy, and that matters to us. "
+            "What were you looking for, and where can we do better? Des, Tulle Together")
+LAID_OUT = ("Hi Sam,\n\nThank you for taking the time to give feedback. We noticed you were not happy, and that matters to us."
+            "\n\nWhat were you looking for, and where can we do better?\n\nDes\nTulle Together")
+
+
+def test_a_model_rewrite_with_no_newlines_is_laid_out():
+    s, r = drafted(claude=Claude(GOOD, {"subject": "Your search", "body": ONE_LINE}))
+    tap(r, detractor.ACT_CHANGE)
+    assert thread_msg(r, "warmer please") == "detractor:changed" and r.store.get("7")["body"] == LAID_OUT
+
+
+def test_typed_one_line_is_laid_out_and_the_mail_client_gets_the_card_text(monkeypatch):
+    monkeypatch.setenv("DETRACTOR_MAIL_URL", "https://example.invalid/x")
+    monkeypatch.setenv("DETRACTOR_MAIL_SECRET", "s")
+    posted = []
+
+    class R:
+        status_code = 200
+
+        def json(self):
+            return {"outcome": "sent"}
+    s, r = drafted()
+    r.sender = detractor.XanoSender(post=lambda *a, **k: posted.append(k["json"]) or R())
+    tap(r, detractor.ACT_CHANGE)
+    assert thread_msg(r, "Subject: Your search\n" + ONE_LINE) == "detractor:changed"
+    card = s.cards()[-1]["blocks"][1]["text"]["text"]
+    assert tap(r, detractor.ACT_APPROVE, version=2) == "detractor:sent"
+    assert posted[0]["body"] == LAID_OUT and card == f"Subject: Your search\n\n{posted[0]['body']}"
+
+
+def test_typed_lines_are_kept_as_typed():
+    s, r = drafted()
+    tap(r, detractor.ACT_CHANGE)
+    typed = "Hi Sam,\nThank you for telling us about it.\n\nWhich venue were you after?\n\nThanks,\nKate"
+    assert thread_msg(r, typed) == "detractor:changed" and r.store.get("7")["body"] == typed
+
+
+def test_layout_keeps_the_words():
+    assert detractor.layout(ONE_LINE).split() == ONE_LINE.replace("Des,", "Des").split()
+    assert detractor.layout(LAID_OUT) == LAID_OUT
+    assert detractor.layout("Was it St. Regis or Mt. Hood you meant?") == "Was it St. Regis or Mt. Hood you meant?"
 
 
 # --- the whole path, once -----------------------------------------------------------------------------------------
