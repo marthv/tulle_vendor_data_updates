@@ -327,48 +327,87 @@ def _mark_holds(sentence, why):
 def keep(sentence, allowed):
     """The sentence as it may be shown, or "" when it has to go."""
     marked = MARKED.get()
-    if marked and sentence in marked and _mark_holds(sentence, marked[sentence]):     # the small model's mark: dropped; a total or "can't find" loses only the bad clause
+    if marked and sentence in marked and _mark_holds(sentence, marked[sentence]):     # the small model's mark
         s = relabel(sentence)
+        if marked[sentence] == "verdict" and "$" in s and (_total(s) or _CONDITION.search(s)):
+            base = _unguarded(s, allowed) or (s if _total(s) else "")     # what the word list already drops stays dropped
+            return unjudge(base) if base else ""
+        if re.search(r"\$|\bestimat|before tax|gratuity|\bguests?\b|\bminimum\b", s, re.I) and marked[sentence] == "pdf":
+            return _unguarded(s, allowed)     # a figure or a condition is never removed by a claim about a document
         out = _salvage(s, allowed) if _protected(s) else ""
-        if marked[sentence] == "verdict" and _total(s) and (not out or out == s):
-            return plain_total(s)     # the judgement shares the clause with the total: the figure is said plainly
         if _protected(s) and (not out or (out == s and marked[sentence] == "pdf")):
             return s if not _bad(s, allowed) else out      # never-cut sentences stay
         return out
-    s = relabel(sentence)
+    return _unguarded(relabel(sentence), allowed)
+
+
+def _unguarded(s, allowed):
+    """Today's word list and figure check, with no mark from the small model."""
     said = restate(s)
     if said and not judges(said) and not unknown_figure(said, allowed):
         return said
     out = _salvage(s, allowed) if _protected(s) else ""
     if GUARD.get() and _total(s) and "$" not in out and not unknown_figure(s, allowed):
-        return plain_total(s)     # REC_GUARD_MODEL: a total is never cut
+        return unjudge(s)     # REC_GUARD_MODEL: a total is never cut
     return out
 
 
+# Words that make a sentence more than a figure and a judgement: what it covers, when, for how many, on what terms.
+_CONDITION = re.compile(
+    r"\b(?:guests?|people|minimum|deposit|before|after|tax\w*|gratuity|estimat\w*|peak|month\w*|season\w*|date\w*|january|february|"
+    r"march|april|june|july|august|september|october|november|december|saturdays?|sundays?|fridays?|weekdays?|20\d\d|only|if|"
+    r"unless|except|plus|includ\w*|cover\w*|PDF|market|service|rental|ceremony|food|drinks?|bar|fees?|charges?|per|seats?|"
+    r"budget)\b", re.I)
+_JUDGE_WORD = (r"(?:eye[- ]watering|steep|hefty|modest|gentle|reasonable|surprisingly|remarkably|very|quite|pretty|low|high|great|"
+               r"good|generous|affordable|friendly|sensible|tidy|healthy|rich|outrageous|token|whopping|staggering|bargain|hard-to-beat)")
+_BEFORE_NOUN = re.compile(r"\b" + _JUDGE_WORD + r"\s+(?=(?:(?:and|but)\s+" + _JUDGE_WORD + r"\s+)?(?:\$|total\b|fee\b|estimate\b|"
+                          r"rental\b|minimum\b|number\b|price\b|figure\b|rate\b))", re.I)
+_PREDICATE = re.compile(r"\s+(?:is|are|looks|sounds|seems|feels|will|would|won['’]t)\b(?P<p>(?:(?!\b(?:is|are)\b)[^$\d])*)[.!]?$")
+_PLAIN_FACT = re.compile(r"\b(?:estimate|minimum|guests?|tax|gratuity|included?|covers?|PDF|deposit|due|charged|applies)\b", re.I)
+
+
+_JUDGEY = re.compile(
+    r"eye[- ]watering|hard[- ](?:to[- ])?(?:beat|justify)|\ba lot\b|\bnot much\b|\bthis (?:little|much|low|high)\b|steep|hefty|surpris\w+|"
+    r"gentle|modest|reasonabl\w*|\bfair\b|\bhigh\b|\blow\b|generous|affordable|bargain|\bsteal\b|\bdeal\b|\bvalue\b|worth|well spent|"
+    r"\bscare|\bsting|top dollar|\brich\b|greedy|friendly|\btoken\b|outrageous|healthy|\btame\b|sensible|\bkinder\b|pleasant|"
+    r"deep pockets|down to earth|nothing to worry|punches above|good news", re.I)
+
+
+def _judging(words):
+    return bool(_JUDGEY.search(words) or judges(words))
+
+
+def unjudge(sentence):
+    """The sentence with its judging word or clause taken out and nothing else touched. Every figure, guest count, minimum,
+    date and condition stays where it was. Only a bare "The $X total is steep." becomes "The total is $X."."""
+    s = str(sentence).strip()
+    # 1. a trailing clause holding no figure and no condition: ", money well spent."
+    parts = re.split(r"(,\s+|\s+[—–-]\s+|;\s+)(?!\d{3})", s.rstrip(".!"))
+    while len(parts) > 2 and "$" not in parts[-1] and not _PLAIN_FACT.search(parts[-1]) and _judging(parts[-1]):
+        parts = parts[:-2]
+    s = "".join(parts) + "."
+    # 2. a judging word in front of the figure or its noun
+    s = _BEFORE_NOUN.sub("", s)
+    s = re.sub(r"\b([Aa])n (?=\$|(?![aeiou])[a-z])", r"\1 ", s)
+    s = re.sub(r"^(?:Honestly|Frankly|Thankfully|Happily),\s+(\w)", lambda m: m.group(1).upper(), s)
+    # 3. a judging predicate after everything factual
+    m = _PREDICATE.search(s)
+    if m and "$" in s[:m.start()] and not _PLAIN_FACT.search(m.group("p")) and _judging(m.group("p")):
+        head = s[:m.start()]
+        figure = re.search(_AMT, head).group(0)
+        fig = re.escape(figure)
+        if re.fullmatch(r"(?:The|That|This|Your)\s+" + fig + r"\s+total|(?:The\s+)?total\s+of\s+" + fig, head, re.I):
+            return "The total is %s." % figure
+        if re.fullmatch(r"(?:The|That|This|Your)\s+" + fig + r"\s+estimate", head, re.I):
+            return "The estimate is %s." % figure
+        said = re.sub(r"\b(total|estimate) of (?=\$)", r"\1 is ", head, count=1)
+        if said != head:
+            return said + "."     # "The estimated total of $X is steep." -> "The estimated total is $X."
+        # nothing can be taken out without leaving half a sentence: it stays as written
+    return s
+
+
 _AMT = r"\$\s?\d+(?:,\d{3})*(?:\.\d+)?(?:\s?[kK]\b)?"
-
-
-def plain_total(sentence):
-    """"The $146,430 total is eye-watering." -> "The total is $146,430." Only what the sentence states about the figure."""
-    s = str(sentence)
-    budget = re.search(r"budget[^$.]{0,20}(" + _AMT + r")|(" + _AMT + r")\s+(?:\w+\s+)?budget", s, re.I)
-    mine = budget and (budget.group(1) or budget.group(2))
-    figures = [f for f in re.findall(_AMT, s) if f != mine]
-    if not figures:
-        return ""
-    near = re.search(r"(?:total|comes? to|estimate\w*)\D{0,40}?(" + _AMT + r")|(" + _AMT + r")\D{0,20}?(?:total|estimate)", s, re.I)
-    fig = near and (near.group(1) or near.group(2))
-    fig = fig if fig and fig != mine else figures[0]
-    out = "The total is " + fig
-    g = re.search(r"\bfor (\d[\d,]*) guests\b", s, re.I)
-    if g:
-        out += " for %s guests" % g.group(1)
-    if re.search(r"\bbefore tax\b", s, re.I):
-        out += " before tax and gratuity"
-    if re.search(r"\bestimat", s, re.I):
-        out += ", an estimate"
-    out += "."
-    return ("Your budget: %s. " % mine + out) if mine else out
 
 
 _POINTS = re.compile(r"\b(?:the|its) (?:pricing )?PDF is the place\b", re.I)

@@ -330,7 +330,8 @@ def _prepare_full(token, user, question, history, prior_ids):
     try:
         named = []
         if value.fast_on(user) or value.page().get("surface") == "venue":
-            named = value.find_named(token, question, value.history_cards(history), value.states_of(user))
+            named = value.find_named(token, question, value.history_cards(history), value.states_of(user),
+                                     on_page=value.page().get("surface") == "venue" and bool(value.page().get("vendor_id")))
         cards, kind = value.page_cards(named)
         value.NOTE.set(value.page_note(cards, kind))
         look = cards or named
@@ -1504,7 +1505,7 @@ def _lookup_fast(token, user, text, last_assistant="", chat_id=0, tracker=None, 
     if value.applies_free(user, free_trial.current(user)) and value.takes(token, user, text, history):
         return None          # REC_FREE_VALUE: a free question is written by value.free_run, never a bare name card
     if value.page().get("surface") == "venue" and value.page().get("vendor_id") and not free_trial.current(user) \
-            and not value.find_named(token, text, states=value.states_of(user)):
+            and not value.find_named(token, text, states=value.states_of(user), on_page=True):
         return None          # REC_PAGE_SURFACE: on a venue page, only another venue named in full is looked up
     if config.DEAD_END_FIXES:
         out = _source_fast(token, user, text, chat_id, tracker, history)    # "show me the actual pdf" (no model)

@@ -103,13 +103,20 @@ def test_a_name_is_taken_only_in_full(monkeypatch):
     ids = lambda q, states=(): [c["vendor_id"] for c in value.find_named("", q, states=states)]
     assert ids("how much is The Bowery Hotel?") == ["2"]
     assert ids("can we do a sunset ceremony?") == [] and ids("what does Knotting Hill Place cost?") == []
-    assert ids("how much is Bowery Hotel", ["Texas"]) == []
+    assert ids("how much is Bowery Hotel", ["Texas"]) == ["2"]     # the only one of that name: location never rules it out
 
 
-def test_a_total_that_carries_a_verdict_is_said_plainly():
-    assert full_answers.plain_total("The $146,430 total is eye-watering.") == "The total is $146,430."
-    assert full_answers.plain_total("The total comes to $33,587, which is not much.") == "The total is $33,587."
+def test_the_guard_takes_out_the_judgement_and_nothing_else():
+    assert full_answers.unjudge("The $146,430 total is eye-watering.") == "The total is $146,430."
+    assert full_answers.unjudge("The total is $167,860, priced at its 250-guest minimum.") == "The total is $167,860, priced at its 250-guest minimum."
+    assert full_answers.unjudge("That includes an eye-watering $12,000 rental and tax is extra.") == "That includes a $12,000 rental and tax is extra."
 
+
+def test_blank_fields_are_never_findings():
+    blank = [{"Additional_Fees": "Not listed", "FB_Spend_Min_Type": "Not listed", "Months__Highest_Pricing": "Not listed",
+              "Outside_Ceremony_Space": "N/A", "Guest_Min_Highest_Sat": 0}]
+    assert value.findings("A", "", blank) == []
+    assert value.pick_fact("how much?", [{"name": "A", "findings": [], "seats": 200}], 120) == ("", "")
 
 def test_a_tapped_prompt_is_answered_like_typed_only_with_the_page_switch(monkeypatch):
     import app

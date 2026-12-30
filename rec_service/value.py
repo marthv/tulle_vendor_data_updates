@@ -190,7 +190,7 @@ def _spans(words, name):
 def _proper(text, word):
     """The word is written as a name in the message: capitalised, and not just because it starts a sentence."""
     for m in re.finditer(r"[A-Za-z0-9'’]+", str(text or "")):
-        if lookup.norm(m.group(0)) == word and m.group(0)[:1].isupper() and str(text)[:m.start()].strip()[-1:] not in ("", ".", "?", "!"):
+        if lookup.norm(m.group(0)) == word and any(ch.isupper() for ch in m.group(0)) and str(text)[:m.start()].strip()[-1:] not in ("", ".", "?", "!"):
             return True
     return False
 
@@ -227,7 +227,7 @@ def states_of(user):
     return [loc] if isinstance(loc, str) else list(loc)
 
 
-def find_named(token, text, known=(), states=()):
+def find_named(token, text, known=(), states=(), on_page=False):
     """Cards of the venues this message names IN FULL, in the order named (at most 3). A name is taken only when exactly one
     venue carries it where the couple is looking; no word is ever dropped from a name to make it match. known: cards already
     in the chat or saved. states: the couple's own; a state named in the message wins."""
@@ -247,11 +247,14 @@ def find_named(token, text, known=(), states=()):
              if not any(o != s and o[0] <= s[0] and s[1] <= o[1] for o in spans.values())}
     out = []
     for n, s in sorted(spans.items(), key=lambda x: x[1]):
-        if len(n) == 1 and (n[0] in _STOP or n[0] in lookup.GENERIC or len(n[0]) < 4 or not _proper(text, n[0])):
+        if len(n) == 1 and (n[0] in _STOP or n[0] in lookup.GENERIC or len(n[0]) < 4 or not (
+                _proper(text, n[0]) or (not on_page and re.search(r"\b(?:about|is|at|for|of)\s+(?:the\s+)?%s\b" % n[0], " ".join(words))))):
             continue
         if not _whole(words, s, list(spans.values())):
             continue
-        here = [c for c in by_name[n].values() if not where or not c.get("state") or _state_of_card(c) in where]
+        here = list(by_name[n].values())
+        if len(here) > 1:     # several venues share the name: where the couple is looking picks one, else none
+            here = [c for c in here if not where or _state_of_card(c) in where]
         if len(here) == 1:
             out.append(here[0])
     return out[:3]
@@ -358,7 +361,8 @@ def _int(v):
 
 
 _LIMITS_CATER = re.compile(r"(?:required|must use|requires?|approved|exclusive|preferred|select from|in-house)[^.]{0,50}cater|"
-                           r"cater\w*[^.]{0,40}(?:required|approved|exclusive|preferred|in-house)", re.I)
+                           r"cater\w*[^.]{0,60}(?:required|approv\w*|exclusive|preferred|in-house|permission)|"
+                           r"(?:approv\w*|permission)[^.]{0,40}cater|vendors?[^.]{0,30}(?:approv\w*|permission)|approv\w*[^.]{0,30}vendors?", re.I)
 _ALLOWS_CATER = re.compile(r"\b(?:outside|your own|own) cater\w*(?: is| are)? (?:permitted|allowed|welcome)", re.I)
 
 
@@ -454,38 +458,60 @@ _TOPICS = (("cater", r"cater|food|menu|kitchen"), ("bar", r"\bbar\b|drink|alcoho
            ("season", r"month|season|date|when|day|saturday|friday|sunday|winter|summer|fall|spring"))
 
 
+_BLANK = re.compile(r"^\s*(?:|-+|n\s?/?\s?a|none\b.*|no\b.*|not\b.*|unknown\b.*|unspecified|tbd|null|nil|0+)\s*\.?\s*$", re.I)
+_MONTHS = ("january february march april may june july august september october november december").split()
+_QUALIFIES = re.compile(r"\b(?:approv\w*|only|unless|except|if|with|subject|prior|permission|must)\b", re.I)
+
+
+def real(value):
+    """A field that positively says something: never "Not listed", "N/A", "none", "unknown" or empty."""
+    return value not in (None, False) and not _BLANK.match(str(value))
+
+
+def _from_rule(sentence):
+    """The sentence from the clause that holds the rule to its END (never cut at the tail); whole when what would be left out
+    qualifies it."""
+    m = _RULE.search(sentence)
+    if len(sentence) <= 90 or not m:
+        return sentence
+    cuts = [c.end() for c in re.finditer(r"[,;] ", sentence) if c.end() <= m.start()]
+    if not cuts or _QUALIFIES.search(sentence[:cuts[-1]]):
+        return sentence
+    tail = re.sub(r"^(?:with|and|but)\s+", "", sentence[cuts[-1]:])
+    return tail[:1].upper() + tail[1:] if len(tail.split()) >= 4 else sentence
+
+
 def findings(name, description, spaces):
-    """What the venue's own pricing document says that is not a price, as (topic, sentence), most telling first. Only positive
+    """What Tulle holds about a venue that is not a price, as (topic, sentence), most telling first. The listing description is
+    Tulle's own writing and is named so; the other fields come from reading the venue's pricing document. Only real positive
     values; anything that could hold an amount is left out."""
     out = []
     for s in textsplit.split(str(description or "")):
         s = s.strip()
-        if len(s) > 90:     # the rule itself, not the blurb around it
-            clause = next((c.strip() for c in re.split(r"[,;] (?=(?:with|and|but|in-house|outside|no)\b)|; ", s) if _RULE.search(c)), "")
-            clause = re.sub(r"^(?:with|and|but)\s+", "", clause)
-            if len(clause.split()) >= 3:
-                s = clause[:1].upper() + clause[1:]
         if _RULE.search(s) and not amount_like(s) and not free_mode.has_price_talk(s) and not _RANK.search(s):
-            out.append(("rule", "From %s's pricing document: %s" % (name, s if s.endswith(".") else s + ".")))
+            s = _from_rule(s)
+            out.append(("rule", "From %s's listing on Tulle: %s" % (name, s if s.endswith(".") else s + ".")))
     years = [str(x.get("Pricing_Year") or "") for x in spaces]
     newest = max(years or [""])
     rows = [x for x in spaces if str(x.get("Pricing_Year") or "") == newest] or list(spaces)
     for x in rows:
-        fee = str(x.get("Additional_Fees") or "").strip()
-        if fee and not re.search(r"\d|\$", fee) and len(fee) < 80:
-            items = ", ".join(x.strip() for x in fee.split(";") if x.strip())
-            out.append(("include", "%s's pricing document lists these separate extras: %s." % (name, items)))
+        fee = str(x.get("Additional_Fees") or "")
+        items = [i.strip() for i in fee.split(";") if real(i)]
+        listed = ", ".join(items)
+        if items and not re.search(r"\d|\$", listed) and len(listed) < 80:
+            out.append(("include", "%s's pricing document lists these separate extras: %s." % (name, listed)))
         low = _int(x.get("Guest_Min_Highest_Sat"))
         if low > 1:
             out.append(("guests", "%s's pricing document asks for at least %d guests on a peak-season Saturday." % (name, low)))
         kind = str(x.get("FB_Spend_Min_Type") or "").lower()
-        if kind:
+        if real(kind) and "min" in kind:
             out.append(("guests", "%s's pricing document sets a %sminimum for food and drink." % (
                 name, "per-guest " if "person" in kind else "")))
         months = str(x.get("Months__Highest_Pricing") or "").strip()
-        if months and re.fullmatch(r"[A-Za-z, ]+", months):
+        named = [w for w in re.split(r"[,;\s]+|\band\b", months.lower()) if w]
+        if real(months) and named and all(w in _MONTHS for w in named) and len(set(named)) < 12:
             out.append(("season", "%s's pricing document treats these months as peak season: %s." % (name, months)))
-    if any(str(x.get("Outside_Ceremony_Space") or "").lower() == "yes" for x in rows):
+    if any(str(x.get("Outside_Ceremony_Space") or "").strip().lower() == "yes" for x in rows):
         out.append(("ceremony", "%s's pricing document lists an outdoor ceremony space." % name))
     seen, unique = set(), []
     for topic, s in out:
@@ -513,9 +539,7 @@ def pick_fact(question, facts, guests, count=0, where=""):
     f = facts[0]
     if len(facts) > 1:
         have = ["%d for %s" % (x["pdf_count"], x["name"]) for x in facts if x.get("pdf_count")]
-        if have:
-            return "pdfs", "Tulle holds pricing PDFs from couples for these: %s." % ", ".join(have)
-        return count_fact
+        return ("pdfs", "Tulle holds pricing PDFs from couples for these: %s." % ", ".join(have)) if have else ("", "")
     seats = f.get("seats")
     found = pick_finding(question, f.get("findings") or [])
     if found:
@@ -523,12 +547,7 @@ def pick_fact(question, facts, guests, count=0, where=""):
     if f.get("covers") and (_INCLUDE_Q.search(question) or PRICE_Q.search(question)):
         return "covers", "Tulle has %s's own figures for %s." % (f["name"], _join(f["covers"]))
     s = _pdf_fact(f)
-    if s:
-        return "pdfs", s
-    if guests and seats:
-        return ("fit", "Your %d guests fit: %s seats up to %d." % (guests, f["name"], seats) if guests <= seats
-                else "%s seats up to %d, fewer than your %d guests." % (f["name"], seats, guests))
-    return count_fact
+    return ("pdfs", s) if s else ("", "")     # no finding and no document count: say nothing
 
 
 def _join(words):
@@ -739,18 +758,63 @@ def no_description(card):
     return {k: v for k, v in card.items() if k != "description"}
 
 
+def asked_name(text, found):
+    """The venue name the message seems to ask about when find_named settled none: the lookup's reading, or a capitalised run."""
+    if found:
+        return ""
+    m = re.search(r"\bvenue\s*#?\s*\d+\b", str(text or ""), re.I)
+    if m:
+        return m.group(0)
+    q = lookup.detect(text, v2=config.NAME_MATCH_V2)
+    name = str((q or {}).get("name") or "").strip()
+    if not name:
+        run = []
+        for w in re.finditer(r"[A-Za-z0-9&'’]+", str(text or "")):
+            n = lookup.norm(w.group(0))
+            lead = str(text)[:w.start()].strip()
+            if (any(c.isupper() for c in w.group(0)) and lead[-1:] not in ("", ".", "?", "!") and n not in _ORDINARY
+                    and n not in _NOT_A_NAME and not lookup.state_of(n)
+                    and not re.search(r"\b(?:in|near|around)(?:\s+[A-Z][\w'’.]*)*$", lead)):
+                run.append(w.group(0))
+            elif run:
+                break
+        name = " ".join(run)
+    words = [w for w in lookup.norm(name).split() if w not in _STOP]
+    return name if words and not lookup.state_of(name) else ""
+
+
+def close_names(token, name):
+    """Venues whose name holds every telling word of the one asked, searched with no location filter."""
+    want = [w for w in lookup.norm(name).split() if w not in _STOP and w not in _TYPE_WORDS] or lookup.norm(name).split()
+    out = {}
+    for term in [lookup.norm(name)] + [" ".join(want)]:
+        for c in _search(token, term):
+            have = lookup.norm(c.get("name")).split()
+            if all(any(lookup.sim(w, h) >= 0.9 for h in have) for w in want):
+                out.setdefault(c.get("vendor_id"), c)
+    return list(out.values())[:3]
+
+
 def takes(token, user, text, history=()):
-    """False when this free question names a venue the strict lookup cannot settle: it goes down today's path."""
-    on_page = page().get("surface") == "venue" and bool(page().get("vendor_id"))
-    try:
-        known = list(history_cards(history))
-        found = find_named(token, text, known, states_of(user))
-        if not found and len(page().get("compare_ids") or []) >= 2:
-            return True
-        return not unresolved_name(text, found, on_page)
-    except Exception as e:
-        print("value: name check failed:", repr(e)[:160])
-        return False
+    """A counted free question from a free-value account is always written here (a name we cannot settle included)."""
+    return True
+
+
+def _not_settled(name, close, t0):
+    """A reply with no answer in it: which venue did they mean, or we cannot find it. Not one of their questions."""
+    name = " ".join(w if any(c.isupper() for c in w) else w.capitalize() for w in name.split())
+    if close:
+        lines = "\n".join("• %s%s." % (c["name"], ": %s" % _state_of_card(c) if c.get("state") else "") for c in close)
+        text = "Which venue do you mean? Send me its full name.\n\n" + lines
+    else:
+        text = "I can't find a venue called %s on Tulle. Check the spelling or tell me the town." % name
+    result = {"text": text, "cards": [no_description(free_mode.card(c)) for c in close], "chips": [], "more_cards": [],
+              "search_filters": {}, "notes_saved": [], "widgets": [], "sources": [], "free_value": True, "upgrade_line": "",
+              "price_locked": True}
+    usage = {"model": "none", "input_tokens": 0, "cache_read_tokens": 0, "cache_write_tokens": 0, "output_tokens": 0,
+             "tool_calls": 0, "turns": [], "tools_used": ["lookup:choices"], "categories": ["venue"],
+             "latency_ms": int((time.time() - t0) * 1000)}
+    return result, usage
 
 
 def free_run(token, user, messages, history=(), progress=None):
@@ -765,8 +829,18 @@ def free_run(token, user, messages, history=(), progress=None):
         saved = [c for c in _POOL.map(card_for, xano.saved_vendor_ids(user)[:6]) if c]
     except Exception:
         saved = []
-    named = find_named(token, question, list(shown) + saved, states_of(user))
+    named = find_named(token, question, list(shown) + saved, states_of(user),
+                       on_page=page().get("surface") == "venue" and bool(page().get("vendor_id")))
     cards, kind = page_cards(named)
+    if not cards and not named and not (shown and _REFERS.search(question)):
+        name = asked_name(question, named)
+        if name:
+            close = close_names(token, name)
+            exact = [c for c in close if _name_words(c.get("name")) == _name_words(name)]
+            if len(exact) == 1:      # the name as asked, held once: answer about it
+                cards, kind = exact, "venue"
+            elif close or re.search(r"\d", name) or len(name.split()) > 1:
+                return _not_settled(name, close, t0)
     if not cards:
         if len(named) >= 2:
             cards, kind = named, "compare"
