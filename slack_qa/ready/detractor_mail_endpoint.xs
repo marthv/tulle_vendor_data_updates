@@ -1,20 +1,28 @@
 // READY, NOT APPLIED. NOT RUN: XanoScript cannot be checked without writing it. A live Xano write: its own yes.
-// New endpoint detractor/reply_send in the "slack" API group (id 3). Sends ONE plain-text email from hello@ through
-// Brevo, because Brevo refuses calls from the bot's host. The bot side is slack_qa/detractor.py (XanoSender).
-// It sends to ONE of two places: the account that owns the rating (no `to`; the bot never sees the address), or, in
-// test mode, a `to` ending in @tulletogether.com. Nothing else. Only for a 1 to 3 star rating. A real send is claimed on
-// the rating (table 77 reply_sent_at) BEFORE Brevo is called, so one rating gets one email; a test send claims nothing.
 //
-// Before applying, in this order: (1) the column in detractor_mail_column_77.md, its own yes; (2) the owner makes the
-// Xano setting DETRACTOR_MAIL_SECRET (a new random value of 32 or more characters, not the export secret) and puts the
-// same value on the bot; (3) confirm $env.brevo_api_key exists (names only).
-// Undo: delete the endpoint (nothing else calls it).
-// After applying, test in this order: wrong secret -> 403; a `to` outside tulletogether.com -> 400; a 4 or 5 star
-// rating_id -> 400; a team test account's low rating with to = hello@tulletogether.com -> the mail arrives with subject
-// and body (this proves the lists were not swallowed) and reply_sent_at stays empty; the same rating without `to` ->
-// sent, reply_sent_at filled; the same call again -> outcome "already" and no second email.
-// NOT CHECKED until then: that Xano accepts `lock = true` on db.get (if it refuses the line, remove it: the claim is then
-// read-then-write) and that db.edit writes null back after a refusal.
+// WHERE: API group "slack" (id 3), query detractor/reply_send, verb POST.
+// URL (the bot's DETRACTOR_MAIL_URL): https://xqtb-2ma7-ijfy.n7e.xano.io/api:aow91bcd/detractor/reply_send
+// BEFORE: the owner makes the Xano setting DETRACTOR_MAIL_SECRET (a new random value, 32 or more characters, not the
+// export secret) and puts the same value on the bot. $env.brevo_api_key is the key live email functions already use.
+// No table change.
+//
+// WHAT: one plain-text email from hello@ through Brevo (Brevo refuses calls from the bot's host), a copy to hello@.
+// Only for a rating of 1 to 3 stars. mode "live": to the address of the account that owns the rating (never passed in).
+// mode "test": only to test_to, which must end in @tulletogether.com. The bot side is slack_qa/detractor.py.
+// ONE EMAIL PER RATING IS THE BOT'S GUARD ONLY (its claim file): this endpoint would send the same rating again.
+//
+// REFUSAL TESTS after applying (none of them may send). Base body: {"secret": <real>, "rating_id": <a 1 to 3 star
+// rating>, "subject": "Endpoint test", "body": "Endpoint test body.", "mode": "test",
+// "test_to": "hello@tulletogether.com"}
+//   1. secret = 32 x's                    -> 403 "Invalid or missing secret."
+//   2. no rating_id                       -> 400
+//   3. rating_id of a 5 star rating       -> 400 "Replies are only for 1 to 3 star ratings."
+//   4. test_to = "someone@example.com"    -> 400 "Test mode sends only to our own domain."
+// SUCCESS TEST (test mode): the base body as it is -> 200 {"outcome": "sent", "status": 201}; the mail is in hello@'s
+// inbox with that subject and body (this proves the list was not swallowed). The couple gets nothing. With another
+// @tulletogether.com test_to, hello@ also gets the copy.
+//
+// UNDO: delete this endpoint (only the bot calls it).
 //
 // XanoScript trap (2026-12-29): a |push: filter inside an object literal swallows every key after it. Lists are built
 // in their own variables with array.push, as in couple_inbox/mail_send.
@@ -27,16 +35,15 @@ query "detractor/reply_send" verb=POST {
     }
 
     int rating_id filters=min:1
-    text to? filters=trim|lower {
-      sensitive = true
-    }
-
     text subject filters=trim|max:150
     text body filters=max:2500 {
       sensitive = true
     }
 
-    bool copy?
+    text mode filters=trim|lower
+    text test_to? filters=trim|lower {
+      sensitive = true
+    }
   }
 
   stack {
@@ -50,15 +57,19 @@ query "detractor/reply_send" verb=POST {
       error = "subject and body are required."
     }
 
-    var $to {
-      value = $input.to|to_text
+    precondition ($input.mode == "test" || $input.mode == "live") {
+      error_type = "inputerror"
+      error = "mode must be test or live."
+    }
+
+    var $test_to {
+      value = $input.test_to|to_text
     }
 
     // error messages never carry an address
-    // test mode: one address, on our own domain
-    precondition ($to == "" || (($to|ends_with:"@tulletogether.com") && ($to|split:"@"|count) == 2)) {
+    precondition ($input.mode == "live" || (($test_to|ends_with:"@tulletogether.com") && ($test_to|split:"@"|count) == 2)) {
       error_type = "inputerror"
-      error = "A typed address must be one of ours."
+      error = "Test mode sends only to our own domain."
     }
 
     db.get nps_response {
@@ -93,47 +104,14 @@ query "detractor/reply_send" verb=POST {
       error = "The address on the account is not the one on the rating."
     }
 
-    // a real send goes to the couple and is claimed on the rating first
-    var $real {
-      value = $to == ""
-    }
-
-    var $go {
-      value = true
+    var $to {
+      value = $account.email|to_lower|trim
     }
 
     conditional {
-      if ($real) {
+      if ($input.mode == "test") {
         var.update $to {
-          value = $account.email|to_lower|trim
-        }
-
-        var.update $go {
-          value = false
-        }
-
-        db.transaction {
-          stack {
-            db.get nps_response {
-              field_name = "id"
-              field_value = $input.rating_id
-              lock = true
-            } as $locked
-
-            conditional {
-              if ($locked.reply_sent_at == null) {
-                db.edit nps_response {
-                  field_name = "id"
-                  field_value = $input.rating_id
-                  data = {reply_sent_at: "now"}
-                } as $claimed
-
-                var.update $go {
-                  value = true
-                }
-              }
-            }
-          }
+          value = $test_to
         }
       }
     }
@@ -156,8 +134,9 @@ query "detractor/reply_send" verb=POST {
       }
     }
 
+    // the copy to hello@ (not twice when hello@ is already the one it goes to)
     conditional {
-      if ($input.copy) {
+      if ($to != "hello@tulletogether.com") {
         var $bcc_list {
           value = []
         }
@@ -176,7 +155,7 @@ query "detractor/reply_send" verb=POST {
       value = "api-key: " ~ $env.brevo_api_key
     }
 
-    // sent | refused | unknown | already
+    // sent | refused | unknown
     var $outcome {
       value = "unknown"
     }
@@ -189,74 +168,49 @@ query "detractor/reply_send" verb=POST {
       value = ""
     }
 
-    conditional {
-      if ($go) {
-        try_catch {
-          try {
-            api.request {
-              url = "https://api.brevo.com/v3/smtp/email"
-              method = "POST"
-              params = $mail
-              headers = []
-                |push:"Content-Type: application/json"
-                |push:$key_header
-              timeout = 15
-            } as $brevo
+    try_catch {
+      try {
+        api.request {
+          url = "https://api.brevo.com/v3/smtp/email"
+          method = "POST"
+          params = $mail
+          headers = []
+            |push:"Content-Type: application/json"
+            |push:$key_header
+          timeout = 15
+        } as $brevo
 
-            var.update $code {
-              value = $brevo.response.status
-            }
+        var.update $code {
+          value = $brevo.response.status
+        }
 
-            // api.request does not throw on a refusal: read the status
-            conditional {
-              if ($code >= 400) {
-                var.update $message {
-                  value = $brevo.response.result|get:"message":""
-                }
-              }
-            }
-          }
-
-          catch {
+        // api.request does not throw on a refusal: read the status
+        conditional {
+          if ($code >= 400) {
             var.update $message {
-              value = "Brevo did not answer"
+              value = $brevo.response.result|get:"message":""
             }
-          }
-        }
-
-        conditional {
-          if ($code >= 200 && $code < 300) {
-            var.update $outcome {
-              value = "sent"
-            }
-          }
-
-          elseif ($code >= 400 && $code < 500) {
-            var.update $outcome {
-              value = "refused"
-            }
-          }
-        }
-
-        // Brevo said no: nothing went, so give the claim back. No clear answer: keep it.
-        conditional {
-          if ($real && $outcome == "refused") {
-            db.edit nps_response {
-              field_name = "id"
-              field_value = $input.rating_id
-              data = {reply_sent_at: null}
-            } as $released
           }
         }
       }
 
-      else {
-        var.update $outcome {
-          value = "already"
-        }
-
+      catch {
         var.update $message {
-          value = "A reply for this rating was already claimed"
+          value = "Brevo did not answer"
+        }
+      }
+    }
+
+    conditional {
+      if ($code >= 200 && $code < 300) {
+        var.update $outcome {
+          value = "sent"
+        }
+      }
+
+      elseif ($code >= 400 && $code < 500) {
+        var.update $outcome {
+          value = "refused"
         }
       }
     }

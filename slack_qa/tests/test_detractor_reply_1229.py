@@ -83,8 +83,8 @@ class Sender:
     def configured(self):
         return True
 
-    def send(self, rating_id, to, subject, body, copy):
-        self.sent.append({"rating_id": rating_id, "to": to, "subject": subject, "body": body, "copy": copy})
+    def send(self, rating_id, subject, body, mode, test_to):
+        self.sent.append({"rating_id": rating_id, "subject": subject, "body": body, "mode": mode, "test_to": test_to})
         if self.gate:
             self.gate.wait(2)
         if self.boom:
@@ -189,7 +189,7 @@ def test_ordinary_prose_with_at_is_shown_exactly():
 def test_approve_sends_once_the_words_on_the_card_and_says_who():
     s, r = drafted()
     assert tap(r, detractor.ACT_APPROVE) == "detractor:sent"
-    assert r.sender.sent == [{"rating_id": 7, "to": "", "subject": GOOD["subject"], "body": GOOD_BODY, "copy": True}]
+    assert r.sender.sent == [{"rating_id": 7, "subject": GOOD["subject"], "body": GOOD_BODY, "mode": "live", "test_to": ""}]
     assert "Approved by Kate" in s.posts[-1]["text"] and "UTC" in s.posts[-1]["text"] and s.updates
     rec = r.store.get("7")
     assert rec["status"] == "sent" and rec["outcome"] == "approved" and rec["by"] == "UDES" and rec["final"]["body"] == GOOD_BODY
@@ -248,19 +248,19 @@ def test_test_mode_goes_to_the_test_address_only_and_does_not_block_live(monkeyp
     monkeypatch.setenv("DETRACTOR_REPLY_SEND", "test")
     s, r = drafted()
     assert tap(r, detractor.ACT_APPROVE) == "detractor:sent" and tap(r, detractor.ACT_APPROVE) == "detractor:already-done"
-    assert [(m["to"], m["copy"]) for m in r.sender.sent] == [(TEST_TO, False)] and "test address only" in s.posts[-1]["text"]
+    assert [(m["mode"], m["test_to"]) for m in r.sender.sent] == [("test", TEST_TO)] and "test address only" in s.posts[-1]["text"]
     monkeypatch.setenv("DETRACTOR_REPLY_SEND", "live")
     assert tap(r, detractor.ACT_APPROVE) == "detractor:wrong-mode" and len(r.sender.sent) == 1
     assert detractor.OLD_TEST_DRAFT in s.whispers[-1]["text"]
     assert r.request(FEEDBACK, ROOT_TS) == "detractor:drafted"                # "draft it again" really drafts again
     assert tap(r, detractor.ACT_APPROVE) == "detractor:old-version"
-    assert tap(r, detractor.ACT_APPROVE, version=2) == "detractor:sent" and r.sender.sent[-1]["to"] == ""
+    assert tap(r, detractor.ACT_APPROVE, version=2) == "detractor:sent" and r.sender.sent[-1]["mode"] == "live"
 
 
 def test_a_live_card_tapped_in_test_mode_goes_to_the_test_address_and_says_so(monkeypatch):
     s, r = drafted()
     monkeypatch.setenv("DETRACTOR_REPLY_SEND", "test")
-    assert tap(r, detractor.ACT_APPROVE) == "detractor:sent" and r.sender.sent[-1]["to"] == TEST_TO
+    assert tap(r, detractor.ACT_APPROVE) == "detractor:sent" and r.sender.sent[-1]["test_to"] == TEST_TO
     assert "test address only" in s.posts[-1]["text"]
 
 
@@ -378,7 +378,9 @@ def test_xano_sender_outcomes(monkeypatch, status, data, want):
 
         def json(self):
             return data
-    assert detractor.XanoSender(post=lambda *a, **k: R()).send(7, "", "b", "c", True)[0] == want
+    sent = []
+    assert detractor.XanoSender(post=lambda *a, **k: sent.append(k["json"]) or R()).send(7, "b", "c", "live", "")[0] == want
+    assert sorted(sent[0]) == ["body", "mode", "rating_id", "secret", "subject", "test_to"]
 
 
 # --- the whole path, once -----------------------------------------------------------------------------------------
@@ -399,4 +401,4 @@ def test_whole_path_ask_change_approve(tmp_path):
         == "detractor:changed"
     assert press("tb_dr_approve", 2) == "detractor:sent"
     assert press("tb_dr_approve", 2) == "detractor:already-done"
-    assert [(m["rating_id"], m["to"], m["body"]) for m in sender.sent] == [(7, "", SECOND["body"])] and COUPLE not in s.everything()
+    assert [(m["rating_id"], m["mode"], m["body"]) for m in sender.sent] == [(7, "live", SECOND["body"])] and COUPLE not in s.everything()

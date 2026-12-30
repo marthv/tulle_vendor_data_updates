@@ -115,18 +115,12 @@ def _xs():
 def test_a_endpoint_file():
     """Text checks only: XanoScript cannot run here."""
     x = _xs()
-    assert "$known" not in x and '($to|ends_with:"@tulletogether.com")' in x
     assert "int rating_id filters=min:1" in x and "rating_id > 0" not in x
-    assert "$rating.score >= 1 && $rating.score <= 3" in x
-    assert x.index("data = {reply_sent_at: \"now\"}") < x.index("api.request") < x.index("data = {reply_sent_at: null}")
+    assert "$rating.score >= 1 && $rating.score <= 3" in x and '($test_to|ends_with:"@tulletogether.com")' in x
     assert "DETRACTOR_MAIL_SECRET|to_text|strlen) >= 32" in x and "ANALYTICS_EXPORT_SECRET" not in x
-    assert x.count("{") == x.count("}") and "history = false" in x
-
-
-def test_a_a_server_claim_already_taken_is_said_and_not_retried():
-    s, r = drafted(sender=Sender("already"))
-    assert tap(r, detractor.ACT_APPROVE) == "detractor:already-on-server" and "already started" in s.posts[-1]["text"]
-    assert tap(r, detractor.ACT_APPROVE) == "detractor:already-done" and len(r.sender.sent) == 1
+    assert "reply_sent_at" not in x and "lock = true" not in x and "db.edit" not in x and "$input.to " not in x
+    assert "array.push $to_list" in x and "to         : $to_list" in x
+    assert x.count("{") == x.count("}") and x.count("(") == x.count(")") and "history = false" in x
 
 
 def test_f_the_name_is_found_by_halving_pages_and_the_read_client_is_unchanged():

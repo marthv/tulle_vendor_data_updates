@@ -206,10 +206,11 @@ Approve sends one plain-text email per rating through a Xano endpoint (not Brevo
 | Variable | Default | Meaning |
 |---|---|---|
 | `DETRACTOR_REPLY` | off | `1` turns the feature on |
-| `DETRACTOR_REPLY_SEND` | nothing sends | `test` = only to the test address; `live` = to the couple, copy to hello@ |
+| `DETRACTOR_REPLY_SEND` | nothing sends | `test` = only to the test address; `live` = to the couple; a copy to hello@. A draft keeps the mode it was written in: a test draft is never sent to a couple |
 | `DETRACTOR_REPLY_TEST_TO` | empty | the test address |
 | `REPLY_APPROVERS` | empty = nobody | Slack user ids who may Approve / Change |
 | `DETRACTOR_MAIL_URL` | empty | the Xano endpoint that sends |
 | `DETRACTOR_MAIL_SECRET` | empty | the shared machine secret it checks (Xano setting `DETRACTOR_MAIL_SECRET`, 32+ characters, not the export secret) |
 
-Outcomes: `detractor_replies.json` and `detractor_claims/` on the state volume.
+Outcomes: `detractor_replies.json` and `detractor_claims/` on the state volume. The claim files are the only
+once-per-rating guard: the endpoint does not check it.
