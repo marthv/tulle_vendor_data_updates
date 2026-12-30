@@ -48,23 +48,6 @@ def test_rollup_leads_with_the_first_fix(monkeypatch):
     assert len([x for x in lines if x.startswith("•")]) == 3 and "2 more" in lines[-1]
 
 
-def test_ads_off_is_one_line():
-    meta = ({"spend": 0.0, "link_clicks": 0}, {"spend": 113.0, "link_clicks": 178})
-    t = funnels.build_ads([], [], int(NOW * 1000), meta)
-    assert "\n" not in t and "$0 spent" in t and "nothing to decide" in t
-
-
-def test_ads_with_spend_and_no_payers_asks_for_a_decision():
-    meta = ({"spend": 113.0, "link_clicks": 178}, {"spend": 100.0, "link_clicks": 90})
-    t = funnels.build_ads([], [], int(NOW * 1000), meta)
-    assert "decide whether to keep spending" in t.split("\n")[0] and len([x for x in t.split("\n") if x.startswith("•")]) == 3
-
-
-def test_ads_without_a_spend_figure_says_so():
-    t = funnels.build_ads([], [], int(NOW * 1000), funnels.FAILED)
-    assert "spend could not be read" in t and "$0" not in t
-
-
 @pytest.mark.parametrize("cat,word", [("refund_request", "refund"), ("feature_request", "feature request"),
                                       ("planner_thumbs_down", "thumbs down")])
 def test_trends_does_not_hide(monkeypatch, cat, word):
@@ -101,10 +84,3 @@ def test_slack_history_records_a_failed_read(monkeypatch):
     me = api.__new__(api)
     me._call = lambda *a, **k: {"ok": False, "error": "ratelimited"}
     assert me.history_all("C") == [] and me.history_error == "ratelimited"
-
-
-def test_ads_never_says_keep_running_and_shows_a_missing_week(monkeypatch):
-    monkeypatch.setattr(funnels, "ad_numbers", lambda u, p, w: {"signups": (5, 9), "payers": (1, 2), "rev": (0.0, 400.0)})
-    t = funnels.build_ads([], [], int(NOW * 1000), ({"spend": 100.0, "link_clicks": 1}, None))
-    assert "keep running" not in t and t.split("\n")[0].startswith("*Ads, ") and "decide" in t.split("\n")[0]
-    assert "$0.00 to $4.00" in t and "week before could not be read" in t

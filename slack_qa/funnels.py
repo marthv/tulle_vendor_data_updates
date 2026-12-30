@@ -112,6 +112,7 @@ def ad_numbers(users: list[dict], pays: list[dict], win: tuple[int, int]) -> dic
     su_lo = sum(1 for u in su if ad_tagged(u))
     su_hi = su_lo + sum(1 for u in su if maybe_ad(u))
     payers_lo, payers_hi, rev_lo, rev_hi = set(), set(), 0.0, 0.0
+    n_lo = n_hi = 0
     for p in pays:
         t = reports.pay_time(p)
         uid = _uid(p.get("Client_Reference_ID"))
@@ -120,10 +121,10 @@ def ad_numbers(users: list[dict], pays: list[dict], win: tuple[int, int]) -> dic
             continue
         amt = float(p.get("Amount") or 0)
         if ad_tagged(u):
-            payers_lo.add(uid); rev_lo += amt
+            payers_lo.add(uid); rev_lo += amt; n_lo += 1
         if ad_tagged(u) or maybe_ad(u):
-            payers_hi.add(uid); rev_hi += amt
-    return {"signups": (su_lo, su_hi), "payers": (len(payers_lo), len(payers_hi)), "rev": (rev_lo, rev_hi)}
+            payers_hi.add(uid); rev_hi += amt; n_hi += 1
+    return {"signups": (su_lo, su_hi), "payers": (len(payers_lo), len(payers_hi)), "rev": (rev_lo, rev_hi), "npay": (n_lo, n_hi)}
 
 
 # ---- Meta (stub behind AD_FUNNEL_META) -----------------------------------------------------------------------------------
@@ -157,7 +158,7 @@ def build_ads(users, pays, now_ms: int, meta=None) -> str:
     cur_m, prev_m = (meta if isinstance(meta, tuple) else (None, None))
     import os
     if os.environ.get("DIGEST_ACTION", "").strip().lower() in ("1", "true", "yes", "on"):
-        return _action_ads(a, cur_m, prev_m, _label(this))
+        return _action_ads(a, cur_m, prev_m, _label(this), b)
     if cur_m is not None:
         lines.append(f"• Spent: {money(cur_m['spend'])} {vs(cur_m['spend'], None if prev_m is None else prev_m['spend'], money)}")
         lines.append(f"• Link clicks: {cur_m['link_clicks']:,} {vs(cur_m['link_clicks'], None if prev_m is None else prev_m['link_clicks'], lambda v: f'{v:,}')}")
@@ -191,24 +192,43 @@ def build_ads(users, pays, now_ms: int, meta=None) -> str:
     return "\n".join(lines)
 
 
-def _action_ads(a: dict, cur_m, prev_m, span: str) -> str:
-    """DIGEST_ACTION=1 (owner 2026-12-29): keep, change or stop, then three numbers and a link; one line when ads are off."""
-    link = "<https://adsmanager.facebook.com/adsmanager/|Open Ads Manager>"
-    signups, payers = f"• Sign-ups from ads: {rng(*a['signups'])}", f"• People who paid: {rng(*a['payers'])}"
-    if cur_m is None:
-        return "\n".join([f"*Ads, {span}: check the Meta connection, spend could not be read*", signups, payers, link])
-    spend = cur_m["spend"]
-    if spend <= 0:
-        missed = "" if prev_m is not None else " The week before could not be read."
-        return f"*Ads, {span}:* off, $0 spent. {rng(*a['signups'])} sign-ups still carried an ad mark; nothing to decide.{missed}"
-    low, high = a["rev"][0] / spend, a["rev"][1] / spend
-    # no "keep running": the owner has set no bar yet, so the range is shown and the call is his
-    if a["payers"][1] == 0:
-        todo = f"decide whether to keep spending: {money(spend)} spent, nobody we could match to an ad paid"
-    else:
-        todo = f"decide whether to keep spending: {rng(low, high, money2)} back for each $1"
-    before = " (week before could not be read)" if prev_m is None else f" {vs(spend, prev_m['spend'], money)}"
-    return "\n".join([f"*Ads, {span}: {todo}*", f"• Spent: {money(spend)}{before}", signups, payers, link])
+def _action_ads(a: dict, cur_m, prev_m, span: str, old: dict) -> str:
+    """DIGEST_ACTION=1 (owner 2026-12-29: "the old one was good, just much less content"): the dates, then six figures with
+    the week before beside each. A figure that cannot be worked out says why in three words. Spend of zero: one line."""
+    was = lambda text: f" (week before {text})"
+    spend0 = None if prev_m is None else prev_m["spend"]
+    before = "not read" if spend0 is None else money(spend0)
+    if cur_m is not None and cur_m["spend"] <= 0:
+        line = f"*Ads, {span}:* $0 spent{was(before)}. Sign-ups with an ad mark: {rng(*a['signups'])}{was(rng(*old['signups']))}."
+        if a["npay"][1]:            # never drop money that did come in
+            line += f" Payments from them: {rng(*a['npay'])}, {rng(*a['rev'], money)}."
+        return line
+
+    def per(num, den, spend):
+        """spend (or money) divided by the sign-ups, low and high; three words when it cannot be worked out."""
+        if spend is None:
+            return "spend not read"
+        if den[1] == 0:
+            return "no ad sign-ups"
+        if num is None:                 # cost: fewest sign-ups gives the highest cost
+            if spend <= 0:
+                return "nothing was spent"
+            return f"at least {money2(spend / den[1])}" if den[0] == 0 else rng(spend / den[1], spend / den[0], money2)
+        if den[0] == 0:
+            return f"at least {money2(num[0] / den[1])}"
+        low, high = sorted((num[0] / den[1], num[1] / den[0]))
+        return rng(low, high, money2)
+
+    spend = None if cur_m is None else cur_m["spend"]
+    return "\n".join([
+        f"*Ads, {span}*",
+        f"• Spent: {'Meta not read' if spend is None else money(spend)}{was(before)}",
+        f"• Sign-ups: {rng(*a['signups'])}{was(rng(*old['signups']))}",
+        f"• Payments: {rng(*a['npay'])}{was(rng(*old['npay']))}",
+        f"• Money made: {rng(*a['rev'], money)}{was(rng(*old['rev'], money))}",
+        f"• Cost / sign-up: {per(None, a['signups'], spend)}{was(per(None, old['signups'], spend0))}",
+        f"• Revenue / sign-up: {per(a['rev'], a['signups'], 0)}{was(per(old['rev'], old['signups'], 0))}",
+    ])
 
 
 # ---- Brevo (stub behind EMAIL_FUNNEL_BREVO) ---------------------------------------------------------------------------------

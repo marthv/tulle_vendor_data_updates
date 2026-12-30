@@ -72,7 +72,7 @@ def test_calls_dm_is_short(monkeypatch):
 def test_weekly_call_is_one_line_when_every_test_should_keep_running(monkeypatch):
     monkeypatch.setenv("DIGEST_ACTION", "1")
     t = alerts.format_weekly(_snap("Keep running (54 days left)", 4), "2026-12-28")
-    assert "\n" not in t and "nothing to decide" in t and "4 tests" in t
+    assert t.split("\n")[0].endswith("nothing to decide; 4 tests running.") and t.count("keep running") == 4
 
 
 def test_weekly_call_names_only_what_needs_a_decision(monkeypatch):
@@ -81,7 +81,7 @@ def test_weekly_call_names_only_what_needs_a_decision(monkeypatch):
     s["experiments"][2]["verdict"]["recommend"]["label"] = "Read it out, then decide"
     s["experiments"][2]["review_date"] = "2026-12-20"
     t = alerts.format_weekly(s, "2026-12-28")
-    assert "decide 1 test" in t and "Test 2" in t and "Test 3" not in t and len(t.split("\n")) <= 3
+    assert "decide 1 test*" in t and "Test 2" in t.split("\n")[1] and t.count("Call: keep running") == 5
 
 
 def test_off_is_todays_text(monkeypatch):
@@ -149,8 +149,8 @@ def test_weekly_call_lists_only_what_is_due(monkeypatch):
     s["experiments"][2]["health"] = "guardrail_breach"                                # must stop, whatever its date
     s["experiments"][3].update(review_date="2026-12-20", decision_pending=True)       # already decided
     t = alerts.format_weekly(s, "2026-12-28")
-    assert "decide 2 tests" in t and "Test 0" in t and "Test 2" in t
-    assert not any(f"Test {i}" in t for i in (1, 3, 4, 5))
+    assert "decide 2 tests" in t and "Test 0" in t and "Test 2" in t and "Test 3" not in t   # decided in the dash
+    assert all(x.endswith("keep running") for x in t.split("\n")[3:-1])
 
 
 # --- re-check of dcb6b80 ---------------------------------------------------------------------------------------------
@@ -178,7 +178,7 @@ def test_weekly_call_leaves_out_keep_running(monkeypatch):
         r["review_date"] = "2026-12-20"
     s["experiments"][1]["verdict"]["recommend"]["label"] = "Read it out, then decide"
     t = alerts.format_weekly(s, "2026-12-28")
-    assert "decide 1 test*" in t and "Test 1" in t and "Test 0" not in t
+    assert "decide 1 test*" in t and "Test 1" in t.split("\n")[1] and "Test 0: was due 12-20. Call: keep running" in t
 
 
 @pytest.mark.parametrize("setting,asked", [("0", ["e0", "e1"]), ("1", ["e1"])])

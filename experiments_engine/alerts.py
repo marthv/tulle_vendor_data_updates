@@ -17,6 +17,7 @@ from __future__ import annotations
 import datetime as _dt
 import logging
 import os
+import re
 
 log = logging.getLogger("experiments_engine.alerts")
 
@@ -137,6 +138,12 @@ def call_ids(snapshot):
 def action_style():
     """DIGEST_ACTION=1 (owner 2026-12-29): lead with the one thing to decide, at most three lines, a link."""
     return os.environ.get("DIGEST_ACTION", "").strip().lower() in ("1", "true", "yes", "on")
+
+
+def calls_stopped():
+    """EXP_CALLS_STOP=1 (owner 2026-12-29 "stop this message"): no "Experiment calls" DM. Guardrail alerts and the Monday
+    "Weekly call" are not touched."""
+    return os.environ.get("EXP_CALLS_STOP", "").strip().lower() in ("1", "true", "yes", "on")
 
 
 def _keep_running(row):
@@ -271,16 +278,7 @@ def format_weekly(snapshot, today=None):
     if not rotation and not backlog and not decided:
         return None
     if action_style():
-        running = rotation + backlog
-        open_rows, locks = [r for r in running if not r.get("decision_pending")], _lock_dates()
-        need = [r for r in open_rows if r.get("health") == "guardrail_breach"
-                or ("" < _call_day(r, locks) <= today.isoformat() and not _keep_running(r))]
-        if not need:
-            return f"*Weekly call, {today.isoformat()}:* nothing to decide; {len(running)} tests running."
-        out = [f"*Weekly call, {today.isoformat()}: decide {len(need)} test{'' if len(need) == 1 else 's'}*"]
-        out += [f"• {_name(r, 60)}: {_esc(_rec_label(r))}" for r in need[:3]]
-        more = f" · {len(need) - 3} more" if len(need) > 3 else ""
-        return "\n".join(out + [f"<{dash_url()}|Open the dash>{more}"])
+        return _weekly_action([r for r in rotation + backlog if not r.get("decision_pending")], today)
     out = [f"*Weekly call, {today.isoformat()}: {len(rotation)} in rotation (max {rot.get('max', 3)}), "
            f"{len(backlog)} in the backlog, {len(decided)} decided last week*"]
     if rot.get("over_cap"):
@@ -304,6 +302,73 @@ def format_weekly(snapshot, today=None):
             out.append(f"• *{_name(d)}*: {_esc(outcome)}. {_esc(take)}")
     out += ["", f"To decide: open the experiment in the dash and add a *Decision* note. <{dash_url()}|Open the dash>"]
     return _cap("\n".join(out))
+
+
+WEEKLY_MAX = 8
+
+
+# What each live test is about, in everyday words, for the weekly call. Kept here and not in the registry, so the
+# Experiments tab does not change. A plain_name in the registry wins.
+WEEKLY_NAMES={
+"EXP-2026-12-price-anchors":"Higher plan prices for half of new accounts ($39 / $89 / $150)",
+"EXP-2027-01-event-qr-offer":"A lower price for couples who scan our code at the DC and Chicago expos",
+"EXP-2026-12-signup-consent":"Asking for an optional mobile number on the sign-up form",
+"EXP-2027-01-phone-plans-layout":"All three plan prices on the first phone screen",
+"EXP-2026-12-price-report-total-first":"Price Report opens on the total price",
+"EXP-2027-01-onboarding-abc":"Three versions of the new sign-up welcome steps",
+"EXP-2027-01-hide-venue":"Letting couples hide venues and see which they viewed",
+"EXP-2026-12-nextday-pdfs":"A next-day email with three venues that have pricing PDFs",
+"EXP-2026-12-welcome-body":"A shorter welcome email with one 'Start here' button",
+}
+
+
+def _plain_names():
+    """{id: what the test is about in everyday words}: the list above, then any plain_name in the registry."""
+    try:
+        import json
+        p = os.path.join(os.path.dirname(os.path.dirname(os.path.abspath(__file__))), "experiments", "experiment_log.json")
+        with open(p, encoding="utf-8") as f:
+            own = {e.get("id"): e.get("plain_name") for e in json.load(f).get("experiments") or [] if e.get("plain_name")}
+        return dict(WEEKLY_NAMES, **own)
+    except Exception:  # noqa: BLE001 - the list above still applies
+        return dict(WEEKLY_NAMES)
+
+
+def _weekly_action(rows, today):
+    """DIGEST_ACTION=1 (owner 2026-12-29: "say a little more about each test"): the lead line, then one line per test
+    that is due or running (what it is, where it stands, the call to make), at most 8, due ones first."""
+    locks, plain, iso, items = _lock_dates(), _plain_names(), today.isoformat(), []
+    for r in rows:
+        day, rec, breach = _call_day(r, locks), _rec_label(r), r.get("health") == "guardrail_breach"
+        due = breach or ("" < day <= iso and not _keep_running(r))
+        if not day:
+            stands = "no date set"
+        elif day > iso:
+            n = (_dt.date.fromisoformat(day) - today).days
+            stands = f"{n} day{'' if n == 1 else 's'} left, due {day[5:]}"
+        elif day == iso:
+            stands = "due today"
+        else:
+            stands = f"was due {day[5:]}"
+        if breach:
+            call = rec or "Pause or revert"
+        elif not due:               # nothing is read before its date
+            call = "keep running"
+        else:
+            call = rec or "decide"
+        name = str(plain.get(r.get("id")) or r.get("plain_name") or r.get("name") or r.get("id") or "?")
+        name = _esc(name if len(name) <= 90 else name[:89].rstrip() + "…")
+        call = _esc(re.sub(r"^Keep running.*", "keep running", call))
+        items.append((not due, day or "9999", f"• {name}: {stands}. Call: {call}", due))
+    items.sort(key=lambda x: x[:2])
+    need = sum(1 for x in items if x[3])
+    head = (f"*Weekly call, {iso}: decide {need} test{'' if need == 1 else 's'}*" if need else
+            f"*Weekly call, {iso}:* nothing to decide; {len(items)} test{'' if len(items) == 1 else 's'} running.")
+    out = [head] + [x[2] for x in items[:WEEKLY_MAX]]
+    more = len(items) - WEEKLY_MAX
+    link = f"<{dash_url()}|Open the dash>"
+    out.append(f"and {more} more on the dash · {link}" if more > 0 else link)
+    return "\n".join(out)
 
 
 def _cap(text):

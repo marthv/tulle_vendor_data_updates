@@ -1326,8 +1326,8 @@ class Interactions:
                 return "noop:drift"
         try:                                   # said before anything runs, so an old list restarting is never a surprise
             if chan:
-                self.slack.post_message(chan, f"<@{user}> is resuming the merge queue. {self._resume_plan()}",
-                                        thread_ts=typed_ts or thread)
+                to, th = config.queue_note_target(chan, typed_ts or thread)
+                self.slack.post_message(to, f"<@{user}> is resuming the merge queue. {self._resume_plan()}", thread_ts=th)
         except Exception:  # noqa: BLE001
             log.exception("could not post what resuming will do")
         self.store.set_meta("merge_queue_paused", "")
@@ -1340,7 +1340,8 @@ class Interactions:
             self._refresh(self.store.set_check_note(pc["id"], ""))
         try:                                   # who cleared it, in the thread (plan: "until a named person clears it")
             if pc and pc.get("channel"):
-                self.slack.post_message(pc["channel"], f"Merge queue resumed by <@{user}> at {at}.", thread_ts=(None if typed_ts else thread) or pc.get("ts"))
+                to, th = config.queue_note_target(pc["channel"], (None if typed_ts else thread) or pc.get("ts"))
+                self.slack.post_message(to, f"Merge queue resumed by <@{user}> at {at}.", thread_ts=th)
         except Exception:  # noqa: BLE001
             log.exception("could not post the resume note")
         self._ephemeral(chan, user, "Queue resumed.", thread)
@@ -1468,7 +1469,10 @@ class Interactions:
         if not chan:
             return
         text, blocks = self._cardless_blocks(rows)
-        res = self.slack.post_blocks(chan, text, blocks)
+        to, _ = config.queue_note_target(chan)
+        res = self.slack.post_blocks(to, text, blocks)
+        if to != chan:                     # chat.update needs the DM's own id, which the answer carries (not the user id)
+            chan = (res.get("channel") if isinstance(res, dict) else None) or to
         self.store.set_meta("merge_queue_cardless_offered", sorted(offered | {p["id"] for p in rows[:20]}))
         ts = res.get("ts") if isinstance(res, dict) else None
         if ts:                             # remembered so taking an item out can redraw this message
@@ -1527,7 +1531,8 @@ class Interactions:
                 ([f"{other} didn't finish cleanly (see the card{'s' if other != 1 else ''})"] if other else [])
         chan = runs[-1].get("channel")
         if chan:
-            self.slack.post_message(chan, f"Merge queue finished: {', '.join(parts)}.", sanitize=True)
+            to, _ = config.queue_note_target(chan)
+            self.slack.post_message(to, f"Merge queue finished: {', '.join(parts)}.", sanitize=True)
 
     # --- merge lists (owner 2026-11-29) ----------------------------------------------------------------------------
     def _list_approve(self, name, user, chan, msg_ts, thread) -> str:

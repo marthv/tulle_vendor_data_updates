@@ -699,8 +699,8 @@ class ListRunner:
                 row = {}
             nm, stt = pm.venue_name(p, item["survivor"]), str(row.get("State") or "").strip()
             try:
-                self.it.slack.post_message(run["channel"], f"Still waiting on {nm}{f' ({stt})' if stt else ''} - {self._link(p)}",
-                                           thread_ts=run.get("thread"))
+                to, th = config.queue_note_target(run["channel"], run.get("thread"))
+                self.it.slack.post_message(to, f"Still waiting on {nm}{f' ({stt})' if stt else ''} - {self._link(p)}", thread_ts=th)
             except Exception:  # noqa: BLE001 - a courtesy note
                 log.warning("merge list wait note not posted")
         return "wait"
