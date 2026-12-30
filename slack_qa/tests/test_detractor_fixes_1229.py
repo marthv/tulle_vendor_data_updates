@@ -120,3 +120,17 @@ def test_a_a_server_claim_already_taken_is_said_and_not_retried():
     s, r = drafted(sender=Sender("already"))
     assert tap(r, detractor.ACT_APPROVE) == "detractor:already-on-server" and "already started" in s.posts[-1]["text"]
     assert tap(r, detractor.ACT_APPROVE) == "detractor:already-done" and len(r.sender.sent) == 1
+
+
+def test_f_the_name_is_found_by_halving_pages_and_the_read_client_is_unchanged():
+    asked = []
+
+    class Pages:
+        def get(self, path, params=None):
+            assert path == "/table/1/content"
+            p = params["page"]
+            asked.append(p)
+            return {"items": [{"id": i, "name": f"p{'x' * (i % 3)}at q"} for i in range(p * 10, p * 10 + 10)], "pageTotal": 76}
+    r = replies(Slack(), xano=Pages())
+    assert r.first_name_of(437) and len(asked) <= 8 and asked[-1] == 43
+    assert r.first_name_of(5) == "" and r.first_name_of(10_000) == ""

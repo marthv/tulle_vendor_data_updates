@@ -70,10 +70,9 @@ class Xano:
     def get(self, path, params=None):
         if path == "/table/77/content":
             return {"items": [self.row], "nextPage": None}
-        if path == f"/table/77/content/{self.row['id']}":
-            return self.row
-        if path == f"/table/1/content/{self.row['user_id']}":
-            return {"name": self.first and self.first + " lee", "email": COUPLE}        # only the name may come out of this
+        if path == "/table/1/content":                               # pages in id order; only the name may come out
+            return {"items": [{"id": self.row["user_id"], "name": self.first and self.first + " lee", "email": COUPLE}],
+                    "pageTotal": 1}
         raise AssertionError(path)
 
 

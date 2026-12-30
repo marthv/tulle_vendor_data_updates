@@ -431,7 +431,7 @@ class Replies:
         who = unslack(m.group("who")).strip().lower()
         return {"score": int(m.group("n")), "email": who if "@" in who else "", "ts": float(thread)}
 
-    def find_rating(self, alert: dict) -> dict | None:
+    def rating_rows(self) -> list[dict]:
         rows, page = [], 1
         while page <= 20:                                  # fresh every time: the 10-minute row cache would miss a new rating
             d = self.xano.get(f"/table/{RATINGS_TABLE}/content", {"page": page, "per_page": 500})
@@ -440,8 +440,11 @@ class Replies:
             if not items or not d.get("nextPage"):
                 break
             page = int(d["nextPage"])
+        return rows
+
+    def find_rating(self, alert: dict) -> dict | None:
         best = None
-        for r in rows:
+        for r in self.rating_rows():
             if str(r.get("user_email") or "").strip().lower() != alert["email"] or r.get("score") != alert["score"]:
                 continue
             stamp = r.get("slack_posted_at") or r.get("created_at") or 0
@@ -453,15 +456,31 @@ class Replies:
     def words_of(self, rid: str) -> str:
         """The couple's words, read again when needed: they are never written to the bot's disk."""
         try:
-            return str(self.xano.get(f"/table/{RATINGS_TABLE}/content/{int(rid)}").get("comment") or "")
+            return next((str(r.get("comment") or "") for r in self.rating_rows() if str(r.get("id")) == str(rid)), "")
         except Exception as e:  # noqa: BLE001
             log.warning("could not re-read rating %s (%s)", rid, type(e).__name__)
             return ""
 
     def first_name_of(self, uid: int) -> str:
-        """Only the first name is taken from the account row; nothing else is kept, logged or shown."""
+        """Only the first name is taken from the account row; nothing else is kept, logged or shown. The read client
+        allows no single-account read, so this halves the pages (they come in id order)."""
+        lo, hi = 1, 0
         try:
-            return first_name(self.xano.get(f"/table/{USERS_TABLE}/content/{int(uid)}").get("name"))
+            while True:
+                page = (lo + hi) // 2 if hi else lo
+                d = self.xano.get(f"/table/{USERS_TABLE}/content", {"page": page, "per_page": 500})
+                hi = hi or int(d.get("pageTotal") or 1)
+                items = d.get("items") or []
+                if not items:
+                    return ""
+                if uid < int(items[0]["id"]):
+                    hi = page - 1
+                elif uid > int(items[-1]["id"]):
+                    lo = page + 1
+                else:
+                    return first_name(next((r.get("name") for r in items if int(r["id"]) == uid), ""))
+                if lo > hi:
+                    return ""
         except Exception as e:  # noqa: BLE001
             log.warning("could not read a first name (%s)", type(e).__name__)
             return ""

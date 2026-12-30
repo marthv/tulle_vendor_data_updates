@@ -25,7 +25,6 @@ READ_PATHS = (
     re.compile(r"^/table$"),                      # list/search tables (find venue_lookup_log by name)
     re.compile(r"^/table/\d+/schema$"),           # column names
     re.compile(r"^/table/\d+/content$"),          # rows (GET only; paged)
-    re.compile(r"^/table/(?:1|77)/content/\d+$"),  # one account or one rating by id (detractor.py)
 )
 PER_PAGE = 500
 
