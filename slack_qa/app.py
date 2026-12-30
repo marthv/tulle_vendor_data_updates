@@ -103,6 +103,11 @@ async def lifespan(_app):
             dedupe_sweep.startup(get_bot().store)
         except Exception:  # noqa: BLE001
             log.exception("sweep start-up clean-up failed")
+        try:                                       # a rating reply cut off mid-send is said in its thread (no record file = nothing)
+            import detractor
+            detractor.Replies(get_bot().slack).on_start()
+        except Exception:  # noqa: BLE001
+            log.exception("rating reply start-up notice failed")
         if config.dedupe_sweep():                  # DEDUPE_SWEEP=1: "@Tulle Bot sweep duplicates" starts the sweep in its own thread (it takes minutes)
             def _sweep_start(chan, thread, user):
                 import dedupe_sweep
