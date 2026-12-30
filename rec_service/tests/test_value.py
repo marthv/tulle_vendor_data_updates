@@ -148,3 +148,8 @@ def test_finding_comes_from_the_document_and_holds_no_amount():
     text = " ".join(s for _, s in found)
     assert "bar service is required" in text and "Day of Coordinator" in text and "80 guests" in text and "9500" not in text
     assert value.pick_finding("how small can we go, guests?", found).count("80 guests") == 1
+
+
+def test_a_permitted_caterer_is_not_a_limit():
+    assert not value.limits_cater("In-house bar service required but outside catering permitted.")
+    assert value.limits_cater("Required use of two approved caterers.") and value.limits_cater("Elegant rooms with in-house catering.")

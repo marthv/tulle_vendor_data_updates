@@ -359,6 +359,14 @@ def _int(v):
 
 _LIMITS_CATER = re.compile(r"(?:required|must use|requires?|approved|exclusive|preferred|select from|in-house)[^.]{0,50}cater|"
                            r"cater\w*[^.]{0,40}(?:required|approved|exclusive|preferred|in-house)", re.I)
+_ALLOWS_CATER = re.compile(r"\b(?:outside|your own|own) cater\w*(?: is| are)? (?:permitted|allowed|welcome)", re.I)
+
+
+def limits_cater(text):
+    """The venue's own words limit which caterers can be used."""
+    return bool(_LIMITS_CATER.search(_ALLOWS_CATER.sub(" ", str(text or ""))))
+
+
 _LINE_WORDS = {"food and drink": "food and drink", "rental fee": "the rental", "ceremony on site": "an on-site ceremony",
                "service charge": "the service charge"}
 
@@ -386,8 +394,8 @@ def venue_facts(token, user, card, light=False):
     offering = str(about.get("offering") or next((s.get("Venue_Offering") for s in spaces if s.get("Venue_Offering")), "") or "")
     low = offering.lower()
     # only a positive record: a Semi-Inclusive venue whose own words limit caterers gets no catering statement at all
-    limited = bool(_LIMITS_CATER.search(" ".join(str(x or "") for x in (about.get("description"), about.get("about"),
-                                                                        card.get("description")))))
+    limited = limits_cater(" ".join(str(x or "") for x in (about.get("description"), about.get("about"),
+                                                                        card.get("description"))))
     catering = ("catering is in-house (no outside caterer)" if low.startswith("all") else
                 "you can bring an outside caterer" if ("semi" in low or "raw" in low) and not limited else "")
     address = str(card.get("address") or "")
@@ -455,7 +463,7 @@ def findings(name, description, spaces):
         if len(s) > 90:     # the rule itself, not the blurb around it
             clause = next((c.strip() for c in re.split(r"[,;] (?=(?:with|and|but|in-house|outside|no)\b)|; ", s) if _RULE.search(c)), "")
             clause = re.sub(r"^(?:with|and|but)\s+", "", clause)
-            if len(clause.split()) >= 4:
+            if len(clause.split()) >= 3:
                 s = clause[:1].upper() + clause[1:]
         if _RULE.search(s) and not amount_like(s) and not free_mode.has_price_talk(s) and not _RANK.search(s):
             out.append(("rule", "From %s's pricing document: %s" % (name, s if s.endswith(".") else s + ".")))
@@ -695,7 +703,7 @@ def discover(token, user, text, guests, exclude=()):
         return [], states[0] if states else "", city, "failed", 0, ""
     found = [v for v in found if v.get("vendor_id") not in set(exclude)]
     if "Raw Space" in models:     # they want their own caterer: not a venue whose own words limit caterers
-        found = [v for v in found if not _LIMITS_CATER.search(str(v.get("description") or ""))]
+        found = [v for v in found if not limits_cater(v.get("description"))]
     filters = ", ".join(types + vibes + models + (["outdoor ceremony space"] if kw["outdoor_ceremony"] else []))
     keep = 10 if "Raw Space" in models else 3      # bring-your-own is narrowed again on each venue's record
     return found[:keep], states[0] if states else "", city, filters or "venues", total, where
@@ -849,6 +857,8 @@ def free_run(token, user, messages, history=(), progress=None):
     sentences = []
     # A price question gets the plain first sentence and ONE useful thing, no padding: the venue's fact, the venues that
     # fit, or the count where they asked. Only when none of those exists does the model add one sentence.
+    if kind == "general" and re.search(r"\b(?:split|allocate|breakdown)\b", question, re.I):
+        fact = ""     # a budget split gets one practical point, not a count of venues
     plain_price = price_q and not clarify and (bool(fact) or (kind == "discovery" and bool(cards)))
     if price_q and kind == "discovery":
         fact = fact if not cards else ""
