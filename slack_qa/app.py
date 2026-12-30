@@ -108,6 +108,12 @@ async def lifespan(_app):
             detractor.Replies(get_bot().slack).on_start()
         except Exception:  # noqa: BLE001
             log.exception("rating reply start-up notice failed")
+        if config.bot_open():                      # the same for an email draft cut off mid-send
+            try:
+                import couple_email
+                couple_email.Emails(get_bot().slack).on_start()
+            except Exception:  # noqa: BLE001
+                log.exception("email start-up notice failed")
         if config.dedupe_sweep():                  # DEDUPE_SWEEP=1: "@Tulle Bot sweep duplicates" starts the sweep in its own thread (it takes minutes)
             def _sweep_start(chan, thread, user):
                 import dedupe_sweep

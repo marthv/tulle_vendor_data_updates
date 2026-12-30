@@ -214,3 +214,11 @@ Approve sends one plain-text email per rating through a Xano endpoint (not Brevo
 
 Outcomes: `detractor_replies.json` and `detractor_claims/` on the state volume. The claim files are the only
 once-per-rating guard: the endpoint does not check it.
+
+## The open bot (BOT_OPEN=1, default off)
+
+Code: `open_asks.py`, `couple_email.py`. Unset = the bot as before. Kinds: look up a user (LOOKUP_USER_IDS), report on a
+test (split tests are not read before their date), record a call (card; REPLY_APPROVERS; files a Decision note on the
+experiments engine), Mixpanel / Brevo results, email a couple (card; REPLY_APPROVERS; COUPLE_EMAIL_SEND=test|live,
+COUPLE_MAIL_URL / COUPLE_MAIL_SECRET), listing changes (cards say what they touch; no price or account writes).
+Ready, not applied: `ready/couple_email_endpoint.xs`, `ready/brevo_stats_endpoint.xs` (BREVO_STATS_URL / _SECRET).

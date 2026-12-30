@@ -726,3 +726,29 @@ def meta_api_version() -> str:         # META_API_VERSION. Default v25.0 = the l
 
 def meta_ad_account_id() -> str:       # META_AD_ACCOUNT_ID: digits only or act_<digits>
     return _s("META_AD_ACCOUNT_ID")
+
+
+# --- the open bot (owner 2026-12-29: "tullebot open and available for use") -------------------------------------
+def bot_open() -> bool:             # BOT_OPEN=1 (default off): the request kinds in open_asks.py. Unset = the bot as before.
+    return _s("BOT_OPEN") == "1"
+
+
+def couple_send_mode() -> str:      # COUPLE_EMAIL_SEND=test|live; anything else = Approve on an email draft sends nothing
+    v = _s("COUPLE_EMAIL_SEND").lower()
+    return v if v in ("test", "live") else ""
+
+
+def couple_mail_url() -> str:       # COUPLE_MAIL_URL / _SECRET: ready/couple_email_endpoint.xs (NOT CREATED)
+    return _s("COUPLE_MAIL_URL")
+
+
+def couple_mail_secret() -> str:
+    return _s("COUPLE_MAIL_SECRET")
+
+
+def brevo_stats_url() -> str:       # BREVO_STATS_URL / _SECRET: ready/brevo_stats_endpoint.xs (NOT CREATED)
+    return _s("BREVO_STATS_URL")
+
+
+def brevo_stats_secret() -> str:
+    return _s("BREVO_STATS_SECRET")

@@ -170,6 +170,7 @@ class Bot:
         self.engine = engine
         self._feedback = None
         self._detractor = None
+        self._emails = None
         self._pdf_index = None
         self._dm_seen: list = []              # (channel, ts) of DM commands already handled (BOT_DM_COMMANDS)
         self._dm_lock = threading.Lock()
@@ -181,6 +182,13 @@ class Bot:
             from detractor import Replies
             self._detractor = Replies(self.slack, claude=self.claude, xano=self.xano, state=self.state, limiter=RateLimiter())
         return self._detractor
+
+    @property
+    def emails(self):
+        if self._emails is None:
+            from couple_email import Emails
+            self._emails = Emails(self.slack, claude=self.claude, state=self.state, limiter=RateLimiter())
+        return self._emails
 
     @property
     def feedback(self):
@@ -209,6 +217,11 @@ class Bot:
         bot_uid = bot_user_id(payload, self.slack)
         if config.detractor_reply():                  # DETRACTOR_REPLY=1: a draft / new wording in a low rating's thread
             done = self.detractor.on_message(ev, bot_uid)
+            if done is not None:
+                return done
+        if config.bot_open():                         # new wording for an email draft somebody pressed Change on
+            import couple_email
+            done = couple_email.on_thread_message(self.emails, ev, bot_uid)
             if done is not None:
                 return done
         if config.feedback_channel() and ev.get("channel") == config.feedback_channel():
@@ -280,6 +293,11 @@ class Bot:
             self.post(channel, f'Removed rule {gone["id"]}: "{gone["text"]}"' if gone else
                       f"There's no rule {fm.group(1)}. `@Tulle Bot rules` lists them.", reply_ts, footer=False)
             return "command:forget"
+        if config.bot_open():
+            import open_asks
+            out = open_asks.route(self, question, ev)
+            if out is not None:
+                return out
         out = self.customer_lookup(question, ev)
         if out is not None:
             return out
@@ -299,7 +317,7 @@ class Bot:
         if out is not None:
             return out
         if is_interpersonal(question):
-            self.post(channel, OUT_OF_SCOPE, reply_ts)
+            self.cant(channel, reply_ts)
             return "mention:out-of-scope-rule"
         if self.state.over_budget():
             self.post(channel, "I've hit today's spending cap, so I can't look this up until tomorrow (UTC). "
@@ -1062,12 +1080,20 @@ class Bot:
         if direct:
             fa.mark(pr, ev["user"])
         p = self.store.create(pr["kind"], pr["title"], pr["what"], pr["why"], pr["next_steps"], pr["payload"],
-                              source=f"mention:{channel}:{ev.get('ts')}")
+                              source=f"mention:{channel}:{ev.get('ts')}",
+                              touches=self._touches(pr, hits[0]))
         res = post_proposal(self.slack, self.store, channel, p, thread_ts=reply_ts)
         log.info("vendor action %s proposed by %s: %s", pr["kind"], ev.get("user"), pr["title"])
         if direct and res.get("ok"):
             fa.run(self, p["id"], ev["user"])
         return f"vendor:{pr['kind']}:proposed" + ("" if res.get("ok") else f":post-failed:{res.get('error')}")
+
+    @staticmethod
+    def _touches(pr: dict, listing: dict) -> str:
+        if not config.bot_open():
+            return ""
+        import open_asks
+        return open_asks.touches(pr["kind"], pr["payload"], listing)
 
     # --- feedback -> standing rule -------------------------------------------------------------------------
     def learn(self, question: str, ev: dict) -> str | None:
@@ -1354,7 +1380,11 @@ class Bot:
                                f" - {src}. Today's estimated spend: ${self.state.spent_today():.2f} of "
                                f"${config.daily_usd_cap():.2f}.", reply_ts, footer=False)
         else:
-            self.post(channel, HELP, reply_ts, footer=False)
+            if config.bot_open():
+                import open_asks
+                self.post(channel, open_asks.HELP, reply_ts, footer=False, built=True)
+            else:
+                self.post(channel, HELP, reply_ts, footer=False)
         return f"command:{cmd}"
 
     # --- scan mode ---------------------------------------------------------------------------------------
@@ -1395,8 +1425,11 @@ class Bot:
         rules = {r["id"]: r for r in self.state.rules("bot_answers")}
         if extra_target:   # e.g. "rewrite that note simpler" -> also follow the deploy-note rules
             rules.update({r["id"]: r for r in self.state.rules(extra_target)})
-        data, usd = self.claude.answer(self.know.static_context(), dynamic, question, mode,
-                                       style_rules=format_rules(sorted(rules.values(), key=lambda r: r["id"])))
+        style = format_rules(sorted(rules.values(), key=lambda r: r["id"]))
+        if config.bot_open():
+            import open_asks
+            style = (style + "\n" + open_asks.STYLE).strip()
+        data, usd = self.claude.answer(self.know.static_context(), dynamic, question, mode, style_rules=style)
         self.state.add_spend(usd)
         text = (data.get("answer") or "").strip()
         conf = float(data.get("confidence") or 0)
@@ -1410,7 +1443,7 @@ class Bot:
                 return "scan:answer-interpersonal-blocked"
         else:
             if not in_scope or is_interpersonal(text):
-                self.post(channel, OUT_OF_SCOPE, reply_ts)
+                self.cant(channel, reply_ts)
                 return "mention:out-of-scope"
             if not text:
                 text = "I don't have that in the change history I can see. Vivek can confirm."
@@ -1428,7 +1461,15 @@ class Bot:
         self.post(channel, body, reply_ts)
         return f"{mode}:answered"
 
+    def cant(self, channel: str, reply_ts: str | None) -> None:
+        if config.bot_open():                         # one plain line with what it can do instead
+            import open_asks
+            self.post(channel, open_asks.CANT, reply_ts, footer=False, built=True)
+        else:
+            self.post(channel, OUT_OF_SCOPE, reply_ts)
+
     def post(self, channel: str, text: str, thread_ts: str | None, footer: bool = True, built: bool = False) -> dict:
         msg = scrub_output(self.safe(text, built=built))
-        msg = msg + "\n" + FOOTER if footer else "_Tulle Bot (automated):_ " + msg
+        foot = FOOTER.replace("(read-only; from", "(from") if config.bot_open() else FOOTER
+        msg = msg + "\n" + foot if footer else "_Tulle Bot (automated):_ " + msg
         return self.slack.post_message(channel, msg, thread_ts=thread_ts)
