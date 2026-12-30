@@ -66,7 +66,12 @@ def test_e_app_start_up_calls_it():
     assert ".on_start()" in (pathlib.Path(detractor.__file__).parent / "app.py").read_text(encoding="utf-8")
 
 
-@pytest.mark.parametrize("raw,want", [("sam lee", "Sam"), ("McKay", "McKay"), ("", ""), ("x@y.com", ""), ("test", ""), ("J", "")])
+@pytest.mark.parametrize("raw,want", [("sam lee", "Sam"), ("McKay", "McKay"), ("", ""), ("x@y.com", ""), ("test", ""), ("J", ""),
+                                      ("Mr Lee", ""), ("Mrs. Lee", ""), ("Dr Lee", ""), ("The Lees", ""), ("null", ""),
+                                      ("User 12", ""), ("Guest", ""), ("Couple", ""), ("Miss", ""), ("n/a", ""), ("Fuck", ""),
+                                      ("shit-head", ""), ("A-", ""), ("O'Neil", "O'Neil"), ("Anne-Marie x", "Anne-Marie"),
+                                      ("sam and alex", "Sam and Alex"), ("Sam & Alex Lee", "Sam and Alex"),
+                                      ("Sam and Mr", ""), ("Null and Alex", ""), ("Sam and", "")])
 def test_f_first_name(raw, want):
     assert detractor.first_name(raw) == want
 

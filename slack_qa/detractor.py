@@ -116,12 +116,29 @@ SCHEMA_FIRST = {"type": "object", "properties": {"subject": {"type": "string"},
                 "required": ["subject", "kind", "message"], "additionalProperties": False}
 
 
-def first_name(raw: str) -> str:
-    """A first name fit for a greeting, or "" (then "Hi,")."""
-    tok = (str(raw or "").split() or [""])[0]
-    if not re.fullmatch(r"[^\W\d_](?:[^\W\d_]|['\u2019-]){1,19}", tok) or tok.lower() in JUNK_WORDS:
+# Titles and placeholders people (or sign-up) leave in the name field, and a short list of rude words.
+NOT_A_NAME = {"mr", "mrs", "ms", "miss", "dr", "the", "null", "none", "test", "n/a", "na", "user", "couple", "guest"}
+RUDE = {"ass", "arse", "asshole", "bastard", "bitch", "bollocks", "butt", "cock", "crap", "cunt", "dick", "fag", "fck",
+        "fuck", "fucker", "fucking", "fuk", "nigga", "nigger", "penis", "piss", "poop", "pussy", "sex", "shit", "slut",
+        "twat", "vagina", "wank", "wanker", "whore"}
+
+
+def _one_name(tok: str) -> str:
+    if not 2 <= len(tok) <= 20 or not re.fullmatch(r"[^\W\d_]+(?:['\u2019-][^\W\d_]+)*", tok):
+        return ""
+    low = tok.lower()
+    if low in NOT_A_NAME or low in JUNK_WORDS or RUDE.intersection([low, *re.split("['\u2019-]", low)]):
         return ""
     return tok.capitalize() if tok.islower() or tok.isupper() else tok
+
+
+def first_name(raw: str) -> str:
+    """A first name fit for a greeting, or "" (then "Hi,"). Two people ("Sam and Alex") only if both pass."""
+    t = str(raw or "").split()
+    if len(t) > 1 and t[1].lower() in ("and", "&", "+"):
+        a, b = _one_name(t[0]), _one_name(t[2]) if len(t) > 2 else ""
+        return f"{a} and {b}" if a and b else ""
+    return _one_name(t[0]) if t else ""
 
 
 def assemble(data: dict, name: str, words: str, cohort: str) -> tuple[str, str, list[str]]:
