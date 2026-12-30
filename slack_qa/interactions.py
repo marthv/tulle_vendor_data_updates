@@ -197,7 +197,7 @@ class Interactions:
             return self.detractor.click(aid, pid, (payload.get("user") or {}).get("id") or "",
                                         (payload.get("channel") or {}).get("id") or (payload.get("container") or {}).get("channel_id"),
                                         (payload.get("message") or {}).get("ts") or (payload.get("container") or {}).get("message_ts"),
-                                        (payload.get("message") or {}).get("thread_ts"))
+                                        (payload.get("message") or {}).get("thread_ts") or (payload.get("container") or {}).get("thread_ts"))
         if aid and aid.startswith(cards.ACTION_SWAP + ":"):   # "tb_swap:2": one id per button, same action
             aid = cards.ACTION_SWAP
         for base in (cards.ACTION_SWEEP_ONE, cards.ACTION_SWEEP_NO, "tb_wp_pick"):   # "tb_sweep_one:7": Slack needs a different id per button in a message

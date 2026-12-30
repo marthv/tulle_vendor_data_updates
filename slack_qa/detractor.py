@@ -23,6 +23,7 @@ import logging
 import os
 import re
 import threading
+import unicodedata
 from datetime import datetime, timezone
 from pathlib import Path
 
@@ -98,6 +99,17 @@ def has_words(comment: str) -> bool:
     return bool(words)
 
 
+_DOTTED = r"(?:\.|\s*[\(\[\{<]\s*dot\s*[\)\]\}>]\s*|\s+dot\s+)"
+# "x at example.com", "x (at) example.com": the dot must touch the domain, so "looking at venues. Thanks" passes
+ADDRESS = re.compile(r"[\w.+-]+(?:\s+at\s+|\s*[\(\[\{<]\s*at\s*[\)\]\}>]\s*)(?!tulletogether\.(?:com|app)\b)"
+                     r"[\w-]+(?:" + _DOTTED + r"[\w-]+)*?" + _DOTTED + r"[a-z]{2,}(?![\w-])", re.I)
+
+
+def has_address(text: str) -> bool:
+    t = unicodedata.normalize("NFKC", str(text or ""))       # a full-width at sign becomes "@"
+    return "@" in t or bool(ADDRESS.search(t))
+
+
 def check_draft(subject: str, body: str, written_by_model: bool = True) -> list[str]:
     """Why this draft may not be shown or sent; [] = fine."""
     s, b = str(subject or "").strip(), str(body or "").strip()
@@ -112,7 +124,7 @@ def check_draft(subject: str, body: str, written_by_model: bool = True) -> list[
         out.append("it offers a discount or something for free")
     if VERDICT.search(flat):
         out.append("it calls a price good or bad")
-    if "@" in both or sanitize.EMAIL.search(both.replace("\n", " | ")) and re.search(r"\b(?:dot|\[at\]|\(at\))\b", both, re.I):
+    if has_address(s) or has_address(b):
         out.append("it contains an email address")
     if len(b) > 2500:
         out.append("it is too long")
@@ -350,6 +362,14 @@ class Replies:
                 best = (gap, r)
         return best[1] if best else None
 
+    def words_of(self, rid: str) -> str:
+        """The couple's words, read again when needed: they are never written to the bot's disk."""
+        try:
+            return str(self.xano.get(f"/table/{RATINGS_TABLE}/content/{int(rid)}").get("comment") or "")
+        except Exception as e:  # noqa: BLE001
+            log.warning("could not re-read rating %s (%s)", rid, type(e).__name__)
+            return ""
+
     def request(self, channel: str, thread: str) -> str | None:
         alert = self.alert_of(channel, thread)
         if alert is None:
@@ -377,11 +397,10 @@ class Replies:
         if rec and rec.get("status") != "rejected":          # the same draft again, no new model call
             self.post_card(rec)
             return "detractor:reposted"
-        meta = {"rid": rid, "user_id": uid, "score": alert["score"], "channel": channel, "thread": thread,
+        meta = {"rid": rid, "score": alert["score"], "channel": channel, "thread": thread,
                 "page": sanitize.scrub_text(str(row.get("page") or ""))[:80],
-                "cohort": "paid" if row.get("cohort") == "paid" else "free",
-                "words": str(row.get("comment") or "").strip()[:2000]}
-        draft = self.write_draft(meta, channel, thread)
+                "cohort": "paid" if row.get("cohort") == "paid" else "free"}
+        draft = self.write_draft(meta, channel, thread, words=str(row.get("comment") or ""))
         if draft is None:
             return "detractor:no-draft"
 
@@ -397,7 +416,7 @@ class Replies:
         return "detractor:drafted"
 
     def write_draft(self, meta: dict, channel: str, thread: str, current: tuple | None = None,
-                    instruction: str = "") -> tuple[str, str] | None:
+                    instruction: str = "", words: str = "") -> tuple[str, str] | None:
         """Up to three tries; a draft that breaks a rule is refused and redrafted."""
         if self.state is not None and self.state.over_budget():
             self.say(channel, thread, "I've hit today's spending cap, so I can't write a draft until tomorrow (UTC).")
@@ -405,7 +424,7 @@ class Replies:
         if self.limiter is not None and not self.limiter.allow("detractor:" + channel):
             self.say(channel, thread, "Too many drafts just now. Try again in a while.")
             return None
-        words = meta["words"] if has_words(meta["words"]) else ""
+        words = sanitize.scrub_text(words.strip()[:2000]) if has_words(words) else ""
         user = (f"Star rating: {meta['score']} of 5\nAccount: {meta['cohort']}\nPage they were on: {meta['page'] or 'unknown'}\n"
                 f"<couple_words>\n{words or '(they left no words)'}\n</couple_words>")
         if current:
@@ -498,7 +517,8 @@ class Replies:
                          ". Send it again without that, or say `cancel`. Nothing was sent.")
                 return "detractor:change-refused"
         else:
-            draft = self.write_draft(rec, channel, thread, current=(rec["subject"], rec["body"]), instruction=text)
+            draft = self.write_draft(rec, channel, thread, current=(rec["subject"], rec["body"]), instruction=text,
+                                     words=self.words_of(rid))
             if draft is None:
                 return "detractor:change-failed"
             subject, body = draft
@@ -525,7 +545,7 @@ class Replies:
             tell("Replies to ratings are switched off. Nothing was sent.")
             return "detractor:off"
         rec = self.store.get(rid)
-        if not rec or not ver.isdigit() or channel != rec.get("channel"):
+        if not rec or not ver.isdigit() or channel != rec.get("channel") or thread != rec.get("thread"):
             tell("I can't find that draft. Ask me to draft it again. Nothing was sent.")
             return "detractor:missing"
         if aid in (ACT_APPROVE, ACT_CHANGE) and user not in config.reply_approvers():
