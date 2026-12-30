@@ -78,13 +78,16 @@ unplaced: every condition, grouping or wish in the message that the fields above
 age, a value such as a budget amount or a wedding date, how many accounts existed on a date, "currently", "per user", a file of rows, "or" between fields). Never drop or \
 approximate one: list it. Unclear which consent, or which date a condition belongs to: list it.
 
+"now", "in total", "so far" and "do we have" are not conditions. "customers" means accounts that have paid. "how \
+many paid in <period>" is date_field paid; "sign-ups who paid in <period>" also means the date they paid.
+
 If a PREVIOUS FORM is given, this message follows it. When it refers back ("of them", "and ...", "what about ..."), \
 carry the previous filters and dates into the new form; for a share of them, put the previous filters in share_of."""
 
 # --- which messages are read at all (routing only: nothing here refuses) -------------------------------------------
 _CUE = re.compile(r"\b(?:how many|number of|count of|total number|head ?count|(?:share|percent(?:age)?|proportion|"
                   r"fraction) of|what (?:share|percent(?:age)?|proportion|fraction)|do we have any|are there any|"
-                  r"unique users)\b|%\s*of\b", re.I)
+                  r"unique users)\b|%\s*of\b|^\W*(?:please |pls |can you |could you )?count\b", re.I)
 _OTHERS = re.compile(r"\b(?:payments?|revenue|sales?|sell|sold|dollars|money|how much|pay rate|pay within|planner|"
                      r"assistant|questions?|ratings?|rated|stars?|nps|lookups?|requests?|save offer|tt\d\d|tests?|"
                      r"experiments?|venues?|vendors?|listings?|pdfs?|merg\w+|duplicates?|deploy\w*|publish\w*|brevo|"
@@ -414,7 +417,7 @@ def count(a: dict, users: list, pays: list, today: date) -> str:
             when += ", out of accounts from any date"
     else:
         head = f"*{n:,}* account{'' if n == 1 else 's'}."
-        what = "accounts that " + words(a["filters"]) if a["filters"] else "all accounts"
+        what = "accounts that " + words(a["filters"]) if a["filters"] else "accounts" if start else "all accounts"
     internal = ("team and test accounts INCLUDED" if a["include_internal"]
                 else f"team and test accounts left out ({left_out:,} matched)")
     source = "Xano users table" + (" and payment log" if pays else "")

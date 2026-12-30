@@ -422,5 +422,21 @@ def test_the_real_model_script_stops_at_the_cap(tmp_path):
     class Dear:
         def read_form(self, system, user, schema):
             calls.append(user)
-            return {"asks": []}, 0.9
-    assert R.run(["q1", "q2", "q3", "q4"], Dear(), out=lambda s: None) <= R.CAP_USD and len(calls) == 2
+            return {"asks": []}, 0.45
+    cases = [R.Case(f"how many users {i}", "alone") for i in range(4)]
+    assert R.run(cases, Dear(), out=lambda s: None)[0] <= R.CAP_USD and len(calls) == 2
+
+
+def test_the_form_call_uses_medium_effort(monkeypatch):
+    import llm
+    seen = {}
+
+    class Messages:
+        def create(self, **k):
+            seen.update(k)
+            return type("R", (), {"usage": {}, "stop_reason": "end_turn", "content": []})()
+    llm.Claude(type("C", (), {"messages": Messages()})()).read_form("s", "u", A.SCHEMA)
+    assert seen["output_config"]["effort"] == "medium" and seen["model"] == "claude-haiku-5-5"
+    monkeypatch.setenv("QA_ASK_EFFORT", "high")
+    llm.Claude(type("C", (), {"messages": Messages()})()).read_form("s", "u", A.SCHEMA)
+    assert seen["output_config"]["effort"] == "high"

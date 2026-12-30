@@ -227,14 +227,15 @@ Ready, not applied: `ready/couple_email_endpoint.xs`, `ready/brevo_stats_endpoin
 
 Off = the bot behaves as before, except contact protection below.
 
-On: a "how many / number of / share of" question about accounts or a Mixpanel event is read by the router's model into a
+On: a "how many / number of / share of" question about accounts or a Mixpanel event is read by the router's model
+(effort `QA_ASK_EFFORT`, default medium) into a
 fixed form (`ask.py`). The model sees no data and gives no number. Code checks the form against the allowed list and the
 words (dates, plans, places, numbers, filters, "not", "or", "per"), runs the read and states what was counted. Anything
 it can't place = no number. A plain sign-up count, payments and every other report are unchanged. "Just the number" or
 "summary" posts no file. Mixpanel needs `MIXPANEL_SA_USER` / `MIXPANEL_SA_SECRET`.
 
-`python ask_real_model.py --spend-approved` prints the real model's forms for a list of questions (hard cap $2; costs
-money, needs the owner's yes).
+`python ask_real_model.py --spend-approved` sends made-up questions to the real model and prints each form, what the
+bot would have done and whether that is right (hard cap $1 a run; costs money, needs the owner's yes).
 
 ## Contact protection - always on
 
