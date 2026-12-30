@@ -46,8 +46,11 @@ REQUEST = re.compile(r"\b(?:draft|write|compose|prepare)\b[^.?!\n]{0,80}\b(?:e-?
                      r"|\b(?:reply|respond) to (?:this|them|the (?:user|couple))\b"
                      r"|\bdraft (?:it|this) again\b|\bredraft\b|\bdraft a new one\b", re.I)
 
-RESTARTED = ("I was restarted while sending this. I don't know if it went: check hello@'s sent mail before approving "
-             "again. I have locked this one so it can't send twice: if it isn't there, answer them from hello@ by hand.")
+# A send through Brevo is not in hello@'s Sent mail: the copy arrives in its inbox.
+CHECK_COPY = ("check the hello@ inbox for the copy before approving again; if no copy is there, answer them from hello@ "
+              "by hand.")
+RESTARTED = ("I was restarted while sending this. I don't know if it went: " + CHECK_COPY +
+             " I have locked this one so it can't send twice.")
 
 # A draft belongs to the send mode it was written in ("made_in"): only a live draft may ever go to a couple.
 OLD_TEST_DRAFT = "This draft was made in test mode. Ask me to draft it again."
@@ -624,8 +627,8 @@ class Replies:
             return (f"A reply for this rating was already sent ({when_label(rec.get('at'))}, approved by "
                     f"{self.slack.user_name(rec.get('by'))}{', test address only' if rec.get('mode') == 'test' else ''}). "
                     "One email per rating.")
-        return ("A send for this rating was started and I don't know whether it went. Look for the copy at hello@. "
-                "I won't send it again.")
+        return ("A send for this rating was started and I don't know whether it went: " + CHECK_COPY +
+                " I won't send it again.")
 
     # --- start-up ---------------------------------------------------------------------------------------------
     def on_start(self) -> int:
@@ -809,9 +812,9 @@ class Replies:
         self.store.update(rid, lambda r: (dict(r, status="unknown"), None))
         if outcome == "already":
             self.say(cur["channel"], cur["thread"], "Xano shows a reply for this rating was already started, so nothing new "
-                     "was sent. Check hello@'s sent mail.")
+                     "was sent. " + CHECK_COPY[0].upper() + CHECK_COPY[1:])
             return "detractor:already-on-server"
         self.say(cur["channel"], cur["thread"],
-                 "I don't know whether that email went (no clear answer from the mail service). Look for the copy at hello@. "
-                 "I won't send it again.")
+                 "I don't know whether that email went (no clear answer from the mail service): " + CHECK_COPY +
+                 " I won't send it again.")
         return "detractor:unknown"
