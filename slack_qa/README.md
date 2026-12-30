@@ -222,3 +222,22 @@ test (split tests are not read before their date), record a call (card; REPLY_AP
 experiments engine), Mixpanel / Brevo results, email a couple (card; REPLY_APPROVERS; COUPLE_EMAIL_SEND=test|live,
 COUPLE_MAIL_URL / COUPLE_MAIL_SECRET), listing changes (cards say what they touch; no price or account writes).
 Ready, not applied: `ready/couple_email_endpoint.xs`, `ready/brevo_stats_endpoint.xs` (BREVO_STATS_URL / _SECRET).
+
+## Count and Mixpanel questions (2026-12-30) - `BOT_ASK=1`, default OFF
+
+Off = the bot behaves as before, except contact protection below.
+
+On: a "how many / number of / share of" question about accounts or a Mixpanel event is read by the router's model into a
+fixed form (`ask.py`). The model sees no data and gives no number. Code checks the form against the allowed list and the
+words (dates, plans, places, numbers, filters, "not", "or", "per"), runs the read and states what was counted. Anything
+it can't place = no number. A plain sign-up count, payments and every other report are unchanged. "Just the number" or
+"summary" posts no file. Mixpanel needs `MIXPANEL_SA_USER` / `MIXPANEL_SA_SECRET`.
+
+`python ask_real_model.py --spend-approved` prints the real model's forms for a list of questions (hard cap $2; costs
+money, needs the owner's yes).
+
+## Contact protection - always on
+
+No phone or email, as a column or inside text, in any file posted outside the owner's private chat with the bot
+(reports, exports, the listings file). It errs on the side of removing: some other long numbers in free text go too.
+It does not catch a number without an area code (555-0134) or one spelled in words.

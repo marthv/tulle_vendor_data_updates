@@ -69,6 +69,39 @@ def denied(col: str) -> bool:
     return c in DENY_EXACT or any(p in c for p in DENY_PARTS)
 
 
+# Contact details in files (always on; bot.post_file). Over-removes on purpose: a lost number beats a posted phone.
+_S = r"[-. _,/\u00a0\u2010-\u2015]"                    # separators people type inside a number
+_EXT = r"(?:\s*(?:ext\.?|extension|x|#)\s*\d{1,6})?"
+_CONTACT = re.compile(
+    r"(?:[\w.+-]+(?:\s?@\s?|%40)[\w-]+(?:\.[\w-]+)+"                                          # address
+    r"|\b[\w.+-]+\s*(?:\sat\s|\[at\]|\(at\))\s*[\w-]+\s*(?:\sdot\s|\[dot\]|\(dot\))\s*(?:com|net|org|edu|co)\b"
+    r"|(?:(?<![\w.])\+|(?<![\d.,:$+-])00(?=[1-9]))\d[\d _.\-/()]{6,18}\d" + _EXT +                  # + or 00 numbers
+    rf"|(?<!\d)(?<!\d\.)(?:1{_S}?)?(?:\(\d{{3}}\)|\d{{3}}){_S}{{0,3}}\d{{3}}{_S}{{0,3}}\d{{2}}{_S}?\d{{2}}(?!\d){_EXT}"   # US
+    r"|(?<![\d.,:$/-])\(?0(?!\.)(?:[ _.\-()]{0,2}\d){8,11}(?!\d)" + _EXT +                          # 0... national
+    r"|(?<![\d$])[6-9]\d{4}[ _-]\d{5}(?!\d)"                                                       # 5 + 5 mobile
+    r"|(?<!\d)(?:\d[ _.\-]){9,14}\d(?!\d))", re.I)                                                  # digit by digit
+_CONTACT_COL = re.compile(r"(?:e-?mail|phone)(?!.*(?:_at$|opt_in))", re.I)
+
+
+def without_contacts(text: str) -> str:
+    """Text with any address or phone number in it blanked."""
+    return _CONTACT.sub("[removed]", text)
+
+
+def csv_without_contacts(data: bytes) -> tuple[bytes, list[str]]:
+    """(the CSV with no phone or email column and none inside a cell, the columns dropped). Unchanged if nothing to do."""
+    rows = list(csv.reader(io.StringIO(data.decode("utf-8"), newline="")))
+    if not rows:
+        return data, []
+    keep = [i for i, c in enumerate(rows[0]) if not _CONTACT_COL.search(c)]
+    out = [[rows[0][i] for i in keep]] + [[without_contacts(r[i]) for i in keep if i < len(r)] for r in rows[1:]]
+    if out == rows:
+        return data, []
+    buf = io.StringIO()
+    csv.writer(buf).writerows(out)
+    return buf.getvalue().encode("utf-8"), [c for i, c in enumerate(rows[0]) if i not in keep]
+
+
 def safe_columns(cols) -> list[str]:
     return [c for c in cols if not denied(c)]
 

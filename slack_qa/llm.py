@@ -440,6 +440,12 @@ def person_names(claude: "Claude", text: str) -> tuple[dict, float]:
     return _structured(claude, NAMES_SYSTEM, f"<message>\n{text}\n</message>", NAMES_SCHEMA, max_tokens=600)
 
 
+def read_form(claude: "Claude", system: str, user: str, schema: dict) -> tuple[dict, float]:
+    """A count or Mixpanel question as a fixed form (ask.py). The router's model; it sees no data."""
+    return _structured(claude, system, user, schema, max_tokens=1500)
+
+
+Claude.read_form = read_form
 Claude.person_names = person_names
 Claude.propose_fix = propose_fix
 Claude.rollup_items = rollup_items

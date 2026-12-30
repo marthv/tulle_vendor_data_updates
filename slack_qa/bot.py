@@ -172,6 +172,7 @@ class Bot:
         self._detractor = None
         self._emails = None
         self._pdf_index = None
+        self.mixpanel = None                  # tests set a stubbed mixpanel_ro.Client
         self._dm_seen: list = []              # (channel, ts) of DM commands already handled (BOT_DM_COMMANDS)
         self._dm_lock = threading.Lock()
         self._typed = threading.local()     # per-message privacy guard (privacy.py)
@@ -293,6 +294,11 @@ class Bot:
             self.post(channel, f'Removed rule {gone["id"]}: "{gone["text"]}"' if gone else
                       f"There's no rule {fm.group(1)}. `@Tulle Bot rules` lists them.", reply_ts, footer=False)
             return "command:forget"
+        if config.bot_ask():                  # BOT_ASK=1: count and Mixpanel questions (ask.py)
+            import ask
+            out = ask.handle(self, question, ev)
+            if out is not None:
+                return out
         if config.bot_open():
             import open_asks
             out = open_asks.route(self, question, ev)
@@ -1184,12 +1190,38 @@ class Bot:
             self.slack.post_message(channel, comment, thread_ts=reply_ts)
             return f"report:{name}:empty"
         fname = f"tulle_{name}_{params.get('start_date', 'all')}_{params.get('end_date', today)}.csv"
-        up = self.slack.upload_file(channel, reply_ts, fname, rep.csv_bytes(), title=fname, comment=comment)
+        if self.no_file_asked(question):
+            self.slack.post_message(channel, comment, thread_ts=reply_ts)
+            return f"report:{name}"
+        up = self.post_file(ev, fname, rep.csv_bytes(), comment)
         if not up.get("ok"):
             self.slack.post_message(channel, comment + f"\n(CSV upload failed: {up.get('error')} - the app may "
                                     "need the files:write scope.)", thread_ts=reply_ts)
             return f"report:{name}:upload-failed"
         return f"report:{name}"
+
+    # --- files (every file the bot posts goes through post_file) ----------------------------------------------------
+    def post_file(self, ev: dict, fname: str, data: bytes, comment: str) -> dict:
+        """Outside the owner's own private chat: no phone or email, as a column or inside text (always on)."""
+        import reports
+        channel = ev["channel"]
+        reply_ts = ev.get("thread_ts") or ev.get("ts")
+        if not (config.is_dm(channel) and ev.get("user") == config.owner_user_id()):
+            data, dropped = reports.csv_without_contacts(data)
+            comment = reports.without_contacts(comment)
+            if dropped:
+                comment += "\nLeft out phone and email columns: contact details only go in the owner's private chat."
+                if not data.strip():
+                    return self.slack.post_message(channel, comment + " Nothing else was asked for, so no file.",
+                                                   thread_ts=reply_ts)
+        return self.slack.upload_file(channel, reply_ts, fname, data, title=fname, comment=comment)
+
+    @staticmethod
+    def no_file_asked(question: str) -> bool:
+        if not config.bot_ask():
+            return False
+        import ask
+        return bool(ask.NOFILE.search(question))
 
     # --- listings: venues, pricing PDFs, price on file, typical venue fee (listings.py, spec 2026-12-27) -------
     def cannot_count(self, why: str, ev: dict) -> str:
@@ -1259,12 +1291,11 @@ class Bot:
                 timer.cancel()
         self.state.add_report()      # a refusal costs nothing and doesn't use up a report
         # a file only when the reply itself doesn't hold everything
-        if res.rows and (req["by"] or len(res.rows) > listings.MAX_NAMES):
+        if res.rows and (req["by"] or len(res.rows) > listings.MAX_NAMES) and not self.no_file_asked(question):
             today = time.strftime("%Y-%m-%d", time.gmtime())
             fname = f"tulle_listings_{req['metric']}_{today}.csv"
             comment = "_Tulle Bot (automated):_ " + scrub_output(self.safe(res.text, built=True))
-            up = self.slack.upload_file(channel, reply_ts, fname, listings.csv_bytes(res), title=fname,
-                                        comment=comment)
+            up = self.post_file(ev, fname, listings.csv_bytes(res), comment)
             if up.get("ok"):
                 return f"listings:{req['metric']}"
             self.post(channel, res.text + f"\n(The file upload failed: {up.get('error')}.)", reply_ts, footer=False,
