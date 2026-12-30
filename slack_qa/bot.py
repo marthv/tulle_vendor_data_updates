@@ -1081,7 +1081,7 @@ class Bot:
             fa.mark(pr, ev["user"])
         p = self.store.create(pr["kind"], pr["title"], pr["what"], pr["why"], pr["next_steps"], pr["payload"],
                               source=f"mention:{channel}:{ev.get('ts')}",
-                              touches=self._touches(pr))
+                              touches=self._touches(pr, hits[0]))
         res = post_proposal(self.slack, self.store, channel, p, thread_ts=reply_ts)
         log.info("vendor action %s proposed by %s: %s", pr["kind"], ev.get("user"), pr["title"])
         if direct and res.get("ok"):
@@ -1089,11 +1089,11 @@ class Bot:
         return f"vendor:{pr['kind']}:proposed" + ("" if res.get("ok") else f":post-failed:{res.get('error')}")
 
     @staticmethod
-    def _touches(pr: dict) -> str:
+    def _touches(pr: dict, listing: dict) -> str:
         if not config.bot_open():
             return ""
         import open_asks
-        return open_asks.touches(pr["kind"], pr["payload"])
+        return open_asks.touches(pr["kind"], pr["payload"], listing)
 
     # --- feedback -> standing rule -------------------------------------------------------------------------
     def learn(self, question: str, ev: dict) -> str | None:

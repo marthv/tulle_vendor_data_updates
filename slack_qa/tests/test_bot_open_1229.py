@@ -290,7 +290,7 @@ def test_user_change_is_not_written():
 def test_listing_change_says_what_it_touches():
     t = open_asks.touches("visibility", {"vendor_id": "V12", "action": "hide"})
     assert "search" in t and "Undo" in t
-    assert "percentile" in open_asks.touches("vendor_edit", {"vendor_id": "V12", "field": "State"})
+    assert "percentile" in open_asks.touches("vendor_edit", {"vendor_id": "V12", "field": "State"}, {"Category": "Venue"})
 
 
 def test_listing_requests_still_reach_their_own_path():
@@ -325,3 +325,140 @@ def test_whole_path_once_through_the_app_events(monkeypatch):
         p = m(text, user=OWNER, channel=CH)
         assert b.handle(p) == want, text
     assert "I only cover" not in s.said() and COUPLE not in s.said()
+
+
+# --- fixes after the independent check (2026-12-30) -------------------------------------------------------------
+def route(text, slack=None):
+    return open_asks.route(make(slack or Slack()), text, {"channel": CH, "ts": "1.1", "user": OWNER})
+
+
+# (request, what the gate must do; None = left to the existing paths). The check named these misses; the rest of its 18
+# were not written in its file, so the others here are this builder's.
+PROBES = [
+    ("did we change the venue fee on V123 to 9000 last week?", None),
+    ("when did we set the price to $60?", None),
+    ("shoot user 34819 an email about their rating", "email:drafted"),
+    ("look up user 34819 and draft them an email about their venue search", "lookup:ok+email:drafted"),
+    ("how is the price test doing and hide V123", "open:test-report+second-not-done"),
+    ("give me the user signups this week", None),
+    ("can you update me on user signups", None),
+    ("update the price test review date to 2027", None),
+    ("write a note for the team on what changed today", None),
+    ("look up user 34819", "lookup:ok"),
+    ("how is the price test doing?", "open:test-report"),
+    ("what tests are running?", "open:test-list"),
+    ("call the sign-up consent test: keep running", "open:call-card"),
+    ("how did the last Brevo campaigns do", "open:brevo-missing"),
+    ("draft an email to user 34819 about their report", "email:drafted"),
+    ("change V123 price to $500", "open:price-refused"),
+    ("hide V123 venue asked to be removed", None),
+    ("how many venues in Texas have a pricing PDF?", None),
+]
+
+
+@pytest.mark.parametrize("text,want", PROBES)
+def test_probe(text, want):
+    assert route(text) == want
+
+
+def test_existing_reports_are_not_taken():
+    for text in ("show me the user signups this week", "how many sign-ups since nov 1 and how many paid",
+                 "how many payments since dec 1 and how much", "pull the planner usage for the last 7 days",
+                 "give me the users export", "what's our revenue this week", "give me the nps ratings for december",
+                 "how are the ad campaigns doing", "make it shorter", "set V123 seated capacity to 180",
+                 "change V123 description to Saturday fee is $9,000", "can you update me on payments",
+                 "what did we change for free user accounts last week?"):
+        assert route(text) is None, text
+
+
+def test_price_wordings_get_the_price_reply():
+    for text in ("bump V123's Saturday fee to 9000, no document", "drop V123 fee by 500", "raise V123 to 9000",
+                 "edit V123 pricing to 9000", "make V123 $9000", "V123's venue fee should be 9000", "make it $9,000",
+                 "put it at 9000", "can you raise the venue fee to $12,000"):
+        s = Slack()
+        assert route(text, s) == "open:price-refused", text
+        assert "source document" in s.said() and not buttons(s)
+
+
+def test_second_part_is_never_dropped_silently():
+    s = Slack()
+    assert route("how is the price test doing and hide V123", s).endswith("second-not-done")
+    assert "Not done" in s.said() and "hide V123" in s.said()
+    s = Slack()
+    assert route("look up user 34819 and draft them an email about their search", s) == "lookup:ok+email:drafted"
+    assert "Account 34819" in s.said() and buttons(s)
+
+
+def test_touches_says_only_what_is_true():
+    venue = open_asks.touches("visibility", {"vendor_id": "V1", "action": "hide"}, {"Category": "Venue"})
+    assert "no change: the venue averaging functions" in venue and "move at the next nightly" not in venue
+    photo = open_asks.touches("visibility", {"vendor_id": "V2", "action": "hide"}, {"Category": "Photography"})
+    assert "not known for Photography" in photo
+    assert "groups on State, not this text" in open_asks.touches("vendor_edit", {"vendor_id": "V1", "field": "Address"}, {})
+
+
+def test_change_on_a_couple_email_has_no_rating_context(monkeypatch):
+    s = Slack()
+    b = make(s)
+    seen = []
+
+    def draft(system, user, schema):
+        seen.append(system + "\n" + user)
+        return {"subject": "About your report", "body": BODY}, 0.001
+    b.claude.draft_reply = draft
+    assert ask(s, "draft an email to user 34819 about their report", bot=b) == "email:drafted"
+    ok = buttons(s)[0]
+    assert b.emails.click("tb_em_change", ok["value"], OWNER, CH, "1.2", "1798560100.000200") == "detractor:change-asked"
+    assert couple_email.on_thread_message(b.emails, {"type": "message", "channel": CH, "ts": "9.9", "user": OWNER,
+                                                     "thread_ts": "1798560100.000200", "text": "make it shorter"},
+                                          "UBOT") == "detractor:changed"
+    low = seen[-1].lower()
+    import re
+    assert "change_request" in low and not re.search(r"\brating\b|\bstars?\b|account: free", low), low
+
+
+def test_brevo_missing_figures_are_not_read():
+    out = open_asks.brevo_text({"from": "a", "to": "2026-12-29", "transactional": {"delivered": 5},
+                                "campaigns": [{"name": "c", "sent_on": "2026-12-10", "delivered": 100}]})
+    assert "opened not read" in out and "clicked not read" in out and "0%" not in out and "0.0%" not in out
+
+
+def test_payment_amount_missing_and_channel_mode():
+    class NoAmount(Xano):
+        def rows(self, t):
+            if t == 16:
+                return ([{"Client_Reference_ID": "34819", "Type": "Forever", "Time_of_Payment": 1797000000000}], False)
+            return super().rows(t)
+    assert "(amount not read)" in open_asks.user_report(NoAmount(), 34819, {}) and "$0" not in open_asks.user_report(NoAmount(), 34819, {})
+    public = open_asks.user_report(Xano(), 34819, {}, money=False)
+    assert "Forever on" in public and "$" not in public
+
+
+def test_channel_mode_posts_no_amount(monkeypatch):
+    monkeypatch.setenv("LOOKUP_REPLY", "channel")
+    s = Slack()
+    assert route("look up user 34819", s) == "lookup:ok"
+    assert "Forever on" in s.said() and "$" not in s.said()
+
+
+def test_send_off_names_the_right_switch_and_rating_notice_is_as_before():
+    s = Slack()
+    b = make(s)
+    assert ask(s, "draft an email to user 34819 about their report", bot=b) == "email:drafted"
+    ok = buttons(s)[0]
+    assert b.emails.click("tb_em_approve", ok["value"], OWNER, CH, "1.2", "1798560100.000200") == "detractor:send-off"
+    assert "COUPLE_EMAIL_SEND" in s.whispers[-1]["text"] and "DETRACTOR" not in s.whispers[-1]["text"]
+    import detractor
+    assert detractor.Replies(s).notice({}) == "Draft reply to a low rating"
+
+
+def test_hide_card_through_the_bot_carries_what_it_touches():
+    s = Slack()
+    b = make(s)
+    rows = [{"Vendor_ID": "V123", "Name": "Some Venue", "Category": "Venue", "id": 1}]
+    b._feedback = type("W", (), {"directory": type("D", (), {"resolve": lambda self, v: rows,
+                                                            "rows": lambda self: rows,
+                                                            "fresh": lambda self: True})()})()
+    assert ask(s, "hide V123 venue asked to be removed", bot=b) == "vendor:visibility:proposed"
+    shown = json.dumps(s.posts)
+    assert "What it touches" in shown and "no change: the venue averaging functions" in shown

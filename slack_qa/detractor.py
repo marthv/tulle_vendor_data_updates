@@ -421,6 +421,7 @@ class Replies:
     # couple_email.py reuses this class for other emails: these name what it changes.
     ACTS = (ACT_APPROVE, ACT_CHANGE, ACT_REJECT)
     TAG = "dr"
+    SEND_SWITCH = "DETRACTOR_REPLY_SEND"
 
     def mode(self) -> str:
         return config.detractor_send_mode()
@@ -459,6 +460,9 @@ class Replies:
 
     def say(self, channel: str, thread: str, text: str) -> None:
         self.slack.post_message(channel, text, thread_ts=thread, sanitize=True)
+
+    def notice(self, rec: dict) -> str:
+        return "Draft reply to a low rating"
 
     # --- messages ---------------------------------------------------------------------------------------------
     def on_message(self, ev: dict, bot_uid: str | None) -> str | None:
@@ -672,7 +676,7 @@ class Replies:
     def post_card(self, rec: dict) -> dict:
         # verbatim: the email scrubber reads "looking at venues. Thanks" as an address, and what is shown must be
         # exactly what is sent. check_draft has already refused any address in the subject and body.
-        return self.slack.post_verbatim_blocks(rec["channel"], self.title(rec), self.blocks(rec),
+        return self.slack.post_verbatim_blocks(rec["channel"], self.notice(rec), self.blocks(rec),
                                                thread_ts=rec["thread"])
 
     def _done(self, rec: dict) -> bool:
@@ -812,7 +816,7 @@ class Replies:
     def _approve(self, rec: dict, user: str, msg_ts: str, tell) -> str:
         mode = self.mode()
         if not mode:
-            tell("Sending is switched off (DETRACTOR_REPLY_SEND is not test or live). Nothing was sent.")
+            tell(f"Sending is switched off ({self.SEND_SWITCH} is not test or live). Nothing was sent.")
             return "detractor:send-off"
         if not self.sender.configured():
             tell("The mail link to Xano isn't set up yet. Nothing was sent.")

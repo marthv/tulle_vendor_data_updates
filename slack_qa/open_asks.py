@@ -25,6 +25,7 @@ import customer_lookup as cl
 import engine as eng
 import knowledge
 import reports
+import vendor_actions as va
 from cards import esc
 
 log = logging.getLogger("slack_qa.open")
@@ -46,19 +47,46 @@ HELP = ("I'm Tulle Bot (automated). Ask me to:\n"
         "Nothing changes or sends until someone on the list presses Approve.")
 
 # --- what is being asked ---------------------------------------------------------------------------------------
-# an instruction, not a question about the past: the verb comes first (after "can you" / "please" / a comma)
+# The gate claims a message only when it is clearly one of the six kinds; everything else goes on unchanged.
+# An instruction, not a question about the past: the verb comes first (after "can you" / "please" / a comma).
 DO = r"(?:^|[,:]\s*)(?:(?:can|could|would|will)\s+you\s+)?(?:please\s+|pls\s+)?"
-PRICE_CHANGE = re.compile(r"\b(?:change|set|update|fix|correct|raise|lower)\b.{0,80}?\b(?:price|pricing|fee|rate|minimum|"
-                          r"per[- ](?:person|guest))s?\b.{0,80}?(?:\bto\b|=)\s*\$?\d", re.I | re.S)
-USER_CHANGE = re.compile(DO + r"(?:change|set|update|fix|correct|give|reset|extend|upgrade|delete|remove)\b(?:.{0,160}?\b(?:account|"
-                         r"user|couple)(?:'s)?\b|.{0,100}?\bbudget\b.{0,40}?\$?\d)", re.I | re.S)
-EMAIL_ASK = re.compile(DO + r"(?:draft|write|compose|prepare|send|e-?mail (?=user\b|this (?:user|couple)|the couple))"
-                       r"[^?!\n]{0,90}?\b(?:e-?mail|reply|response|message|note|user|couple)\b", re.I)
-NOT_A_COUPLE = re.compile(r"\bto\s+(?:the\s+|our\s+)?(?:venues?|vendors?|team|des|kate)\b", re.I)
+ASKS_ABOUT = re.compile(r"^\s*(?:when|did|do|does|why|have|has|had|was|were|is|are|who|how|what|which|where)\b", re.I)
+# data questions the report and listing paths already answer
+DATA = re.compile(r"\b(?:sign-?ups?|payments?|revenue|how many|count of|number of|export|csv|spreadsheet|download|"
+                  r"venue (?:requests?|lookups?)|planner usage|nps|table \d+)\b", re.I)
+COUNTING = re.compile(r"\b(?:how many|count of|number of|export|csv|spreadsheet|download)\b", re.I)
+
+AMT = (r"(?:\$\s?\d[\d,.]*k?\b|\b\d{1,3}(?:,\d{3})+\b|\b\d{2,6}k?\b)"
+       r"(?!\s*(?:words?|characters?|guests?|people|seats?|days?|%))")
+MONEY_WORD = r"\b(?:prices?|pricing|fees?|rates?|minimum|per[- ](?:person|guest))\b"
+MOVE = r"(?:change|set|update|fix|correct|edit|make|put|raise|lower|bump|drop|increase|decrease|reduce)\b"
+PRICE_CHANGE = re.compile(
+    DO + MOVE + r".{0,80}?" + MONEY_WORD + r".{0,60}?(?:\b(?:to|at|by)\b|=)\s*" + AMT
+    + "|" + DO + r"(?:raise|lower|bump|drop|increase|decrease|reduce)\b.{0,40}?\bV\d+\b.{0,60}?\b(?:to|by)\b\s*" + AMT
+    + "|" + DO + r"(?:make|put)\s+(?:it|V\d+)\s+(?:(?:to|at)\s+)?(?:\$\s?\d|(?<=at )\d{3})"
+    + "|" + DO + r"(?:make|put)\s+it\s+(?:to|at)\s+" + AMT
+    + "|" + r"\bV\d+(?:'s|’s)?\b.{0,40}?" + MONEY_WORD + r".{0,30}?\b(?:should be|is now|needs to be)\b\s*" + AMT,
+    re.I | re.S)
+ABOUT_A_TEST = re.compile(r"\b(?:tests?|experiments?|review date)\b", re.I)
+ACCOUNT_REF = (r"(?:\b(?:user|couple|customer|account)\s*(?:id\s*)?#?\d+\b|\b(?:this|that|my)\s+(?:user|couple|customer|account)\b"
+               r"|\baccount\b\s*(?:for\s+)?\S*@\S+|\b(?:user|couple|customer)'s\s+(?:account|plan|budget|access)\b)")
+USER_CHANGE = re.compile(
+    DO + r"(?:change|set|update|fix|correct|give|reset|extend|upgrade|delete|remove)\b"
+    r"(?:.{0,160}?" + ACCOUNT_REF + r"|.{0,100}?\bbudget\b.{0,40}?\$\s?\d)", re.I | re.S)
+EMAIL_ASK = re.compile(
+    DO + r"(?:(?:draft|write|compose|prepare|send|shoot)\b[^?!\n]{0,90}?\b(?:e-?mail|reply|response|message|note)\b"
+    r"|e-?mail\s+(?:user\b|this (?:user|couple)|the couple|them\b))", re.I)
+COUPLE_REF = re.compile(r"\b(?:user|couple|customer)\b|\bthem\b|\bher\b|\bhim\b|@", re.I)
+NOT_A_COUPLE = re.compile(r"\bto\s+(?:the\s+|our\s+|a\s+)?(?:venues?|vendors?|team|des|kate)\b", re.I)
+# a second thing asked for in the same message
+SECOND = re.compile(r"\s*(?:,\s*)?\b(?:and then|and also|and|then)\b\s+(?=(?:please\s+)?(?:(?:draft|write|send|shoot)\s+"
+                    r"(?:them|him|her|this|the|user|an?)\b|e-?mail\s+(?:them|him|her|user)\b|(?:hide|unhide)\s+V\d|merge\s+\S|"
+                    r"change\s+V\d|call\s+(?:the|it)\b|look\s*up\b|how\s+(?:is|are)\b))", re.I)
 UID = re.compile(r"\b(?:user|couple|customer|account)\s*(?:id\s*)?#?(\d{1,7})\b", re.I)
 EMAIL = re.compile(r"[\w.+-]+@[\w-]+(?:\.[\w-]+)+")
 USER_ASK = re.compile(r"\b(?:look\s*up|lookup|who is|pull up|tell me about|what (?:has|did|does|is)|show me|check)\b.{0,60}?"
-                      r"(?:\b(?:this|that|the) (?:user|couple|customer|account)\b|\b(?:user|couple|customer|account)\s*(?:id\s*)?#?\d)"
+                      r"(?:\b(?:this|that) (?:user|couple|customer|account)\b|\bthe (?:user|couple|customer|account)\b(?=\s*(?:[?.!,]|$|and\b))"
+                      r"|\b(?:user|couple|customer|account)\s*(?:id\s*)?#?\d)"
                       r"|\b(?:look\s*up|lookup|pull up)\b.{0,40}?@|\bactivity (?:for|of)\b.{0,20}?\b(?:user|account)\b", re.I)
 CALL = re.compile(r"^\s*(?:please\s+)?(?:record (?:the |my )?call(?: on)?|call)\s+(?:it on\s+)?(?P<name>.+?)\s*[:,\-–]\s*"
                   r"(?P<call>keep running|keep it running|let it run|keep|ship|stop|revert|shelve|inconclusive)\s*[.!]?\s*$", re.I)
@@ -70,50 +98,75 @@ STATUS_OF = {"ship": "shipped", "revert": "reverted", "shelve": "shelved", "inco
 TEST_LIST = re.compile(r"\b(?:what|which|list)\b.{0,30}\b(?:tests?|experiments?)\b.{0,30}\b(?:running|live|on|open)\b"
                        r"|\b(?:running|live|current) (?:tests|experiments)\b", re.I)
 TEST_ONE = re.compile(r"\b(?:tests?|experiments?|a/b|EXP-\d{4})\b", re.I)
-TEST_ASK = re.compile(r"\b(?:how|status|update|results?|doing|report|where|when|due|read|verdict)\b", re.I)
-PULL = re.compile(r"\b(?P<src>mix\s*panel|brevo)\b|\b(?:e-?mail )?(?P<camp>campaigns?|automations?)\b.{0,50}?\b(?:results?|doing|"
-                  r"perform\w*|do)\b|\bhow (?:did|are|is)\b.{0,50}?\b(?:campaigns?|automations?)\b", re.I)
+TEST_ASK = re.compile(r"\b(?:how|status|update (?:me )?on|results?|doing|report|where|when|due|read|verdict)\b", re.I)
+PULL = re.compile(r"\b(?P<src>mix\s*panel|brevo)\b|\b(?:e-?mail (?:campaigns?|automations?)|automations?)\b"
+                  r".{0,50}?\b(?:results?|doing|perform\w*|do)\b|\bhow (?:did|are|is)\b.{0,50}?\b(?:e-?mail campaigns?|automations?)\b",
+                  re.I)
+PULL_ASK = re.compile(r"\b(?:pull|show|get|give|sum|summari[sz]e|results?|how|numbers|stats|funnel|assess)\b", re.I)
 VENUE_NEWS = re.compile(DO + r"(?:add|upload|create)\b.{0,60}?\b(?:venue|vendor|listing|pdf|pricing (?:guide|sheet))\b"
                         r"|\b(?:sent|sends|has|released|published)\b.{0,30}?\bnew\b.{0,20}?\b(?:pricing|price list|brochure)\b", re.I | re.S)
 
 
 def route(bot, question: str, ev: dict) -> str | None:
+    """One thing claimed = do it. Two things asked: both for a look up plus an email, else the first, and say so."""
     q = " ".join((question or "").split())
-    channel = ev["channel"]
-    reply_ts = ev.get("thread_ts") or ev.get("ts")
+    parts = SECOND.split(q, maxsplit=1)
+    if len(parts) == 1:
+        return _claim(bot, q, q, ev)
+    first, rest = parts[0].strip(" ,;."), parts[1].strip()
+    out = _claim(bot, first, q, ev)
+    if out is None:
+        return None                              # the first thing belongs to an existing path: leave the whole message
+    if out.startswith("lookup:ok") and EMAIL_ASK.search(rest):
+        return out + "+" + (email_ask(bot, q, ev, _sayer(bot, ev)) or "open:email-not-done")
+    bot.post(ev["channel"], f"Not done: the second part, \"{rest[:200]}\". Send it as its own message and I'll take it.",
+             ev.get("thread_ts") or ev.get("ts"), footer=False)
+    return out + "+second-not-done"
 
+
+def _sayer(bot, ev: dict):
     def say(text):
-        bot.post(channel, text, reply_ts, footer=False, built=True)
+        bot.post(ev["channel"], text, ev.get("thread_ts") or ev.get("ts"), footer=False, built=True)
+    return say
 
-    if PRICE_CHANGE.search(q):
+
+def _claim(bot, q: str, whole: str, ev: dict) -> str | None:
+    say = _sayer(bot, ev)
+    asking = bool(ASKS_ABOUT.match(q))
+    m = CALL.match(q) or MOVED.match(q)
+    if m:
+        return record_call(bot, m.group("name"), CALL_WORDS.get((m.groupdict().get("call") or "shelve").lower()), ev, say)
+    edit = va.parse(q)
+    if edit and edit.get("kind") == "vendor_edit" and edit.get("field"):
+        return None                              # a listing edit the existing path makes a card for
+    if not asking and PRICE_CHANGE.search(q) and not ABOUT_A_TEST.search(q):
         vid = re.search(r"\bV\d{1,6}\b", q, re.I)
         say("I won't change a price couples see: I have no price write, and no price changes without the source "
             "document named. " + (f"Ask `PDFs for {vid.group(0).upper()}` to see what we hold. " if vid else
                                   "Give me the listing's V-number and I'll list the documents we hold. ") + "Nothing was changed.")
         return "open:price-refused"
-    m = CALL.match(q) or MOVED.match(q)
-    if m:
-        return record_call(bot, m.group("name"), CALL_WORDS.get((m.groupdict().get("call") or "shelve").lower()), ev, say)
-    if EMAIL_ASK.search(q):
-        out = email_ask(bot, question, ev, say)
-        if out is not None:
-            return out
-    if USER_CHANGE.search(q) and not re.search(r"\bV\d", q):
-        return user_change(bot, question, ev, say)
+    one_account = bool(re.search(ACCOUNT_REF, q, re.I))
+    src = PULL.search(q)
+    about_test = bool(TEST_ONE.search(q) and TEST_ASK.search(q) and not COUNTING.search(q))
+    if DATA.search(q) and not (one_account or about_test or (src and src.group("src")) or TEST_LIST.search(q)):
+        return None                              # sign-ups, payments, counts: the report and listing paths
+    if not asking and EMAIL_ASK.search(q) and (COUPLE_REF.search(q) or NOT_A_COUPLE.search(q) or target_of(bot, q, ev)[0]):
+        return email_ask(bot, whole if whole == q else q, ev, say)
+    if not asking and USER_CHANGE.search(q) and not re.search(r"\bV\d", q):
+        return user_change(bot, q, ev, say)
     if USER_ASK.search(q) and not cl.WHAT_SEE.match(cl._clean(q)):
-        return lookup(bot, question, ev)
-    if TEST_LIST.search(q):
+        return lookup(bot, q, ev)
+    if TEST_LIST.search(q) and not COUNTING.search(q):
         say(test_list(bot))
         return "open:test-list"
-    src = PULL.search(q)
-    if src and src.group("src"):
+    if src and src.group("src") and PULL_ASK.search(q) and not re.match(r"\s*(?:when|why|did)\b", q, re.I):
         return pull(src.group("src"), say)
-    if TEST_ONE.search(q) and TEST_ASK.search(q):
+    if about_test:
         hits = find_tests(bot, q)
         if hits:
             say("\n\n".join(test_report(bot, e) for e in hits[:2]))
             return "open:test-report"
-    if src:
+    if src and not src.group("src"):
         return pull("brevo", say)
     if VENUE_NEWS.search(q):
         return venue_news(bot, q, say)
@@ -417,7 +470,7 @@ def _day(ms) -> str:
         return str(ms)[:10]
 
 
-def user_report(xano, uid: int, snap: dict) -> str:
+def user_report(xano, uid: int, snap: dict, money: bool = True) -> str:
     u = snap.get("user") or {}
     row, pays, asked, rated, missed = None, None, None, None, []
 
@@ -445,9 +498,14 @@ def user_report(xano, uid: int, snap: dict) -> str:
             "expired": f"Expired {u.get('access_until', '')}", "free": "Free, never paid"}.get(tier, "not read")
     bought = ""
     if pays:
-        bought = "; bought " + ", ".join(f"{str(reports.plan_of(p.get('Type'))).capitalize()} ${float(p.get('Amount') or 0):,.0f} on "
-                                         f"{_day(p.get('Time_of_Payment'))}"
-                                         for p in sorted(pays, key=lambda p: p.get("Time_of_Payment") or 0)[-3:])
+        def paid(p):
+            try:
+                amount = f" ${float(p.get('Amount')):,.0f}"
+            except (TypeError, ValueError):
+                amount = " (amount not read)"
+            return (f"{str(reports.plan_of(p.get('Type'))).capitalize()}{amount if money else ''} on "
+                    f"{_day(p.get('Time_of_Payment'))}")
+        bought = "; bought " + ", ".join(paid(p) for p in sorted(pays, key=lambda p: p.get("Time_of_Payment") or 0)[-3:])
     elif pays == []:
         bought = "; no payment on file"
     lines.append(f"Plan: {plan}{bought}")
@@ -484,7 +542,7 @@ def lookup(bot, question: str, ev: dict) -> str:
     if not uid:
         tell(why)
         return "lookup:failed"
-    text = user_report(bot.xano, uid, snap)
+    text = user_report(bot.xano, uid, snap, money=not cl.public())
     if cl.public():
         bot.slack.post_message(channel, text, thread_ts=ev.get("thread_ts") or ev.get("ts"), sanitize=True)
     else:
@@ -547,28 +605,42 @@ def pull(src: str, say, post=None) -> str:
     return "open:brevo"
 
 
+def _fig(row: dict, key: str) -> int | None:
+    try:
+        return int(row[key])
+    except (KeyError, TypeError, ValueError):
+        return None
+
+
 def brevo_text(data: dict) -> str:
-    """At most six lines: the thing to look at first, then dated numbers."""
+    """At most six lines: the thing to look at first, then dated numbers. A missing figure is "not read"."""
     rows = []
     for c in data.get("campaigns") or []:
-        d = int(c.get("delivered") or 0)
-        if d > 0:
-            rows.append((100.0 * int(c.get("clicks") or 0) / d, 100.0 * int(c.get("opens") or 0) / d,
-                         str(c.get("name") or "?")[:60], str(c.get("sent_on") or "")[:10], d,
-                         100.0 * int(c.get("unsubscribed") or 0) / d))
-    t = data.get("transactional") or {}
+        d = _fig(c, "delivered")
+        if d == 0:
+            continue
+        rows.append({"name": esc(str(c.get("name") or "?")[:60]), "sent": str(c.get("sent_on") or "")[:10], "d": d,
+                     "opens": _fig(c, "opens"), "clicks": _fig(c, "clicks"), "left": _fig(c, "unsubscribed")})
+
+    def share(n, d, places):
+        return "not read" if n is None or not d else f"{100.0 * n / d:.{places}f}%"
     lines = []
-    if rows:
-        worst = min(rows)
-        lines.append(f"Look at first: \"{esc(worst[2])}\", the lowest clicks of the last {len(rows)} campaigns "
-                     f"({worst[0]:.1f}% of {worst[4]:,} delivered, sent {worst[3]}).")
-        for r in sorted(rows, key=lambda r: r[3], reverse=True)[:3]:
-            lines.append(f"• {r[3]} {esc(r[2])}: {r[4]:,} delivered, {r[1]:.0f}% opened, {r[0]:.1f}% clicked, {r[5]:.2f}% left")
-    else:
+    rated = [r for r in rows if r["d"] and r["clicks"] is not None]
+    if rated:
+        w = min(rated, key=lambda r: r["clicks"] / r["d"])
+        lines.append(f"Look at first: \"{w['name']}\", the lowest clicks of the last {len(rated)} campaigns with figures "
+                     f"({share(w['clicks'], w['d'], 1)} of {w['d']:,} delivered, sent {w['sent']}).")
+    for r in sorted(rows, key=lambda r: r["sent"], reverse=True)[:3]:
+        lines.append(f"• {r['sent']} {r['name']}: delivered {'not read' if r['d'] is None else format(r['d'], ',')}, "
+                     f"opened {share(r['opens'], r['d'], 0)}, clicked {share(r['clicks'], r['d'], 1)}, "
+                     f"left {share(r['left'], r['d'], 2)}")
+    if not rows:
         lines.append("No campaigns with delivered mail in the window.")
-    if t.get("delivered"):
-        lines.append(f"Automatic and one-off mail, {data.get('from')} to {data.get('to')}: {int(t['delivered']):,} delivered, "
-                     f"{int(t.get('uniqueClicks') or 0):,} clicked.")
+    t = data.get("transactional") or {}
+    if _fig(t, "delivered"):
+        clicked = _fig(t, "uniqueClicks")
+        lines.append(f"Automatic and one-off mail, {data.get('from')} to {data.get('to')}: {_fig(t, 'delivered'):,} delivered, "
+                     f"clicked {'not read' if clicked is None else format(clicked, ',')}.")
     lines.append(f"_Brevo via Xano, read {str(data.get('to') or '')}. Team and test sends are inside these totals._")
     return "\n".join(lines[:6])
 
@@ -582,25 +654,29 @@ def venue_news(bot, q: str, say) -> str:
 
 
 # --- what a listing change touches ------------------------------------------------------------------------------
-def touches(kind: str, payload: dict) -> str:
-    """For the card. From the code's own notes on who reads these fields; no couple count is measured."""
+def touches(kind: str, payload: dict, listing: dict | None = None) -> str:
+    """For the card. Only what the code shows, per listing type; anything else is "not known". No couple count."""
     vid = payload.get("vendor_id")
-    undo = "Undo button on this card after it applies."
+    cat = str((listing or {}).get("Category") or "").strip()
+    venue = cat.lower() == "venue"
+    undo = "• How many couples saved it: not counted.\n• Undo button on this card after it applies."
     if kind == "visibility":
         way = "leaves" if payload.get("action") == "hide" else "returns to"
-        return (f"• Couples: {vid} {way} search, the map and price filters, with its pricing documents and prices.\n"
-                "• Saved lists and comparisons that hold it; Assistant answers can lag up to 12 h.\n"
-                "• Market averages and percentiles for its area move at the next nightly run.\n"
-                f"• How many couples saved it: not counted. No email or test is changed.\n• {undo}")
+        market = ("no change: the venue averaging functions do not check whether a listing is hidden." if venue
+                  else f"not known for {cat or 'this listing type'}.")
+        return (f"• Couples: {vid} {way} search and the map. The listing is not deleted.\n"
+                f"• Market averages and percentiles: {market}\n"
+                f"• Its own page by direct link, saved lists, comparisons, Assistant answers, emails: not known.\n{undo}")
     field = payload.get("field") or ""
-    if field in ("State", "Address"):
-        reach = ("which state searches and filters list it, and which market its price is compared against "
-                 "(the percentile couples see can move). The map pin does not move.")
-    elif field == "Type":
-        reach = "which category it is searched and compared under, so which price parts its page shows."
-    elif field == "Max_Capacity_Seated":
-        reach = "guest-count filters and the capacity shown on its page."
+    if field == "State":
+        reach = ("which state lists it. Venue averages group on the State field, so the percentile couples see can move. "
+                 "The map pin does not move." if venue else
+                 f"which state lists it. Market comparison for {cat or 'this listing type'}: not known. The map pin does not move.")
+    elif field == "Address":
+        reach = "the address shown. The market comparison groups on State, not this text. The map pin does not move."
+    elif field in ("Type", "Max_Capacity_Seated"):
+        reach = "the value shown on the listing. Effect on search filters and on which prices show: not known."
     else:
-        reach = "the text shown on its card and page, and what the Assistant says about it (can lag up to 12 h)."
-    return (f"• Couples see: {reach}\n• Reads the same listing row (table 11): search, map, venue page, saved lists, Assistant.\n"
-            f"• No price figure, email or test is changed. How many couples saved it: not counted.\n• {undo}")
+        reach = "the text shown for the listing. Search and Assistant effects: not known."
+    return (f"• Couples see: {reach}\n• The price fields are not changed (a price typed into a text field would still show).\n"
+            f"{undo}")

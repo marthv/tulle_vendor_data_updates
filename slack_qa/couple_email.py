@@ -69,6 +69,7 @@ class _Sender:
 class Emails(Replies):
     ACTS = (ACT_EM_APPROVE, ACT_EM_CHANGE, ACT_EM_REJECT)
     TAG = "em"
+    SEND_SWITCH = "COUPLE_EMAIL_SEND"
 
     def __init__(self, slack, claude=None, state=None, limiter=None, store=None, sender=None):
         if store is None:
@@ -86,6 +87,14 @@ class Emails(Replies):
 
     def title(self, rec: dict) -> str:
         return f"Draft email to account {rec['uid']}"
+
+    def notice(self, rec: dict) -> str:
+        return self.title(rec)
+
+    def write_draft(self, meta: dict, channel: str, thread: str, current: tuple | None = None,
+                    instruction: str = "", words: str = "", name: str = "") -> tuple[str, str] | None:
+        """Change: the couple-email prompt, with no rating context at all."""
+        return self.write(meta, instruction, "", current=current)
 
     def words_of(self, rid: str) -> str:
         return ""
@@ -143,12 +152,17 @@ class Emails(Replies):
         self.post_card(rec)
         return "email:drafted"
 
-    def write(self, meta: dict, about: str, context: str) -> tuple[str, str] | None:
+    def write(self, meta: dict, about: str, context: str, current: tuple | None = None) -> tuple[str, str] | None:
         if self.state is not None and self.state.over_budget():
             self.say(meta["channel"], meta["thread"], "I've hit today's spending cap, so I can't write a draft until tomorrow (UTC).")
             return None
-        user = (f"<team_request>\n{sanitize.scrub_text(unslack(about))[:1000]}\n</team_request>\n"
-                f"<thread>\n{sanitize.scrub_text(unslack(context))[:2000] or '(nothing else)'}\n</thread>")
+        if current:
+            user = (f"<current_draft>\nSubject: {current[0]}\n\n{current[1]}\n</current_draft>\n"
+                    f"<change_request>\n{sanitize.scrub_text(about)[:1000]}\n</change_request>\n"
+                    "Rewrite the draft as asked, keeping every rule.")
+        else:
+            user = (f"<team_request>\n{sanitize.scrub_text(unslack(about))[:1000]}\n</team_request>\n"
+                    f"<thread>\n{sanitize.scrub_text(unslack(context))[:2000] or '(nothing else)'}\n</thread>")
         problems: list[str] = []
         for _ in range(3):
             ask = user + (f"\n\nYour last draft was refused because {'; '.join(problems)}. Write it again without that."
