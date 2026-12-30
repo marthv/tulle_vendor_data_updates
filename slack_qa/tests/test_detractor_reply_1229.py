@@ -73,7 +73,7 @@ class Xano:
         if path == f"/table/77/content/{self.row['id']}":
             return self.row
         if path == f"/table/1/content/{self.row['user_id']}":
-            return {"First_Name": self.first, "email": COUPLE}        # only the name may come out of this
+            return {"name": self.first and self.first + " lee", "email": COUPLE}        # only the name may come out of this
         raise AssertionError(path)
 
 

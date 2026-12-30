@@ -461,7 +461,7 @@ class Replies:
     def first_name_of(self, uid: int) -> str:
         """Only the first name is taken from the account row; nothing else is kept, logged or shown."""
         try:
-            return first_name(self.xano.get(f"/table/{USERS_TABLE}/content/{int(uid)}").get("First_Name"))
+            return first_name(self.xano.get(f"/table/{USERS_TABLE}/content/{int(uid)}").get("name"))
         except Exception as e:  # noqa: BLE001
             log.warning("could not read a first name (%s)", type(e).__name__)
             return ""
