@@ -85,3 +85,66 @@ def test_guard_failure_is_todays_word_list(monkeypatch):
     monkeypatch.setattr(guard_model, "_call", boom)
     marked, stats = guard_model.mark(["A sentence."])
     assert marked is None and not stats["ok"]
+
+
+def test_only_positive_records_are_stated():
+    blank = [{"outdoor_ceremony": False, "catering": "", "included_in_rental": []}]
+    for s in ("There's no outdoor ceremony space.", "You can bring an outside caterer.", "Its rental covers food and drink.",
+              "The package includes a ceremony.", "The spaces are all indoors."):
+        assert not value.supported(s, blank), s
+    assert value.supported("I don't have anything on an outdoor ceremony space.", blank)
+    assert value.supported("Catering is in-house, with no outside caterer.", [{"catering": "catering is in-house (no outside caterer)"}])
+
+
+def test_a_name_is_taken_only_in_full(monkeypatch):
+    rows = [{"vendor_id": "1", "name": "Bowery Barn", "state": "Wisconsin"}, {"vendor_id": "2", "name": "Bowery Hotel", "state": "New York"},
+            {"vendor_id": "3", "name": "Sunset Ranch", "state": "Hawaii"}, {"vendor_id": "4", "name": "Knotting Hills", "state": "Missouri"}]
+    monkeypatch.setattr(value, "_search", lambda token, term: rows)
+    ids = lambda q, states=(): [c["vendor_id"] for c in value.find_named("", q, states=states)]
+    assert ids("how much is The Bowery Hotel?") == ["2"]
+    assert ids("can we do a sunset ceremony?") == [] and ids("what does Knotting Hill Place cost?") == []
+    assert ids("how much is Bowery Hotel", ["Texas"]) == []
+
+
+def test_a_total_that_carries_a_verdict_is_said_plainly():
+    assert full_answers.plain_total("The $146,430 total is eye-watering.") == "The total is $146,430."
+    assert full_answers.plain_total("The total comes to $33,587, which is not much.") == "The total is $33,587."
+
+
+def test_a_tapped_prompt_is_answered_like_typed_only_with_the_page_switch(monkeypatch):
+    import app
+    user = {"id": 7, "forever_access_purchased": True}
+    monkeypatch.setattr(config, "FULL_ANSWERS", True)
+    full_answers.ENTRY.set("starter")
+    msgs = [{"role": "user", "content": "What does it include?"}]
+    assert app._answer_shape("refine", user, msgs, True, True) == ""
+    monkeypatch.setattr(config, "PAGE_SURFACE", True)
+    assert app._answer_shape("refine", user, msgs, True, True) == "short"
+    full_answers.ENTRY.set(None)
+
+
+def test_named_beats_compare_beats_page_and_old_compare_is_dropped(monkeypatch):
+    monkeypatch.setattr(config, "PAGE_SURFACE", True)
+    monkeypatch.setattr(value, "card_for", lambda v: {"vendor_id": v, "name": v})
+    value.set_page({"id": 1}, "venue", "V3", ["V1", "V2"])
+    assert value.page_cards([{"vendor_id": "V9"}]) == ([], "")
+    assert value.page_cards([])[1] == "compare"                                    # compare open now
+    value.settle([{"role": "assistant", "cards": [{"vendor_id": "V1"}, {"vendor_id": "V2"}]}])
+    cards, kind = value.page_cards([])
+    assert kind == "venue" and cards[0]["vendor_id"] == "V3"                        # the old pair is dropped
+    value.set_page({"id": 1}, "", "", [])
+
+
+def test_amounts_without_a_dollar_sign():
+    for s in ("4.5k", "Saturdays: 9500", "ninety-five hundred on Saturdays", "4,500 for the room", "95pp"):
+        assert value.amount_like(s), s
+    for s in ("It seats up to 200.", "The newest is for 2027.", "Built in 1920 with 22 ft ceilings."):
+        assert not value.amount_like(s), s
+
+
+def test_finding_comes_from_the_document_and_holds_no_amount():
+    found = value.findings("A", "Loft space. In-house bar service is required. Rental from 9500 is required.",
+                           [{"Additional_Fees": "Day of Coordinator", "Pricing_Year": "2027", "Guest_Min_Highest_Sat": 80}])
+    text = " ".join(s for _, s in found)
+    assert "bar service is required" in text and "Day of Coordinator" in text and "80 guests" in text and "9500" not in text
+    assert value.pick_finding("how small can we go, guests?", found).count("80 guests") == 1

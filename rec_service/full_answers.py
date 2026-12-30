@@ -330,6 +330,8 @@ def keep(sentence, allowed):
     if marked and sentence in marked and _mark_holds(sentence, marked[sentence]):     # the small model's mark: dropped; a total or "can't find" loses only the bad clause
         s = relabel(sentence)
         out = _salvage(s, allowed) if _protected(s) else ""
+        if marked[sentence] == "verdict" and _total(s) and (not out or out == s):
+            return plain_total(s)     # the judgement shares the clause with the total: the figure is said plainly
         if _protected(s) and (not out or (out == s and marked[sentence] == "pdf")):
             return s if not _bad(s, allowed) else out      # never-cut sentences stay
         return out
@@ -337,7 +339,36 @@ def keep(sentence, allowed):
     said = restate(s)
     if said and not judges(said) and not unknown_figure(said, allowed):
         return said
-    return _salvage(s, allowed) if _protected(s) else ""
+    out = _salvage(s, allowed) if _protected(s) else ""
+    if GUARD.get() and _total(s) and "$" not in out and not unknown_figure(s, allowed):
+        return plain_total(s)     # REC_GUARD_MODEL: a total is never cut
+    return out
+
+
+_AMT = r"\$\s?\d+(?:,\d{3})*(?:\.\d+)?(?:\s?[kK]\b)?"
+
+
+def plain_total(sentence):
+    """"The $146,430 total is eye-watering." -> "The total is $146,430." Only what the sentence states about the figure."""
+    s = str(sentence)
+    budget = re.search(r"budget[^$.]{0,20}(" + _AMT + r")|(" + _AMT + r")\s+(?:\w+\s+)?budget", s, re.I)
+    mine = budget and (budget.group(1) or budget.group(2))
+    figures = [f for f in re.findall(_AMT, s) if f != mine]
+    if not figures:
+        return ""
+    near = re.search(r"(?:total|comes? to|estimate\w*)\D{0,40}?(" + _AMT + r")|(" + _AMT + r")\D{0,20}?(?:total|estimate)", s, re.I)
+    fig = near and (near.group(1) or near.group(2))
+    fig = fig if fig and fig != mine else figures[0]
+    out = "The total is " + fig
+    g = re.search(r"\bfor (\d[\d,]*) guests\b", s, re.I)
+    if g:
+        out += " for %s guests" % g.group(1)
+    if re.search(r"\bbefore tax\b", s, re.I):
+        out += " before tax and gratuity"
+    if re.search(r"\bestimat", s, re.I):
+        out += ", an estimate"
+    out += "."
+    return ("Your budget: %s. " % mine + out) if mine else out
 
 
 _POINTS = re.compile(r"\b(?:the|its) (?:pricing )?PDF is the place\b", re.I)

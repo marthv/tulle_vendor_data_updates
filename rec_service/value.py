@@ -85,6 +85,24 @@ def page():
     return PAGE.get() or {}
 
 
+def settle(history):
+    """Comparison ids left over from earlier in the chat never outrank the venue page the couple is on now: on a venue page,
+    compare ids that leave that venue out AND were already shown in this chat are dropped."""
+    p = PAGE.get()
+    if not p or p.get("surface") != "venue" or not p.get("vendor_id") or len(p.get("compare_ids") or []) < 2:
+        return
+    here = card_for(p["vendor_id"])
+    shown = set()
+    for t in history or ():
+        shown.update(str(c.get("vendor_id")) for c in (t.get("cards") or []) + (t.get("more_cards") or []) if isinstance(c, dict))
+        if t.get("widgets"):
+            import compare
+            for w in t["widgets"]:
+                shown.update(str(v) for v in compare.vendor_ids_of(w))
+    if here and here.get("vendor_id") not in p["compare_ids"] and set(p["compare_ids"]) <= shown:
+        PAGE.set(dict(p, compare_ids=[]))
+
+
 def card_for(vid):
     """A card for a Vendor_ID or a WeWeb row id (digits)."""
     try:
@@ -99,11 +117,13 @@ def card_for(vid):
 def page_cards(named=()):
     """(cards the page points at, kind): "compare" | "venue" | "". A venue named in the message wins over the venue page."""
     p = page()
+    if named:
+        return [], ""      # a venue named in the question outranks compare and the page
     if len(p.get("compare_ids") or []) >= 2:
         cards = [c for c in _POOL.map(card_for, p["compare_ids"]) if c]
         if len(cards) >= 2:
             return cards, "compare"
-    if p.get("surface") == "venue" and p.get("vendor_id") and not named:
+    if p.get("surface") == "venue" and p.get("vendor_id"):
         c = card_for(p["vendor_id"])
         if c:
             return [c], "venue"
@@ -127,75 +147,156 @@ bring own food drink bar alcohol parking tax service charge ok okay thank pick p
 tour visit date dates hold open view room rooms style space spaces help plan planning first second third last
 afford affordable choose pick think know want got going married fall spring summer winter june july august september october
 have spend split work pay paying know look consider check ask asking should would could tell info compare""".split())
-_PLACE_BEFORE = re.compile(r"\b(?:in|near|around|outside of|outside)\s+$", re.I)
+# Words that are part of venue names: never treated as "just a word of the question".
+_TYPE_WORDS = set("""hotel house hall barn barns garden gardens library rooftop loft winery vineyard vineyards ballroom estate mansion
+restaurant place places room rooms space spaces club museum park beach lake river ocean farm farms ranch manor center centre inn
+resort waterfront greenhouse historic modern rustic industrial spot country city town grand""".split())
+_STOP |= set("""average typical usual lowest highest least priciest number dollars pay paying wallet splurge save saving figures little
+order friendly deposit percent plate""".split())
+_ORDINARY = _STOP - _TYPE_WORDS
+_JOINS = ("and", "on", "at", "by", "of", "the")     # a name may carry on past one of these ("... on the Ocean")
 
 
-def _chunks(text):
-    """Runs of words that could be a venue's name: what is left between the ordinary words of a question."""
-    words = re.findall(r"[A-Za-z0-9&'’.]+", str(text or ""))
-    out, run, start = [], [], 0
-    low = str(text or "")
-    pos = 0
-    for w in words + [""]:
-        at = low.find(w, pos) if w else len(low)
-        pos = at + len(w)
-        plain = lookup.norm(w)
-        ordinary = not w or not plain or all(t in _STOP for t in plain.split()) or plain.isdigit()
-        if not ordinary:
-            if not run:
-                start = at
-            run.append(w.strip("."))
+def _words(text):
+    return lookup.norm(text).split()
+
+
+def _terms(text):
+    """What to search for: the runs of words that are not ordinary question words, and the same without type words.
+    Retrieval only: a venue found this way still has to be named in FULL in the message."""
+    out, run = [], []
+    for w in _words(text) + [""]:
+        if w and w not in _ORDINARY and not w.isdigit():
+            run.append(w)
             continue
         if run:
-            phrase = " ".join(run)
-            if not _PLACE_BEFORE.search(low[:start]) and not lookup.state_of(phrase) and len(lookup.norm(phrase)) >= 4:
-                out.append(phrase)
+            for term in (" ".join(run), " ".join(x for x in run if x not in _TYPE_WORDS)):
+                if len(term) >= 4 and term not in out and not lookup.state_of(term):
+                    out.append(term)
             run = []
-    return out[:4]
+    return out[:6]
 
 
-def _resolve(token, phrase):
-    try:
-        found = xano.name_search(phrase, token)
-    except Exception:
-        return None
-    want = [t for t in lookup.norm(phrase).split() if t != "the"]
-    best, score = None, 0.0
-    for c in found[:12]:
-        name = lookup.norm(c.get("name")).split()
-        s = lookup.score(phrase, c.get("name"), v2=True)
-        holds = all(any(lookup.sim(w, n) >= 0.9 for n in name) or w in "".join(name) for w in want)
-        if len(want) == 1 and not phrase[:1].isupper() and [t for t in name if t not in lookup.GENERIC] != want:
-            continue        # "work" is not "Bell Works": one lower-case word must be the venue's whole name
-        if holds and s > score:
-            best, score = c, s
-    return best if score >= 0.75 else None
+def _name_words(name):
+    w = _words(name)
+    return w[1:] if w[:1] == ["the"] and len(w) > 1 else w
 
 
-def find_named(token, text, known=()):
-    """Cards of the venues this message names, in the order named (at most 3). known: cards already in the chat or saved."""
-    t = " %s " % lookup.norm(text)
-    hits = []
-    for c in known:
-        n = lookup.norm(c.get("name"))
-        short = " ".join(w for w in n.split() if w not in lookup.GENERIC)
-        for key in (n, short):
-            if len(key) >= 4 and " %s " % key in t:
-                hits.append((t.index(" %s " % key), c))
-                break
-    parts = [p for p in _chunks(text)
-             if not any(lookup.norm(p) in lookup.norm(c.get("name")) or lookup.norm(c.get("name")) in lookup.norm(p)
-                        for _, c in hits)]
-    for p, c in zip(parts, _POOL.map(lambda x: _resolve(token, x), parts)):
-        if c:
-            at = t.find(lookup.norm(p))
-            hits.append((at if at >= 0 else 999, c))
-    out, seen = [], set()
-    for _, c in sorted(hits, key=lambda x: x[0]):
-        if c.get("vendor_id") and c["vendor_id"] not in seen:
-            seen.add(c["vendor_id"])
-            out.append(c)
+def _spans(words, name):
+    n = len(name)
+    return [(i, i + n) for i in range(len(words) - n + 1) if words[i:i + n] == name]
+
+
+def _proper(text, word):
+    """The word is written as a name in the message: capitalised, and not just because it starts a sentence."""
+    for m in re.finditer(r"[A-Za-z0-9'’]+", str(text or "")):
+        if lookup.norm(m.group(0)) == word and m.group(0)[:1].isupper() and str(text)[:m.start()].strip()[-1:] not in ("", ".", "?", "!"):
+            return True
+    return False
+
+
+def _whole(words, span, starts):
+    """True when the words around the span cannot be more of the same name."""
+    i, j = span
+    if i and words[i - 1] == "the":
+        i -= 1
+    before = words[i - 1] if i else ""
+    if before and before not in _ORDINARY and not before.isdigit() and not any(e == i for _, e in starts):
+        return False
+    after = words[j] if j < len(words) else ""
+    if not after or after.isdigit() or any(s == j for s, _ in starts):
+        return True
+    if after in _JOINS:
+        k = j + 1
+        while k < len(words) and words[k] in ("the", "and", "of"):
+            k += 1
+        return k >= len(words) or words[k] in _ORDINARY or words[k].isdigit() or any(s in (j + 1, k) for s, _ in starts)
+    return after in ("in", "near") or after in _ORDINARY
+
+
+def said_states(text, states=()):
+    """The state the message names, else the couple's own."""
+    low = lookup.norm(text)
+    said = [s for s in sorted(lookup.US_STATES, key=len, reverse=True) if re.search(r"\b%s\b" % re.escape(s), low)]
+    named = [lookup.state_of(s) for s in said]
+    return [s for s in named if s] or [s for s in states or () if s and s != "Not Sure"]
+
+
+def states_of(user):
+    loc = (user or {}).get("Wedding_Location_Updated") or []
+    return [loc] if isinstance(loc, str) else list(loc)
+
+
+def find_named(token, text, known=(), states=()):
+    """Cards of the venues this message names IN FULL, in the order named (at most 3). A name is taken only when exactly one
+    venue carries it where the couple is looking; no word is ever dropped from a name to make it match. known: cards already
+    in the chat or saved. states: the couple's own; a state named in the message wins."""
+    words = _words(text)
+    where = said_states(text, states)
+    found = list(known)
+    for r in _POOL.map(lambda t: _search(token, t), _terms(text)):
+        found += r
+    by_name = {}
+    for c in found:
+        n = _name_words(c.get("name"))
+        if n and c.get("vendor_id") and _spans(words, n):
+            by_name.setdefault(tuple(n), {})[c["vendor_id"]] = c
+    spans = {n: _spans(words, list(n))[0] for n in by_name}
+    # a shorter name inside a longer one the message also holds is not what they asked for
+    spans = {n: s for n, s in spans.items()
+             if not any(o != s and o[0] <= s[0] and s[1] <= o[1] for o in spans.values())}
+    out = []
+    for n, s in sorted(spans.items(), key=lambda x: x[1]):
+        if len(n) == 1 and (n[0] in _STOP or n[0] in lookup.GENERIC or len(n[0]) < 4 or not _proper(text, n[0])):
+            continue
+        if not _whole(words, s, list(spans.values())):
+            continue
+        here = [c for c in by_name[n].values() if not where or not c.get("state") or _state_of_card(c) in where]
+        if len(here) == 1:
+            out.append(here[0])
     return out[:3]
+
+
+def _state_of_card(c):
+    st = c.get("state")
+    return st[0] if isinstance(st, list) and st else st
+
+
+def _search(token, term):
+    try:
+        return xano.name_search(term, token)
+    except Exception:
+        return []
+
+
+_NOT_A_NAME = set("""january february march april may june july august september october november december monday tuesday
+wednesday thursday friday saturday sunday tulle forever pdf discovery english spanish christmas""".split())
+
+
+def unresolved_name(text, found, on_venue_page):
+    """The message seems to name a venue that find_named could not settle: today's path reads it, never this module."""
+    words = _words(text)
+    used = set()
+    for c in found:
+        for i, j in _spans(words, _name_words(c.get("name")))[:1]:
+            used.update(words[i:j])
+    run = 0
+    for m in re.finditer(r"[A-Za-z][A-Za-z'’.]*", str(text or "")):
+        w = lookup.norm(m.group(0))
+        lead = str(text)[:m.start()].strip()
+        name_like = (m.group(0)[:1].isupper() and lead[-1:] not in ("", ".", "?", "!") and w and w not in used
+                     and w not in _ORDINARY and w not in _NOT_A_NAME and not lookup.state_of(w)
+                     and not re.search(r"\b(?:in|near|around)(?:\s+[A-Z][\w'’.]*)*$", lead))
+        run = run + 1 if name_like else 0
+        if run >= (2 if on_venue_page else 1):
+            return True
+    if on_venue_page:
+        return False
+    low = " ".join(w for w in words if w not in used)
+    for m in re.finditer(r"\b(?:is|at|about|does|of)\s+(?:the\s+)?(\w+)", low):
+        if m.group(1) not in _STOP and m.group(1) not in _NOT_A_NAME and not m.group(1).isdigit() and not lookup.state_of(m.group(1)):
+            return True
+    return False
 
 
 def history_cards(history):
@@ -213,6 +314,7 @@ PRICE_Q = re.compile(
     r"\b(?:how much|what(?:'s| is| are| does)?[^?.]{0,30}\b(?:cost|price|fee|rate|minimum|charge|total)s?|cost|costs|price[ds]?|pricing|fee|fees|"
     r"minimum|budget\w*|afford\w*|cheap\w*|expensive|pricey|deposit|quote|roughly|ballpark|per (?:head|person|guest)|total|"
     r"value|deal|worth|thousand|hundred|grand|service charge|gratuity|tax(?:es)?|"
+    r"lowest|highest|how little|could (?:we |i )?pay|pay to|splurge|wallet|priciest|least expensive|most expensive|dollars?|figures|save us|"
     r"(?:over|under|above|below|within|less than|more than)\s+\$?\d[\d,.]*\s?k?\b(?!\s*(?:guests|people)))|\$", re.I)
 COMPARE_Q = re.compile(r"\b(?:compare|comparison|versus|vs\.?|which (?:one |of )|difference between|cheaper|better)\b|\bor\b.*\?", re.I)
 _CATER_Q = re.compile(r"\b(?:cater\w*|food|drinks?|bar|byo\w*|alcohol|menu|kitchen)\b", re.I)
@@ -223,10 +325,28 @@ _MORE = re.compile(r"\b(?:more|other|another|else)\b", re.I)
 
 # ---------------------------------------------------------------- facts, never an amount
 
+_BARE_AMOUNT = re.compile(
+    r"\b\d+(?:\.\d+)?\s?k\b|(?<![\d/,.-])(?!(?:19|20)\d\d\b)\d{4,6}(?![\d-])|\b\d{1,3}(?:,\d{3})+\b|\b\d{2,3}\s?pp\b|"
+    r"\b(?:one|two|three|four|five|six|seven|eight|nine|ten|eleven|twelve|thirteen|fourteen|fifteen|sixteen|seventeen|eighteen|"
+    r"nineteen|twenty|thirty|forty|fifty|sixty|seventy|eighty|ninety|a|a few|few|several)(?:[- ](?:one|two|three|four|five|six|"
+    r"seven|eight|nine))?[- ](?:hundred|thousand|grand)\b|\bhalf the\b|\bpercent\b|%", re.I)
+
+
+def amount_like(s):
+    """A venue price could be meant: any form free_mode knows, and bare figures ("9500", "4.5k", "ninety-five hundred")."""
+    return bool(free_mode.has_amount(s) or _BARE_AMOUNT.search(str(s or "")))
+
+
+def scrub(text):
+    """The text without any line's sentence that could hold a price."""
+    return "\n".join(" ".join(x for x in textsplit.split(l) if not amount_like(x)) if l.strip() else l
+                     for l in str(text or "").split("\n")).strip()
+
+
 def _clean_text(s, limit=300):
     """Stored prose with every sentence that holds an amount or price words taken out."""
     out = " ".join(x for x in textsplit.split(str(s or ""))
-                   if not free_mode.has_price_talk(x) and not free_mode.has_amount(x))
+                   if not free_mode.has_price_talk(x) and not amount_like(x))
     return out[:limit]
 
 
@@ -237,6 +357,8 @@ def _int(v):
         return 0
 
 
+_LIMITS_CATER = re.compile(r"(?:required|must use|requires?|approved|exclusive|preferred|select from|in-house)[^.]{0,50}cater|"
+                           r"cater\w*[^.]{0,40}(?:required|approved|exclusive|preferred|in-house)", re.I)
 _LINE_WORDS = {"food and drink": "food and drink", "rental fee": "the rental", "ceremony on site": "an on-site ceremony",
                "service charge": "the service charge"}
 
@@ -263,8 +385,11 @@ def venue_facts(token, user, card, light=False):
     seats = max([_int(s.get("Max_Capacity_Seated")) for s in spaces] + [_int(card.get("max_capacity_seated"))] + [0])
     offering = str(about.get("offering") or next((s.get("Venue_Offering") for s in spaces if s.get("Venue_Offering")), "") or "")
     low = offering.lower()
+    # only a positive record: a Semi-Inclusive venue whose own words limit caterers gets no catering statement at all
+    limited = bool(_LIMITS_CATER.search(" ".join(str(x or "") for x in (about.get("description"), about.get("about"),
+                                                                        card.get("description")))))
     catering = ("catering is in-house (no outside caterer)" if low.startswith("all") else
-                "you can bring an outside caterer" if ("semi" in low or "raw" in low) else "")
+                "you can bring an outside caterer" if ("semi" in low or "raw" in low) and not limited else "")
     address = str(card.get("address") or "")
     town = address.split(",")[-2].strip() if address.count(",") >= 2 else ""
     vt = card.get("venue_type")
@@ -273,7 +398,11 @@ def venue_facts(token, user, card, light=False):
         vt = str(about.get("venue_type") or "")
     own = [_LINE_WORDS[str(l.get("line") or "").lower()] for l in panel.get("lines") or []
            if l.get("source") == "venue" and str(l.get("line") or "").lower() in _LINE_WORDS]
-    return {"vendor_id": vid, "name": card.get("name"), "town": town, "state": card.get("state") or "",
+    included = [_LINE_WORDS[str(l.get("line") or "").lower()] for l in panel.get("lines") or []
+                if l.get("included_in_rental") is True and str(l.get("line") or "").lower() in _LINE_WORDS]
+    if limited and not catering:
+        offering = ""     # the label alone would be read as "outside catering allowed"
+    return {"findings": findings(card.get("name"), about.get("description"), spaces), "included_in_rental": included, "vendor_id": vid, "name": card.get("name"), "town": town, "state": card.get("state") or "",
             "setting": vt[:80], "style": str(about.get("vibes") or "").replace(";", ",")[:120],
             "seats": seats or None,
             "spaces": [{"space": _clean_text(s.get("space"), 80), "seats": _int(s.get("Max_Capacity_Seated")) or None}
@@ -310,6 +439,64 @@ def _pdf_fact(f):
     return s + (", the newest for %d." % years[0] if years else ".")
 
 
+_RULE = re.compile(r"\b(?:required|requires?|must|only|not allowed|not permitted|prohibited|no outside|curfew|ends? (?:at|by)|"
+                   r"until \d|last call)\b", re.I)
+_TOPICS = (("cater", r"cater|food|menu|kitchen"), ("bar", r"\bbar\b|drink|alcohol"), ("late", r"curfew|late|end|until|music"),
+           ("include", r"includ|cover|come with|fee"), ("guests", r"guests?|people|fit|seat|capacity|minimum|small"),
+           ("season", r"month|season|date|when|day|saturday|friday|sunday|winter|summer|fall|spring"))
+
+
+def findings(name, description, spaces):
+    """What the venue's own pricing document says that is not a price, as (topic, sentence), most telling first. Only positive
+    values; anything that could hold an amount is left out."""
+    out = []
+    for s in textsplit.split(str(description or "")):
+        s = s.strip()
+        if len(s) > 90:     # the rule itself, not the blurb around it
+            clause = next((c.strip() for c in re.split(r"[,;] (?=(?:with|and|but|in-house|outside|no)\b)|; ", s) if _RULE.search(c)), "")
+            clause = re.sub(r"^(?:with|and|but)\s+", "", clause)
+            if len(clause.split()) >= 4:
+                s = clause[:1].upper() + clause[1:]
+        if _RULE.search(s) and not amount_like(s) and not free_mode.has_price_talk(s) and not _RANK.search(s):
+            out.append(("rule", "From %s's pricing document: %s" % (name, s if s.endswith(".") else s + ".")))
+    years = [str(x.get("Pricing_Year") or "") for x in spaces]
+    newest = max(years or [""])
+    rows = [x for x in spaces if str(x.get("Pricing_Year") or "") == newest] or list(spaces)
+    for x in rows:
+        fee = str(x.get("Additional_Fees") or "").strip()
+        if fee and not re.search(r"\d|\$", fee) and len(fee) < 80:
+            items = ", ".join(x.strip() for x in fee.split(";") if x.strip())
+            out.append(("include", "%s's pricing document lists these separate extras: %s." % (name, items)))
+        low = _int(x.get("Guest_Min_Highest_Sat"))
+        if low > 1:
+            out.append(("guests", "%s's pricing document asks for at least %d guests on a peak-season Saturday." % (name, low)))
+        kind = str(x.get("FB_Spend_Min_Type") or "").lower()
+        if kind:
+            out.append(("guests", "%s's pricing document sets a %sminimum for food and drink." % (
+                name, "per-guest " if "person" in kind else "")))
+        months = str(x.get("Months__Highest_Pricing") or "").strip()
+        if months and re.fullmatch(r"[A-Za-z, ]+", months):
+            out.append(("season", "%s's pricing document treats these months as peak season: %s." % (name, months)))
+    if any(str(x.get("Outside_Ceremony_Space") or "").lower() == "yes" for x in rows):
+        out.append(("ceremony", "%s's pricing document lists an outdoor ceremony space." % name))
+    seen, unique = set(), []
+    for topic, s in out:
+        if s not in seen:
+            seen.add(s)
+            unique.append((topic, s))
+    return unique
+
+
+def pick_finding(question, found):
+    """The finding that bears on the question, else the first. "" when the document holds none."""
+    for topic, words in _TOPICS:
+        if re.search(words, question, re.I):
+            for t, s in found:
+                if t == topic or (t == "rule" and re.search(words, s, re.I)):
+                    return s
+    return found[0][1] if found else ""
+
+
 def pick_fact(question, facts, guests, count=0, where=""):
     """Exactly one fact that bears on the question and is not a price, as (kind, sentence)."""
     count_fact = ("count", "%d venue%s %s %s real pricing on Tulle." % (count, "" if count == 1 else "s", where, "has" if count == 1 else "have")) if count and where else ("", "")
@@ -322,6 +509,9 @@ def pick_fact(question, facts, guests, count=0, where=""):
             return "pdfs", "Tulle holds pricing PDFs from couples for these: %s." % ", ".join(have)
         return count_fact
     seats = f.get("seats")
+    found = pick_finding(question, f.get("findings") or [])
+    if found:
+        return "finding", found
     if f.get("covers") and (_INCLUDE_Q.search(question) or PRICE_Q.search(question)):
         return "covers", "Tulle has %s's own figures for %s." % (f["name"], _join(f["covers"]))
     s = _pdf_fact(f)
@@ -358,13 +548,11 @@ def compare_lines(facts):
     """The same parts in the same order for every venue; "Prices are in Forever" where each amount would be."""
     out = []
     for f in facts:
-        bits = [("seats %d" % f["seats"]) if f.get("seats") else "seating not on file",
-                f.get("catering") or "catering rule not on file",
-                "outdoor ceremony space" if f.get("outdoor_ceremony") else "no outdoor ceremony space on file",
-                _place(f) or "location not on file"]
+        bits = [b for b in (("seats %d" % f["seats"]) if f.get("seats") else "", f.get("catering"),
+                            "outdoor ceremony space" if f.get("outdoor_ceremony") else "", _place(f)) if b]
         style = (f.get("style") or f.get("setting") or "").split(",")[0].strip()
         if style:
-            bits.insert(2, style.lower())
+            bits.insert(min(2, len(bits)), style.lower())
         if f.get("covers"):
             bits.append("own figures on Tulle for %s" % _join(f["covers"]))
         out.append("• %s: %s. Prices are in Forever." % (f["name"], "; ".join(bits)))
@@ -380,7 +568,7 @@ _POINTER = re.compile(r"\b(?:PDFs?|Discovery|Saved|My wedding|compare tool|filte
                       r"venue page|Price Report|heart)\b", re.I)
 
 
-def clean_model(text, allowed_numbers=(), limit=3):
+def clean_model(text, allowed_numbers=(), limit=3, facts=None):
     """The model's sentences for a free couple: no price, money, rank or pointer word, no amount in any form, and no
     number that is not a fact we gave it."""
     ok = {int(n) for n in allowed_numbers if n}
@@ -388,9 +576,9 @@ def clean_model(text, allowed_numbers=(), limit=3):
     for line in str(text or "").split("\n"):
         for s in textsplit.split(line):
             s = s.strip().strip("*").strip()
-            if not s or s.endswith("?") or _RANK.search(s) or _POINTER.search(s) or full_answers.judges(s):
+            if not s or s.endswith("?") or not supported(s, facts) or _RANK.search(s) or _POINTER.search(s) or full_answers.judges(s):
                 continue
-            if free_mode.has_amount(s) or free_mode.has_price_talk(s):
+            if amount_like(s) or free_mode.has_price_talk(s):
                 continue
             nums = [int(x.replace(",", "")) for x in re.findall(r"\d[\d,]*", s)]
             if any(n not in ok for n in nums):
@@ -399,9 +587,47 @@ def clean_model(text, allowed_numbers=(), limit=3):
     return out[:limit]
 
 
+def model_facts(facts):
+    """What the model is handed: positive values only. A blank is absent, never "no"; which lines a venue prices is not
+    "what is included", so it is left out."""
+    return [{k: v for k, v in f.items() if k not in ("covers", "findings") and v not in (None, "", [], {}, False, 0)} for f in facts]
+
+
+_NEGATIVE = re.compile(r"\b(?:no|not|none|never|without|cannot)\b|n['’]t\b", re.I)
+_DONT_HAVE = re.compile(r"\b(?:I don['’]t have|Tulle doesn['’]t have)\b", re.I)
+_INCLUDED = re.compile(r"\b(?:includ(?!ing\b)\w*|covers?|covering|comes with)\b", re.I)
+
+
+def supported(sentence, facts):
+    """False when the sentence states something the records do not positively hold: a "no" from a blank, "included" for a
+    line not marked included, an outdoor ceremony or an outside caterer nothing on file says."""
+    s = str(sentence)
+    if facts is None:
+        return True
+    if re.search(r"\bindoors?\b", s, re.I) and not any(f.get("outdoor_ceremony") for f in facts):
+        return False      # "indoor spaces only" is a "no" read from a blank field
+    if _DONT_HAVE.search(s):
+        return True
+    if _INCLUDED.search(s):
+        marked = {w for f in facts for w in f.get("included_in_rental") or []}
+        if not any(w in s.lower() for w in marked):
+            return False
+    if re.search(r"outdoor|outside ceremony|ceremon", s, re.I) and not any(f.get("outdoor_ceremony") for f in facts):
+        return False
+    cater = re.search(r"cater", s, re.I)
+    if cater and re.search(r"outside|own|bring", s, re.I) and not _NEGATIVE.search(s) \
+            and not any("bring" in (f.get("catering") or "") for f in facts):
+        return False
+    if _NEGATIVE.search(s):
+        in_house = cater and any("in-house" in (f.get("catering") or "") for f in facts)
+        room = re.search(r"\b(?:guests?|seats?)\b", s, re.I) and re.search(r"\d", s)
+        return bool(in_house or room)
+    return True
+
+
 def clean_block(s):
     """A code-built block: never an amount."""
-    return "" if ("$" in s or any(free_mode.has_amount(x) for x in textsplit.split(s))) else s
+    return "" if ("$" in s or any(amount_like(x) for x in textsplit.split(s))) else s
 
 
 def _numbers(obj):
@@ -419,8 +645,14 @@ _VIBES = (("rooftop|skyline", "Rooftop / Skyline Views"), ("waterfront|beach|lak
           ("scenic|mountain|woods|forest|nature", "Scenic / Nature Views"))
 _WANTS_VENUES = re.compile(r"\b(?:venues?|places?|spaces?|spots?|barns?|rooftops?|lofts?|hotels?|wineries|winery|vineyards?|estates?|mansions?|"
                            r"gardens?|ballrooms?|waterfront|options?|show me|find|looking for|recommend|suggest)\b", re.I)
+_VENUE_WORDS = re.compile(r"\b(?:venues?|places?|spaces?|barns?|rooftops?|lofts?|hotels?|vineyards?|estates?|mansions?|gardens?|ballrooms?)\b", re.I)
+# a question about prices in general, not a request for venues
+_ABOUT_PRICES = re.compile(r"\b(?:average|typical|usual|split|allocate)\b|\bbudget breakdown\b", re.I)
 _OTHER_VENDOR = re.compile(r"\b(?:photograph\w*|videograph\w*|florists?|flowers?|dj|djs|band|bands|caterers?|hair|makeup|planner)\b", re.I)
 _CITY = re.compile(r"\b(?:in|near|around)\s+([A-Z][A-Za-z.'-]+(?:\s+[A-Z][A-Za-z.'-]+){0,2})")
+
+
+_BYO = re.compile(r"bring (?:in )?(?:our|my|your|their|an? )(?: own| outside)|own cater|outside cater|byo", re.I)
 
 
 def discover(token, user, text, guests, exclude=()):
@@ -442,7 +674,7 @@ def discover(token, user, text, guests, exclude=()):
     low = (text or "").lower()
     types = [v for k, v in _TYPES if re.search(r"\b(?:%s)s?\b" % k, low)]
     vibes = [v for k, v in _VIBES if re.search(r"\b(?:%s)s?\b" % k, low)]
-    models = (["Raw Space", "Semi-Inclusive"] if re.search(r"bring (?:our|my|your) own|outside cater|byo", low)
+    models = (["Raw Space", "Semi-Inclusive"] if re.search(_BYO.pattern, low)
               else ["All-Inclusive"] if "all inclusive" in low.replace("-", " ") else [])
     kw = dict(guests=int(guests or 0), venue_types=types or None, vibes=vibes or None, pricing_models=models or None,
               outdoor_ceremony=bool(re.search(r"outdoor ceremony|ceremony outside|outside ceremony", low)))
@@ -456,14 +688,17 @@ def discover(token, user, text, guests, exclude=()):
             where = "within 25 miles of %s that match" % near[2].split(",")[0]
         else:
             r = xano.search_venues(token, states=states, page_size=16, **kw)
-            where = "in %s that match" % states[0]
+            where = "in %s that match" % _join(states)
         found, total = r["venues"], r.get("total_matches") or 0
     except Exception as e:
         print("value: search failed:", repr(e)[:160])
         return [], states[0] if states else "", city, "failed", 0, ""
     found = [v for v in found if v.get("vendor_id") not in set(exclude)]
+    if "Raw Space" in models:     # they want their own caterer: not a venue whose own words limit caterers
+        found = [v for v in found if not _LIMITS_CATER.search(str(v.get("description") or ""))]
     filters = ", ".join(types + vibes + models + (["outdoor ceremony space"] if kw["outdoor_ceremony"] else []))
-    return found[:3], states[0] if states else "", city, filters or "venues", total, where
+    keep = 10 if "Raw Space" in models else 3      # bring-your-own is narrowed again on each venue's record
+    return found[:keep], states[0] if states else "", city, filters or "venues", total, where
 
 
 # ---------------------------------------------------------------- the free answer
@@ -491,6 +726,25 @@ def _stream_answer(payload, system, on_text):
     return "".join(b.text for b in msg.content if b.type == "text"), msg
 
 
+def no_description(card):
+    """A free card carries no stored prose: it can hold price talk no filter reads."""
+    return {k: v for k, v in card.items() if k != "description"}
+
+
+def takes(token, user, text, history=()):
+    """False when this free question names a venue the strict lookup cannot settle: it goes down today's path."""
+    on_page = page().get("surface") == "venue" and bool(page().get("vendor_id"))
+    try:
+        known = list(history_cards(history))
+        found = find_named(token, text, known, states_of(user))
+        if not found and len(page().get("compare_ids") or []) >= 2:
+            return True
+        return not unresolved_name(text, found, on_page)
+    except Exception as e:
+        print("value: name check failed:", repr(e)[:160])
+        return False
+
+
 def free_run(token, user, messages, history=(), progress=None):
     """(result, usage) shaped like agent.run's, for one free-account typed question."""
     t0 = time.time()
@@ -503,7 +757,7 @@ def free_run(token, user, messages, history=(), progress=None):
         saved = [c for c in _POOL.map(card_for, xano.saved_vendor_ids(user)[:6]) if c]
     except Exception:
         saved = []
-    named = find_named(token, question, list(shown) + saved)
+    named = find_named(token, question, list(shown) + saved, states_of(user))
     cards, kind = page_cards(named)
     if not cards:
         if len(named) >= 2:
@@ -524,12 +778,18 @@ def free_run(token, user, messages, history=(), progress=None):
     if not cards:
         town = _CITY.search(question)
         town = town and lookup.norm(town.group(1)) not in lookup.US_STATES
-        if (page().get("surface") == "discovery" or _WANTS_VENUES.search(question) or town) and not _OTHER_VENDOR.search(question):
+        if (page().get("surface") == "discovery" or _WANTS_VENUES.search(question) or town) and not (_OTHER_VENDOR.search(question) and not _VENUE_WORDS.search(question)) \
+                and not _ABOUT_PRICES.search(question):
             cards, state, city, searched, found_total, found_where = discover(token, user, question, guests,
                                                     exclude=[c.get("vendor_id") for c in shown])
             kind = "discovery"
         else:
             kind = "general"     # budgets, photographers, planning: no venue list they did not ask for
+    byo = kind == "discovery" and bool(_BYO.search(question))
+    if byo and cards:
+        with ThreadPoolExecutor(max_workers=5) as ex:
+            ok = list(ex.map(lambda c: "bring" in venue_facts(token, user, c, light=True)["catering"], cards))
+        cards = [c for c, yes in zip(cards, ok) if yes][:3]
     price_q = bool(PRICE_Q.search(question))
     # a fresh pool: venue_facts submits to _POOL itself, and mapping it over the same pool could fill every worker
     with ThreadPoolExecutor(max_workers=3) as ex:
@@ -537,10 +797,10 @@ def free_run(token, user, messages, history=(), progress=None):
     count, where = (0, "")
     if kind == "general":
         loc = xano.profile_of(user).get("Wedding_Location_Updated") or []
-        states = [s for s in ([loc] if isinstance(loc, str) else loc) if s and s != "Not Sure"]
+        states = said_states(question, [loc] if isinstance(loc, str) else loc)
         count, where = nearby_count(token, states[0]) if states else (0, "")
     elif kind == "discovery":
-        count, where = found_total, found_where
+        count, where = (0, "") if byo else (found_total, found_where)     # the search total includes venues that limit caterers
     elif not any(f.get("pdf_count") for f in facts):
         count, where = nearby_count(token, facts[0]["state"] if facts else "")
 
@@ -560,12 +820,9 @@ def free_run(token, user, messages, history=(), progress=None):
             line = ("Forever shows real photographer package prices near you." if re.search(r"photograph", question, re.I)
                     else "Forever shows what venues cost for your date and %s, so your budget starts from real figures." % g)
         if price_q:
-            who = _join([f["name"] for f in facts]) if facts and kind != "discovery" else ""
-            lead = ("Prices are part of Forever, so here is what else matters about %s." % who if who
-                    else "Prices are part of Forever, so here is the rest." if kind == "general"
-                    else "Prices are part of Forever, so here is what fits apart from price.")
+            lead = "The price itself is in Forever."
         elif kind == "discovery" and cards:
-            lead = "Here is what fits in %s." % (city or state)
+            lead = "Here is what fits %s." % ("near " + city if city else "in " + _join(said_states(question, states_of(user))[:2] or [state]))
         if kind == "discovery" and not cards:
             lead = "I couldn't find a venue that matches all of that there; try one fewer condition."
     table = compare_lines(facts) if kind == "compare" else ""
@@ -590,16 +847,21 @@ def free_run(token, user, messages, history=(), progress=None):
         if lead:
             progress.text(lead)
     sentences = []
-    if not clarify and (kind != "discovery" or cards):
+    # A price question gets the plain first sentence and ONE useful thing, no padding: the venue's fact, the venues that
+    # fit, or the count where they asked. Only when none of those exists does the model add one sentence.
+    plain_price = price_q and not clarify and (bool(fact) or (kind == "discovery" and bool(cards)))
+    if price_q and kind == "discovery":
+        fact = fact if not cards else ""
+    if not clarify and not plain_price and (kind != "discovery" or cards):
         allowed = _numbers(facts) + [guests, count, 25]
-        room = 2 if (price_q or lead) else 3
+        room = 1 if price_q else 2 if lead else 3
         payload = json.dumps({"QUESTION": question, "PAGE": page().get("surface") or "", "GUESTS": guests or None,
-                              "SEARCHED_FOR": searched, "FACTS": facts, "ALREADY_SHOWN": fact}, ensure_ascii=False)
+                              "SEARCHED_FOR": searched, "FACTS": model_facts(facts), "ALREADY_SHOWN": fact}, ensure_ascii=False)
 
         def on_text(buf):
             m = re.search(r"^.*(?:[.!?](?=\s)|\n)", buf, re.S)
             if live and m:
-                part = clean_model(m.group(0), allowed, room)
+                part = clean_model(m.group(0), allowed, room, facts or None)
                 if part:
                     progress.text(" ".join(([lead] if lead else []) + part))
 
@@ -610,19 +872,26 @@ def free_run(token, user, messages, history=(), progress=None):
                          output_tokens=u.output_tokens or 0,
                          cache_read_tokens=getattr(u, "cache_read_input_tokens", 0) or 0,
                          cache_write_tokens=getattr(u, "cache_creation_input_tokens", 0) or 0)
-            sentences = clean_model(text, allowed, room)
+            sentences = clean_model(text, allowed, room, facts or None)
         except Exception as e:
             if not facts:
                 raise
             print("value: model failed, facts only:", repr(e)[:160])
+        if facts and _INCLUDE_Q.search(question) and not any(f.get("included_in_rental") for f in facts):
+            sentences = ["Tulle doesn't have the list of what's included yet."] + sentences[:max(0, room - 1)]
         if not sentences and facts and kind == "venue":
             f = facts[0]
             sentences = [s for s in ["%s is in %s." % (f["name"], _place(f)) if _place(f) else "",
                                      "It seats up to %d." % f["seats"] if f.get("seats") else "",
                                      "At this venue %s." % f["catering"] if f.get("catering") else ""] if s][:room]
     result["text"] = assemble(sentences)
+    # A reply with no answer in it is not one of their three: the clarification rule (not counted).
+    nothing = (kind == "discovery" and not cards) or (not fact and not table and not cards and not sentences) \
+        or (kind == "general" and not fact and all(_DONT_HAVE.search(s) for s in sentences))
+    if nothing:
+        usage["tools_used"] = ["lookup:choices"]
     reasons = {f["vendor_id"]: ("Seats up to %d" % f["seats"]) if f.get("seats") else "" for f in facts}
-    result["cards"] = [dict(free_mode.card(c), reason=reasons.get(c.get("vendor_id"), "")) for c in cards[:3]]
+    result["cards"] = [dict(no_description(free_mode.card(c)), reason=reasons.get(c.get("vendor_id"), "")) for c in cards[:3]]
     usage["latency_ms"] = int((time.time() - t0) * 1000)
     return result, usage
 

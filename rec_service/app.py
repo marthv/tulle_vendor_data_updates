@@ -316,7 +316,10 @@ def _answer_shape(kind, user, messages, paid, access):
     if not (full_answers.on_for(user) and kind == "refine" and paid and access) or free_trial.current(user):
         return ""
     last = (messages[-1] if messages else {}).get("content")
-    return full_answers.shape_for(last if isinstance(last, str) else "", full_answers.ENTRY.get())
+    entry = full_answers.ENTRY.get()
+    if entry in ("starter", "chip") and value.page_on(user):     # a tapped prompt carries a question: answered as if typed
+        entry = "typed"
+    return full_answers.shape_for(last if isinstance(last, str) else "", entry)
 
 
 def _prepare_full(token, user, question, history, prior_ids):
@@ -326,8 +329,8 @@ def _prepare_full(token, user, question, history, prior_ids):
         return
     try:
         named = []
-        if value.fast_on(user):
-            named = value.find_named(token, question, value.history_cards(history))
+        if value.fast_on(user) or value.page().get("surface") == "venue":
+            named = value.find_named(token, question, value.history_cards(history), value.states_of(user))
         cards, kind = value.page_cards(named)
         value.NOTE.set(value.page_note(cards, kind))
         look = cards or named
@@ -1075,7 +1078,8 @@ def _run_guarded(kind, token, user, messages, chat_id=0, prior_ids=(), active_fi
         # Detail: full members get figures; a non-member with a plan gets fit, not numbers ("light"); no plan at
         # all gets no price of any kind ("free", 2026-10-14).
         t_model = time.time()
-        free_value = kind == "refine" and value.applies_free(user, ticket)
+        free_value = kind == "refine" and value.applies_free(user, ticket) and value.takes(
+            token, user, str((messages[-1] if messages else {}).get("content") or ""), history)
         if free_value:
             price_q = False
         last_q = messages[-1].get("content") if messages else ""
@@ -1225,6 +1229,9 @@ def _run_guarded(kind, token, user, messages, chat_id=0, prior_ids=(), active_fi
                       plan_next=plan.next_step(plan_rows, asked, plan.covered_slots(
                           usage.get("categories"), messages[-1].get("content") if messages else ""))
                       if config.PLAN_NEXT_STEP else None)
+    if not free_value and value.free_on(user) and _detail(paid, access) == "free":     # today's path, same rule for cards
+        result = dict(result, cards=[value.no_description(c) for c in result.get("cards") or []],
+                      text=value.scrub(result.get("text")) or result.get("text") and free_mode.FALLBACK_TEXT)
     if free_value:
         result = dict(result, free_left=free_trial.current().left(), chips=[], plan_next=None)
     return dict(result, paid=paid, has_access=access,
@@ -1494,8 +1501,11 @@ def _lookup_fast(token, user, text, last_assistant="", chat_id=0, tracker=None, 
                  chat_states=(), history=()):
     """The fast answer for "look up <venue>", or None (not a lookup, or unsure -> the model answers as before).
     chat_states (REC_DID_YOU_MEAN): the states of the chat's latest search - "Central park" during a New York chat."""
-    if value.applies_free(user, free_trial.current(user)):
+    if value.applies_free(user, free_trial.current(user)) and value.takes(token, user, text, history):
         return None          # REC_FREE_VALUE: a free question is written by value.free_run, never a bare name card
+    if value.page().get("surface") == "venue" and value.page().get("vendor_id") and not free_trial.current(user) \
+            and not value.find_named(token, text, states=value.states_of(user)):
+        return None          # REC_PAGE_SURFACE: on a venue page, only another venue named in full is looked up
     if config.DEAD_END_FIXES:
         out = _source_fast(token, user, text, chat_id, tracker, history)    # "show me the actual pdf" (no model)
         if out is not None:
@@ -2233,6 +2243,7 @@ def _refine_in_chat(token, user, chat, text, background, tracker=None, quote=Non
     if history is None:
         history = xano.get_messages(chat["id"])
     free_trial.carry_limit(history)
+    value.settle(history)     # REC_PAGE_SURFACE: stale comparison ids never outrank the venue page
     pending = _pending_questions(history)
     answered, lines = _save_profile_answers(user, pending, text) if pending else ({}, [])
     last_t = next((t for t in reversed(history) if t.get("role") == "assistant"), {}) or {}
