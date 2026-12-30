@@ -159,6 +159,18 @@ class Claude:
                     "reason": "refusal"}, usd
         return _json_text(resp), usd
 
+    def draft_reply(self, system: str, user: str, schema: dict) -> tuple[dict, float]:
+        """A reply to a low rating (detractor.py), with the answer model."""
+        model = config.answer_model()
+        resp = self.client.messages.create(
+            model=model, max_tokens=2000, system=system, messages=[{"role": "user", "content": user}],
+            output_config={"effort": config.answer_effort(), "format": {"type": "json_schema", "schema": schema}},
+        )
+        usd = cost_usd(model, resp.usage)
+        if getattr(resp, "stop_reason", None) == "refusal":
+            return {}, usd
+        return _json_text(resp), usd
+
     def feedback(self, message: str, context: str = "") -> tuple[dict, float]:
         return classify_feedback(self, message, context)
 

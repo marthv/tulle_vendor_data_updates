@@ -196,3 +196,20 @@ cd slack_qa && python -m pytest tests -q
 ### Typing commands in the bot's own DM (BOT_DM_COMMANDS=1)
 Needs the scope `im:history` and the bot event `message.im` (Event Subscriptions), then a reinstall. The repo does not show that
 either is set (README lists only `message.channels`, `message.groups`, `app_mention`). Only approvers' one-to-one DMs are handled.
+
+## Replies to low ratings (detractor.py, spec 2026-12-29, OFF by default)
+
+In the thread of a "Rating 1-3/5 - detractor" alert in #feedback, "draft a reply" posts a draft with Approve / Change / Reject.
+Approve sends one plain-text email per rating through a Xano endpoint (not Brevo directly). Needs `FEEDBACK_CHANNEL`,
+`XANO_METADATA_TOKEN` and a volume.
+
+| Variable | Default | Meaning |
+|---|---|---|
+| `DETRACTOR_REPLY` | off | `1` turns the feature on |
+| `DETRACTOR_REPLY_SEND` | nothing sends | `test` = only to the test address; `live` = to the couple, copy to hello@ |
+| `DETRACTOR_REPLY_TEST_TO` | empty | the test address |
+| `REPLY_APPROVERS` | empty = nobody | Slack user ids who may Approve / Change |
+| `DETRACTOR_MAIL_URL` | empty | the Xano endpoint that sends |
+| `DETRACTOR_MAIL_SECRET` | empty | the shared machine secret it checks |
+
+Outcomes: `detractor_replies.json` and `detractor_claims/` on the state volume.

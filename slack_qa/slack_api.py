@@ -133,6 +133,17 @@ class Slack:
         text, blocks = scrub(text), scrub(blocks)
         return self._call("chat.update", http="POST", channel=channel, ts=ts, text=text, blocks=blocks)
 
+    def post_verbatim_blocks(self, channel: str, text: str, blocks: list[dict], thread_ts: str | None = None) -> dict:
+        """No email scrub: only for text the caller has already refused any address in, where what is shown must be
+        exactly what is sent (detractor.py)."""
+        params = {"channel": channel, "text": text, "blocks": blocks, "unfurl_links": False, "unfurl_media": False}
+        if thread_ts:
+            params["thread_ts"] = thread_ts
+        return self._call("chat.postMessage", http="POST", **params)
+
+    def update_verbatim_message(self, channel: str, ts: str, text: str, blocks: list[dict]) -> dict:
+        return self._call("chat.update", http="POST", channel=channel, ts=ts, text=text, blocks=blocks)
+
     def open_view(self, trigger_id: str, view: dict) -> dict:
         """views.open (a modal). trigger_id is only valid for ~3 s after the click."""
         return self._call("views.open", http="POST", trigger_id=trigger_id, view=view)

@@ -248,6 +248,31 @@ def feedback_daily_cap() -> int:       # FEEDBACK_DAILY_CAP: max proposed-fix ca
     return int(_f("FEEDBACK_DAILY_CAP", 15))
 
 
+def detractor_reply() -> bool:         # DETRACTOR_REPLY=1 (default off): draft a reply to a low rating in its #feedback thread (detractor.py)
+    return _flag("DETRACTOR_REPLY", False)
+
+
+def detractor_send_mode() -> str:      # DETRACTOR_REPLY_SEND=test|live; anything else = Approve sends nothing
+    v = _s("DETRACTOR_REPLY_SEND").lower()
+    return v if v in ("test", "live") else ""
+
+
+def detractor_test_to() -> str:        # DETRACTOR_REPLY_TEST_TO: the only address test mode sends to
+    return _s("DETRACTOR_REPLY_TEST_TO")
+
+
+def reply_approvers() -> list[str]:    # REPLY_APPROVERS="U...,U...": who may press Approve / Change. Empty = nobody
+    return [u.strip() for u in _s("REPLY_APPROVERS").split(",") if u.strip()]
+
+
+def detractor_mail_url() -> str:       # DETRACTOR_MAIL_URL: the Xano endpoint that sends the reply
+    return _s("DETRACTOR_MAIL_URL")
+
+
+def detractor_mail_secret() -> str:    # DETRACTOR_MAIL_SECRET: the shared machine secret that endpoint checks
+    return _s("DETRACTOR_MAIL_SECRET")
+
+
 def vendor_edit_dry_run() -> bool:     # VENDOR_EDIT_DRY_RUN=0 -> Approve stages + applies via Xano ep280/ep281
     return _dry("VENDOR_EDIT_DRY_RUN")
 

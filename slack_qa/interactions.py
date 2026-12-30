@@ -133,10 +133,18 @@ class Interactions:
         self._mute = threading.local()                 # a merge list approves hundreds of cards: their ephemeral notes are kept, not sent
         self.list_proposer = list_proposer             # Bot._propose_merge: how a merge list makes a card (merge_lists.py)
         self._lists = None
+        self._detractor = None
         self._list_lookup = list_lookup
         self.clock = lambda: datetime.now(timezone.utc)
         if sweep:
             self.sweep()
+
+    @property
+    def detractor(self):
+        if self._detractor is None:
+            from detractor import Replies
+            self._detractor = Replies(self.slack)
+        return self._detractor
 
     @property
     def lists(self):
@@ -185,6 +193,11 @@ class Interactions:
             return "ignored:no-action"
         act = acts[0]
         aid, pid = act.get("action_id"), act.get("value") or ""
+        if aid and aid.startswith("tb_dr_"):                  # a reply to a low rating: its own approver list (REPLY_APPROVERS)
+            return self.detractor.click(aid, pid, (payload.get("user") or {}).get("id") or "",
+                                        (payload.get("channel") or {}).get("id") or (payload.get("container") or {}).get("channel_id"),
+                                        (payload.get("message") or {}).get("ts") or (payload.get("container") or {}).get("message_ts"),
+                                        (payload.get("message") or {}).get("thread_ts"))
         if aid and aid.startswith(cards.ACTION_SWAP + ":"):   # "tb_swap:2": one id per button, same action
             aid = cards.ACTION_SWAP
         for base in (cards.ACTION_SWEEP_ONE, cards.ACTION_SWEEP_NO, "tb_wp_pick"):   # "tb_sweep_one:7": Slack needs a different id per button in a message

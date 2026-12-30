@@ -169,10 +169,18 @@ class Bot:
             engine = Engine()
         self.engine = engine
         self._feedback = None
+        self._detractor = None
         self._pdf_index = None
         self._dm_seen: list = []              # (channel, ts) of DM commands already handled (BOT_DM_COMMANDS)
         self._dm_lock = threading.Lock()
         self._typed = threading.local()     # per-message privacy guard (privacy.py)
+
+    @property
+    def detractor(self):
+        if self._detractor is None:
+            from detractor import Replies
+            self._detractor = Replies(self.slack, claude=self.claude, xano=self.xano, state=self.state, limiter=RateLimiter())
+        return self._detractor
 
     @property
     def feedback(self):
@@ -199,6 +207,10 @@ class Bot:
             return "disabled"
         ev = payload.get("event") or {}
         bot_uid = bot_user_id(payload, self.slack)
+        if config.detractor_reply():                  # DETRACTOR_REPLY=1: a draft / new wording in a low rating's thread
+            done = self.detractor.on_message(ev, bot_uid)
+            if done is not None:
+                return done
         if config.feedback_channel() and ev.get("channel") == config.feedback_channel():
             import feedback_watch
             if feedback_watch.is_watchable(ev, bot_uid):
