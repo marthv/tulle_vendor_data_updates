@@ -43,10 +43,15 @@ MATCH_WINDOW_S = 900                 # the alert message and the row's slack_pos
 ALERT = re.compile(r"^\s*(?::rotating_light:|\U0001F6A8)?\s*Rating (?P<n>[123])/5 - detractor\s*\|"
                    r"(?P<cohort>[^|\n]*)\|(?P<who>(?:<[^>\n]*>|[^|\n])*)\|(?P<page>[^\n]*)")
 REQUEST = re.compile(r"\b(?:draft|write|compose|prepare)\b[^.?!\n]{0,80}\b(?:e-?mail|reply|response|message|note)\b"
-                     r"|\b(?:reply|respond) to (?:this|them|the (?:user|couple))\b", re.I)
+                     r"|\b(?:reply|respond) to (?:this|them|the (?:user|couple))\b"
+                     r"|\bdraft (?:it|this) again\b|\bredraft\b|\bdraft a new one\b", re.I)
 
 RESTARTED = ("I was restarted while sending this. I don't know if it went: check hello@'s sent mail before approving "
              "again. I have locked this one so it can't send twice: if it isn't there, answer them from hello@ by hand.")
+
+# A draft belongs to the send mode it was written in ("made_in"): only a live draft may ever go to a couple.
+OLD_TEST_DRAFT = "This draft was made in test mode. Ask me to draft it again."
+OLD_OFF_DRAFT = "This draft was made while sending was switched off. Ask me to draft it again."
 
 # The one concrete thing a first draft says we will do, per kind of comment. Each is true if the approver follows it up.
 ACTIONS = {
@@ -509,10 +514,11 @@ class Replies:
         if rec and self._done(rec):
             self.say(channel, thread, self._done_text(rec))
             return "detractor:already-done"
-        if rec and rec.get("status") != "rejected":          # the same draft again, no new model call
+        mode = config.detractor_send_mode()
+        if rec and rec.get("status") != "rejected" and rec.get("made_in") == mode:   # the same draft again, no model call
             self.post_card(rec)
             return "detractor:reposted"
-        meta = {"rid": rid, "score": alert["score"], "channel": channel, "thread": thread,
+        meta = {"rid": rid, "made_in": mode, "score": alert["score"], "channel": channel, "thread": thread,
                 "page": sanitize.scrub_text(str(row.get("page") or ""))[:80],
                 "cohort": "paid" if row.get("cohort") == "paid" else "free"}
         draft = self.write_draft(meta, channel, thread, words=str(row.get("comment") or ""), name=self.first_name_of(uid))
@@ -520,7 +526,7 @@ class Replies:
             return "detractor:no-draft"
 
         def create(old):
-            if old and old.get("status") != "rejected":
+            if old and old.get("status") != "rejected" and (old.get("made_in") == mode or self._done(old)):
                 return None, None                          # somebody else's draft landed first: keep that one
             history = (old or {}).get("history", [])
             version = int((old or {}).get("version", 0)) + 1
@@ -571,8 +577,10 @@ class Replies:
         return None
 
     # --- the card ---------------------------------------------------------------------------------------------
-    def _mode_line(self) -> str:
+    def _mode_line(self, rec: dict) -> str:
         mode = config.detractor_send_mode()
+        if mode == "live" and rec.get("made_in") != "live":
+            return OLD_TEST_DRAFT if rec.get("made_in") == "test" else OLD_OFF_DRAFT
         if mode == "live":
             return "Approve sends this from hello@ to the couple, with a copy to hello@."
         if mode == "test":
@@ -584,7 +592,7 @@ class Replies:
         out = [{"type": "context", "elements": [{"type": "plain_text", "text": head[:300]}]},
                {"type": "section", "text": {"type": "plain_text", "emoji": False,
                                             "text": f"Subject: {rec['subject']}\n\n{rec['body']}"[:3000]}},
-               {"type": "context", "elements": [{"type": "plain_text", "text": footer or self._mode_line()}]},
+               {"type": "context", "elements": [{"type": "plain_text", "text": footer or self._mode_line(rec)}]},
                {"type": "context", "elements": [{"type": "plain_text", "text": CAUTION}]}]
         if footer is None and any(ACTIONS[k] in rec["body"] for k in ("venue_missing", "price_wrong")):
             out.append({"type": "context", "elements": [{"type": "plain_text", "text": FOLLOW_UP}]})
@@ -746,6 +754,9 @@ class Replies:
         if not self.sender.configured():
             tell("The mail link to Xano isn't set up yet. Nothing was sent.")
             return "detractor:no-sender"
+        if mode == "live" and rec.get("made_in") != "live":
+            tell(self._mode_line(rec) + " Nothing was sent.")
+            return "detractor:wrong-mode"
         if mode == "live" and not self.store.durable():
             tell("I have nowhere safe to record the send (no storage volume), so I won't send. Nothing was sent.")
             return "detractor:no-volume"

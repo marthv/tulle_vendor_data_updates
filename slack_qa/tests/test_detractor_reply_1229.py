@@ -250,7 +250,26 @@ def test_test_mode_goes_to_the_test_address_only_and_does_not_block_live(monkeyp
     assert tap(r, detractor.ACT_APPROVE) == "detractor:sent" and tap(r, detractor.ACT_APPROVE) == "detractor:already-done"
     assert [(m["to"], m["copy"]) for m in r.sender.sent] == [(TEST_TO, False)] and "test address only" in s.posts[-1]["text"]
     monkeypatch.setenv("DETRACTOR_REPLY_SEND", "live")
-    assert tap(r, detractor.ACT_APPROVE) == "detractor:sent" and r.sender.sent[-1]["to"] == ""
+    assert tap(r, detractor.ACT_APPROVE) == "detractor:wrong-mode" and len(r.sender.sent) == 1
+    assert detractor.OLD_TEST_DRAFT in s.whispers[-1]["text"]
+    assert r.request(FEEDBACK, ROOT_TS) == "detractor:drafted"                # "draft it again" really drafts again
+    assert tap(r, detractor.ACT_APPROVE) == "detractor:old-version"
+    assert tap(r, detractor.ACT_APPROVE, version=2) == "detractor:sent" and r.sender.sent[-1]["to"] == ""
+
+
+def test_a_live_card_tapped_in_test_mode_goes_to_the_test_address_and_says_so(monkeypatch):
+    s, r = drafted()
+    monkeypatch.setenv("DETRACTOR_REPLY_SEND", "test")
+    assert tap(r, detractor.ACT_APPROVE) == "detractor:sent" and r.sender.sent[-1]["to"] == TEST_TO
+    assert "test address only" in s.posts[-1]["text"]
+
+
+def test_an_unsent_test_card_is_refused_live_and_the_words_draft_it_again(monkeypatch):
+    monkeypatch.setenv("DETRACTOR_REPLY_SEND", "test")
+    s, r = drafted()
+    monkeypatch.setenv("DETRACTOR_REPLY_SEND", "live")
+    assert tap(r, detractor.ACT_APPROVE) == "detractor:wrong-mode" and r.sender.sent == []
+    assert r.store.get("7")["made_in"] == "test" and detractor.REQUEST.search("draft it again")
 
 
 @pytest.mark.parametrize("value", [None, "", "yes", "1"])
