@@ -18,7 +18,9 @@ def test_b_ordinary_prose_still_passes(text):
 
 
 def test_b_the_couples_words_are_not_stored():
-    s, r = drafted(xano=Xano(comment="purple zebra orchard never listed"))
+    said = "Thanks for telling us about the zebra. Which one did you mean?"
+    claude = Claude({"subject": "Your note", "kind": "other", "message": said, "body": "Hi,\n\n" + said + "\n\nDes, Tulle Together"})
+    s, r = drafted(claude=claude, xano=Xano(comment="purple zebra orchard never listed"))
     saved = r.store.path.read_text()
     assert "purple zebra orchard never" not in saved and '"words"' not in saved and '"user_id"' not in saved
 
@@ -67,8 +69,9 @@ def test_f_first_name(raw, want):
     assert detractor.first_name(raw) == want
 
 
+CLOSE = getattr(detractor, "ACTIONS", {}).get("venue_missing", "")          # "" on the code before the fix
 VENUE = {"subject": "Your venue", "kind": "venue_missing",
-         "message": "Thanks for telling us the orchard barn is not there. " + detractor.ACTIONS["venue_missing"]}
+         "message": "Thanks for telling us the orchard barn is not there. " + CLOSE}
 
 
 def test_f_greets_by_name_names_their_words_and_says_the_one_action():
@@ -82,8 +85,8 @@ def test_f_greets_by_name_names_their_words_and_says_the_one_action():
 
 @pytest.mark.parametrize("message,why", [
     ("Thanks about the orchard barn. We will add it soon.", "exact sentence"),
-    ("Thanks about the orchard barn. We'll fix that. " + detractor.ACTIONS["venue_missing"], "promise of its own"),
-    ("Thank you for the rating. " + detractor.ACTIONS["venue_missing"], "their words")])
+    ("Thanks about the orchard barn. We'll fix that. " + CLOSE, "promise of its own"),
+    ("Thank you for the rating. " + CLOSE, "their words")])
 def test_f_a_draft_off_the_list_is_refused(message, why):
     _, _, problems = detractor.assemble(dict(VENUE, message=message), "", "orchard barn not listed", "free")
     assert any(why in p for p in problems), problems
