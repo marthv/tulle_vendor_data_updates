@@ -7327,8 +7327,8 @@
       "id": "EXP-2026-12-price-anchors",
       "kind": "ab",
       "one_line_test": "Do higher prices ($39 / $89 / $150) bring in more money per plans-page viewer than $35 / $60 / $135?",
-      "one_line_result": "Not read yet: running; read on its review date. The board undercounts until the server feed is on.",
-      "result_as_of": "2026-12-27",
+      "one_line_result": "Not read yet: running. The board scores on server events (feed on since 2026-12-28). First look 2026-12-31 (a look, not a call); call 2027-01-23.",
+      "result_as_of": "2026-12-30",
       "mixpanel_url": "https://mixpanel.com/project/3963130/app/boards#id=11722685",
       "category": "Pricing & payments",
       "name": "Price test 50/50: $35 / $60 / $135 (A) against $39 / $89 / $150 (B) for new accounts",
@@ -8516,6 +8516,77 @@
         },
         "locked_on": "2026-12-29"
       }
+    },
+    {
+      "id": "EXP-2026-12-assistant-one-track",
+      "kind": "usage",
+      "one_line_test": "Do Forever couples still ask, compare and reach their wedding and pricing PDFs on the lighter first screen? Before and after only.",
+      "one_line_result": "Not read yet. No bar was set before launch.",
+      "result_as_of": "2026-12-30",
+      "category": "Assistant",
+      "name": "Tulle Assistant: one-track first screen (chat 1.0.6), before and after",
+      "status": "live",
+      "framework_version": 2,
+      "owner": "Vivek",
+      "launched_by": "Vivek (published to production)",
+      "tier": "ux",
+      "bucket": "planner_engagement",
+      "in_rotation": false,
+      "themes": [
+        "planner",
+        "assistant",
+        "first screen"
+      ],
+      "tldr": "A launch to all Forever couples at once, not a split test. New Assistant first screen, lighter More menu, fewer buttons under answers, 'Build my Wedding' opens on Saved.",
+      "what_changed": "Production 2026-12-30 02:14 UTC (WeWeb build 1587, was 1582), Assistant chat 1.0.6: one-track first screen (Compare venues, two tiles, one link), lighter More menu, smaller card price line, fewer buttons under answers, bridge links on; 'See your saved list in Build my Wedding' lands on Saved; no 'Back to Tulle Assistant' link; no 'Was this helpful?' prompt (the faint thumbs under answers stay). Page chat only; the floating bubble is not on one-track. Free and short-plan couples see the same locked page.",
+      "surfaces": [
+        "weweb:planner",
+        "component:ww-planner-chat"
+      ],
+      "audience": {
+        "segment": "Forever couples (and others the Assistant lets in) on the Assistant page",
+        "est_daily_exposed": 4,
+        "est_note": "About 56 couples were shown the first screen 12-15 to 12-28, internal accounts out (run/assistant-first-screen-2026-12-29/NOTE.md). Small: only a large change can be seen."
+      },
+      "hypothesis": "If the first screen offers one main action and fewer buttons, then more Forever couples compare venues and ask questions, because there is less to choose between.",
+      "tests": "Do Forever couples compare, ask and come back at least as much as before, and still reach their wedding and pricing PDFs?",
+      "goal": "No bar set before launch. Owner 2026-12-29: 'yeah lets do C for both that looks good. then we'll measure'. The read date is the station's pick, not the owner's.",
+      "primary_metric": "No bar set before launch. To read: couples who ask or compare, days per couple, and taps to My wedding and pricing PDFs, 14 days after vs 14 days before.",
+      "metric": {
+        "key": "manual",
+        "params": {},
+        "direction": "up",
+        "baseline": null,
+        "mde_rel": null,
+        "label": "Forever couples who compare or ask on the Assistant page",
+        "baseline_note": "Not set at launch. Compare before and after on rec_compare_shown and rec_refine_sent; split by publish time. rec_onetrack_* events are new, so they have no before."
+      },
+      "guardrails": [
+        {
+          "key": "manual",
+          "label": "No bar set before launch. 1.0 is a placeholder the registry check requires, not a pass or fail line.",
+          "max_drop_rel": 1.0
+        }
+      ],
+      "assignment": {
+        "type": "rollout",
+        "note": "Everyone with access gets it. No control group; read as before and after."
+      },
+      "design": "pre/post",
+      "start_date": "2026-12-30",
+      "end_date": null,
+      "planned_days": 14,
+      "max_days": 28,
+      "review_date": "2027-01-13",
+      "dates_note": "Live 2026-12-30 02:14 UTC. First read 2027-01-13 (14 days, station pick). Inside the window of the other running tests.",
+      "reporting": "manual",
+      "rollback": "WeWeb editor, Assistant page chat element 77034263: set oneTrack to false and publish (saved copy tulletogether .claude/weweb_backups/assistant_page_chat_77034263_pre_onetrack_on_2026-12-29.json). That brings back the old first screen and the rating prompt; it does not bring back the removed example box or back link.",
+      "links": [
+        "tulletogether .claude/decisions_2026-12-21/run/assistant-first-screen-2026-12-29/ONE_TRACK_ON.md",
+        "tulletogether .claude/decisions_2026-12-21/run/assistant-105-2026-12-29/CHECK_staging_106_2026-12-29.md"
+      ],
+      "results": [],
+      "decision": ""
     }
   ],
   "changes": [
@@ -9954,6 +10025,72 @@
       ],
       "source": "weweb",
       "ref": "WeWeb deployment 8ac28060-4560-4470-8011-523f3b3f66b8"
+    },
+    {
+      "date": "2026-12-30",
+      "what": "2026-12-30 02:14 UTC production publish (WeWeb build 1587, was 1582): Assistant chat 1.0.6 new first screen for all Forever couples at once; 'Build my Wedding' lands on Saved; no 'Back to Tulle Assistant'; locked-page example box removed (free and short-plan couples see the same locked page). Inbox 0.5.3 and new popup wording, team only.",
+      "affects": [
+        "EXP-2026-12-assistant-one-track"
+      ],
+      "source": "manual",
+      "ref": "OPEN_ITEMS 2026-12-30 02:14"
+    },
+    {
+      "date": "2026-12-30",
+      "what": "Confounding launch for Forever couples only, at 2026-12-30 02:14 UTC: the Assistant first screen changed. Free and short-plan couples see no change, so both price-test sides are touched alike.",
+      "affects": [
+        "EXP-2026-12-price-anchors",
+        "EXP-2027-01-phone-plans-layout",
+        "EXP-2027-01-onboarding-abc",
+        "EXP-2026-12-price-report-total-first",
+        "EXP-2027-01-hide-venue",
+        "EXP-2026-12-nextday-pdfs",
+        "EXP-2026-12-welcome-body",
+        "EXP-2026-12-signup-consent"
+      ],
+      "source": "manual",
+      "ref": "EXP-2026-12-assistant-one-track"
+    },
+    {
+      "date": "2026-12-30",
+      "what": "2026-12-30 02:14 UTC: what Forever couples see changed inside this entry's 12-14 window. It was closed 2026-12-25 and its 01-11 and 02-08 reads are not owed; do not read them as clean if anyone runs them.",
+      "affects": [
+        "EXP-2026-12-assistant-forever-only",
+        "EXP-2026-12-assistant-one-track"
+      ],
+      "source": "manual",
+      "ref": "EXP-2026-12-assistant-one-track"
+    },
+    {
+      "date": "2026-12-30",
+      "what": "From 2026-12-30 02:14 UTC, Assistant page: the 'Was this helpful?' prompt and rec_rating_prompt_shown stop (faint thumbs stay, so rating counts are not comparable). Also stop: wedding_back_to_planner_clicked, assistant_example_tapped, assistant_gate_cta_clicked with position 'example'.",
+      "affects": [
+        "EXP-2026-12-assistant-one-track",
+        "EXP-2026-12-assistant-forever-only"
+      ],
+      "source": "manual",
+      "ref": "CHECK_staging_106_2026-12-29"
+    },
+    {
+      "date": "2026-12-29",
+      "what": "Assistant server full-answers code live from 23:03 UTC (last fix 23:52) with every switch off; from 23:06 a preview for one internal account. No couple sees it.",
+      "affects": [],
+      "source": "manual",
+      "ref": "OPEN_ITEMS 2026-12-29; data repo 57a0823, 2cd0461"
+    },
+    {
+      "date": "2026-12-29",
+      "what": "Inbox real sending switched on for team accounts only (allow-list): provider on about 21:2x UTC, first real message 22:07 UTC. No couple sees it.",
+      "affects": [],
+      "source": "manual",
+      "ref": "OPEN_ITEMS 2026-12-29; Xano function 205"
+    },
+    {
+      "date": "2026-12-30",
+      "what": "About 00:34 UTC: Tulle Bot and report switches for internal Slack messages (new short daily and weekly call, fewer notes, queue notes to DM). Nothing couples see.",
+      "affects": [],
+      "source": "manual",
+      "ref": "OPEN_ITEMS 2026-12-30; data repo 21d5400"
     }
   ]
 }
