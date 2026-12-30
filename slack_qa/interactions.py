@@ -193,6 +193,17 @@ class Interactions:
             return "ignored:no-action"
         act = acts[0]
         aid, pid = act.get("action_id"), act.get("value") or ""
+        if aid and aid.startswith(("tb_em_", "tb_call_")):    # BOT_OPEN cards: REPLY_APPROVERS
+            who = (payload.get("user") or {}).get("id") or ""
+            box = payload.get("container") or {}
+            chan = (payload.get("channel") or {}).get("id") or box.get("channel_id")
+            ts = (payload.get("message") or {}).get("ts") or box.get("message_ts")
+            thread = (payload.get("message") or {}).get("thread_ts") or box.get("thread_ts")
+            if aid.startswith("tb_call_"):
+                import open_asks
+                return open_asks.call_click(self.slack, aid, pid, who, chan, ts, thread)
+            from couple_email import Emails
+            return Emails(self.slack).click(aid, pid, who, chan, ts, thread)
         if aid and aid.startswith("tb_dr_"):                  # a reply to a low rating: its own approver list (REPLY_APPROVERS)
             return self.detractor.click(aid, pid, (payload.get("user") or {}).get("id") or "",
                                         (payload.get("channel") or {}).get("id") or (payload.get("container") or {}).get("channel_id"),

@@ -418,6 +418,19 @@ class XanoSender:
 
 
 class Replies:
+    # couple_email.py reuses this class for other emails: these name what it changes.
+    ACTS = (ACT_APPROVE, ACT_CHANGE, ACT_REJECT)
+    TAG = "dr"
+
+    def mode(self) -> str:
+        return config.detractor_send_mode()
+
+    def on(self) -> bool:
+        return config.detractor_reply()
+
+    def title(self, rec: dict) -> str:
+        return f"Draft reply to a {rec['score']}/5 rating ({rec['cohort']}, {rec['page'] or 'unknown page'})"
+
     def __init__(self, slack, claude=None, xano=None, state=None, limiter=None, store: ReplyStore | None = None,
                  sender=None):
         self.slack, self._claude, self._xano, self.state, self.limiter = slack, claude, xano, state, limiter
@@ -556,14 +569,14 @@ class Replies:
             self.say(channel, thread, "I can't match this alert to a rating with an account, so I won't draft a reply.")
             return "detractor:no-rating"
         rid, uid = str(int(row["id"])), int(row["user_id"])
-        if reports.is_internal(uid, row.get("user_email")) and config.detractor_send_mode() != "test":
+        if reports.is_internal(uid, row.get("user_email")) and self.mode() != "test":
             self.say(channel, thread, "That's a team or test account, so I'm not drafting a reply.")
             return "detractor:internal"
         rec = self.store.get(rid)
         if rec and self._done(rec):
             self.say(channel, thread, self._done_text(rec))
             return "detractor:already-done"
-        mode = config.detractor_send_mode()
+        mode = self.mode()
         if rec and rec.get("status") != "rejected" and rec.get("made_in") == mode:   # the same draft again, no model call
             self.post_card(rec)
             return "detractor:reposted"
@@ -627,7 +640,7 @@ class Replies:
 
     # --- the card ---------------------------------------------------------------------------------------------
     def _mode_line(self, rec: dict) -> str:
-        mode = config.detractor_send_mode()
+        mode = self.mode()
         if mode == "live" and rec.get("made_in") != "live":
             return OLD_TEST_DRAFT if rec.get("made_in") == "test" else OLD_OFF_DRAFT
         if mode == "live":
@@ -637,7 +650,7 @@ class Replies:
         return "Sending is switched off: Approve sends nothing."
 
     def blocks(self, rec: dict, footer: str | None = None) -> list[dict]:
-        head = sanitize.scrub_text(f"Draft reply to a {rec['score']}/5 rating ({rec['cohort']}, {rec['page'] or 'unknown page'})")
+        head = sanitize.scrub_text(self.title(rec))
         out = [{"type": "context", "elements": [{"type": "plain_text", "text": head[:300]}]},
                {"type": "section", "text": {"type": "plain_text", "emoji": False,
                                             "text": f"Subject: {rec['subject']}\n\n{rec['body']}"[:3000]}},
@@ -649,9 +662,9 @@ class Replies:
             value = f"{rec['rid']}|{rec['version']}"
 
             def button(label, action, style=None):
-                b = {"type": "button", "action_id": action, "value": value, "text": {"type": "plain_text", "text": label}}
+                b = {"type": "button", "action_id": action.replace("tb_dr_", f"tb_{self.TAG}_"), "value": value, "text": {"type": "plain_text", "text": label}}
                 return dict(b, style=style) if style else b
-            out.append({"type": "actions", "block_id": f"tb:dr:{value}",
+            out.append({"type": "actions", "block_id": f"tb:{self.TAG}:{value}",
                         "elements": [button("Approve", ACT_APPROVE, "primary"), button("Change", ACT_CHANGE),
                                      button("Reject", ACT_REJECT, "danger")]})
         return out
@@ -659,14 +672,13 @@ class Replies:
     def post_card(self, rec: dict) -> dict:
         # verbatim: the email scrubber reads "looking at venues. Thanks" as an address, and what is shown must be
         # exactly what is sent. check_draft has already refused any address in the subject and body.
-        return self.slack.post_verbatim_blocks(rec["channel"], "Draft reply to a low rating", self.blocks(rec),
+        return self.slack.post_verbatim_blocks(rec["channel"], self.title(rec), self.blocks(rec),
                                                thread_ts=rec["thread"])
 
-    @staticmethod
-    def _done(rec: dict) -> bool:
+    def _done(self, rec: dict) -> bool:
         if rec.get("status") not in ("sent", "sending", "unknown"):
             return False
-        return rec.get("mode") == "live" or rec.get("mode") == config.detractor_send_mode()
+        return rec.get("mode") == "live" or rec.get("mode") == self.mode()
 
     def _done_text(self, rec: dict) -> str:
         if rec.get("status") == "sent":
@@ -737,7 +749,7 @@ class Replies:
 
         def tell(text):
             self.slack.post_ephemeral(channel, user, text, thread_ts=thread)
-        if not config.detractor_reply():
+        if not self.on():
             tell("Replies to ratings are switched off. Nothing was sent.")
             return "detractor:off"
         rec = self.store.get(rid)
@@ -798,7 +810,7 @@ class Replies:
             self.slack.update_verbatim_message(rec["channel"], msg_ts, footer, self.blocks(rec, footer=footer))
 
     def _approve(self, rec: dict, user: str, msg_ts: str, tell) -> str:
-        mode = config.detractor_send_mode()
+        mode = self.mode()
         if not mode:
             tell("Sending is switched off (DETRACTOR_REPLY_SEND is not test or live). Nothing was sent.")
             return "detractor:send-off"
