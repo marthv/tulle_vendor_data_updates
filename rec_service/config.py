@@ -262,6 +262,21 @@ FULL_ANSWERS = os.environ.get("REC_FULL_ANSWERS", "0").strip() == "1"
 FULL_ANSWERS_PREVIEW_IDS = _int_set(os.environ.get("REC_FULL_ANSWERS_PREVIEW_IDS", ""))
 FIRST_WORDS_PREVIEW_IDS = _int_set(os.environ.get("REC_FIRST_WORDS_PREVIEW_IDS", ""))
 
+# Assistant value (owner 2026-12-29, value.py, guard_model.py). Each switch is off by default; its _PREVIEW_IDS list gives the
+# piece to those account ids only while the switch for everyone stays off.
+FREE_VALUE = os.environ.get("REC_FREE_VALUE", "0").strip() == "1"                  # free account: answer + Tulle fact + Forever line
+FREE_VALUE_PREVIEW_IDS = _int_set(os.environ.get("REC_FREE_VALUE_PREVIEW_IDS", ""))
+PAGE_SURFACE = os.environ.get("REC_PAGE_SURFACE", "0").strip() == "1"              # surface / vendor_id / compare_ids on /rec/refine
+PAGE_SURFACE_PREVIEW_IDS = _int_set(os.environ.get("REC_PAGE_SURFACE_PREVIEW_IDS", ""))
+FOREVER_SHAPE = os.environ.get("REC_FOREVER_SHAPE", "0").strip() == "1"            # even comparison lines; budget as two numbers
+FOREVER_SHAPE_PREVIEW_IDS = _int_set(os.environ.get("REC_FOREVER_SHAPE_PREVIEW_IDS", ""))
+NUDGE = os.environ.get("REC_NUDGE", "0").strip() == "1"                            # one line per chat to Saved / Build my Wedding
+NUDGE_PREVIEW_IDS = _int_set(os.environ.get("REC_NUDGE_PREVIEW_IDS", ""))
+FAST_START = os.environ.get("REC_FAST_START", "0").strip() == "1"                  # named venue looked up before the first model turn
+FAST_START_PREVIEW_IDS = _int_set(os.environ.get("REC_FAST_START_PREVIEW_IDS", ""))
+GUARD_MODEL = os.environ.get("REC_GUARD_MODEL", "0").strip() == "1"                # small model reads the sentences for price verdicts
+GUARD_MODEL_PREVIEW_IDS = _int_set(os.environ.get("REC_GUARD_MODEL_PREVIEW_IDS", ""))
+
 ALLOWED_ORIGINS = [o.strip() for o in os.environ.get(
     "REC_ALLOWED_ORIGINS", "https://www.tulletogether.app,https://tulletogether.app").split(",") if o.strip()]
 

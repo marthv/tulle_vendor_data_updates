@@ -218,6 +218,8 @@ def judges(sentence):
     return False
 
 
+TOOL_DATA = contextvars.ContextVar("rec_full_tool_data", default="")
+
 # A dollar figure the model writes must be one it was given this turn (agent.run puts the set in SOURCES).
 SOURCES = contextvars.ContextVar("rec_full_sources", default=None)     # a dict per request: {"figures": () -> set of numbers}
 _DOLLARS = re.compile(r"\$\s?(\d{1,3}(?:,\d{3})+|\d+)(\.\d+)?\s?([kK]\b)?")
@@ -304,8 +306,33 @@ def _salvage(s, allowed):
     return out[:1].upper() + out[1:] + "."
 
 
+# REC_GUARD_MODEL: {sentence: why} from guard_model for the answer being finished, and whether it is on for this request.
+GUARD = contextvars.ContextVar("rec_guard_on", default=False)
+MARKED = contextvars.ContextVar("rec_guard_marked", default=None)
+GUARD_STATS = contextvars.ContextVar("rec_guard_stats", default=None)
+
+
+_SAYS_LESS = re.compile(r"\b(?:no|not|never|nothing|omit\w*|skip\w*|silent|lack\w*|missing|without|only|leaves? out|unreliable|inaccurate)\b|n['’]t\b", re.I)
+
+
+def _mark_holds(sentence, why):
+    """A mark the code can see is wrong is ignored: a "pdf" mark on a sentence that says nothing is missing, and a "verdict"
+    mark on one whose only comparing word is a cheaper date (the venue's own figures)."""
+    if why == "pdf":
+        return bool(_SAYS_LESS.search(sentence))
+    s = str(sentence)
+    return not (_DATE_PRICE.search(s) and not judges(s) and not re.search(r"cheap|expensive", _DATE_PRICE.sub(" ", s), re.I))
+
+
 def keep(sentence, allowed):
     """The sentence as it may be shown, or "" when it has to go."""
+    marked = MARKED.get()
+    if marked and sentence in marked and _mark_holds(sentence, marked[sentence]):     # the small model's mark: dropped; a total or "can't find" loses only the bad clause
+        s = relabel(sentence)
+        out = _salvage(s, allowed) if _protected(s) else ""
+        if _protected(s) and (not out or (out == s and marked[sentence] == "pdf")):
+            return s if not _bad(s, allowed) else out      # never-cut sentences stay
+        return out
     s = relabel(sentence)
     said = restate(s)
     if said and not judges(said) and not unknown_figure(said, allowed):
@@ -450,7 +477,17 @@ def finish(text, shape, facts=(), figures=None):
     the cards' own price lines) stand in: never an empty answer."""
     if not shape or not str(text or "").strip():
         return None
+    MARKED.set(None)
+    if GUARD.get():
+        import guard_model
+        flat = []
+        for _, is_list, line in _units(text):
+            flat += [x for x in textsplit.split(_LIST.sub("", line))] if is_list else [line]
+        marked, stats = guard_model.mark(flat, " ".join(str(f) for f in facts or ()) + " " + str(TOOL_DATA.get() or ""))
+        MARKED.set(marked)
+        GUARD_STATS.set(stats)
     units = _clean(_units(text), _allowed(figures, text))
+    MARKED.set(None)
     if units and _needs_confirm(str(text), " ".join(u[2] for u in units)):
         at = len(units) - 1 if units[-1][2].endswith("?") and len(units) > 1 else len(units)     # before the closing question
         units.insert(at, (units[at - 1][0], False, CONFIRM))

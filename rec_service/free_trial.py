@@ -70,7 +70,7 @@ SHORT_PLANS = (assistant_access.FOUR_WEEK,) + PDF_PLANS
 def _preview(uid):
     """A listed test account (REC_ASSISTANT_FREE_PREVIEW_IDS): covered while the switch is off, and only that account."""
     try:
-        return int(uid) in config.ASSISTANT_FREE_PREVIEW_IDS
+        return int(uid) in config.ASSISTANT_FREE_PREVIEW_IDS or int(uid) in config.FREE_VALUE_PREVIEW_IDS
     except (TypeError, ValueError):
         return False
 

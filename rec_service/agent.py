@@ -44,6 +44,7 @@ import dead_ends
 import estimate
 import free_mode
 import full_answers
+import value
 import lookup
 import neighbors
 import profile_questions as profile_questions_mod
@@ -2148,6 +2149,7 @@ def run(token, user, paid, messages, profile_override=None, memory_notes=None, o
 
     facts_out = full_answers.SOURCES.get()
     if facts_out is not None:
+        facts_out["evidence"] = evidence
         facts_out["figures"] = _given_figures
 
     def _search_venues(states: list[str], guests: int = 0, max_venue_fee: int = 0,
@@ -3076,6 +3078,7 @@ def run(token, user, paid, messages, profile_override=None, memory_notes=None, o
         # Repeats the couple didn't ask for (named, or pointed back at with "compare", "those", "my saved"...).
         hidden = set(prior) | (set() if (SAVED_ASK.search(last_user) or flags["returning_shortlist"])
                                else set(saved_ids))
+        hidden -= set(value.PRELOOK.get())     # they asked about these (or are looking at them): never a "repeat" bounce
         names = {**{c["vendor_id"]: c.get("name") for c in saved_cards_holder.get("cards") or []},
                  **{k: v.get("name") for k, v in seen.items()}}
         again = [v for v in vendor_ids or [] if v in hidden and v not in seen_again_ok
@@ -3521,9 +3524,34 @@ def run(token, user, paid, messages, profile_override=None, memory_notes=None, o
             context += ("\nPRE-SEARCH: search_venues has already run for the couple's latest message - its result is "
                         "the tool result below. Answer from it and call present_recommendations; search again only "
                         "if it misread what they asked (wrong place, type or size) or fewer than 3 venues fit.")
+    if value.NOTE.get():     # REC_PAGE_SURFACE
+        context += "\n" + value.NOTE.get()
+    prelook_msgs = []
+    if value.PRELOOK.get() and not presearch_msgs and not free and not prog.cancelled():
+        # REC_FAST_START / REC_PAGE_SURFACE: the venues they named (or are looking at) are priced here, not by a first model turn
+        calls, results = [], []
+        t_pre = time.time()
+        for i, vid in enumerate(list(value.PRELOOK.get())[:3]):
+            for tool_name in ("venue_pricing", "venue_details"):
+                tool = next((t for t in tool_list if (getattr(t, "name", None) or getattr(t, "__name__", None)) == tool_name), None)
+                if tool is None:
+                    continue
+                try:
+                    out = (getattr(tool, "func", None) or tool)(vendor_id=vid)
+                except Exception as e:
+                    print("prelook failed:", repr(e)[:160])
+                    continue
+                tid = "toolu_prelook_%d_%s" % (i, tool_name)
+                calls.append({"type": "tool_use", "id": tid, "name": tool_name, "input": {"vendor_id": vid}})
+                results.append({"type": "tool_result", "tool_use_id": tid, "content": out})
+        presearch_ms += int((time.time() - t_pre) * 1000)
+        if calls:
+            prelook_msgs = [{"role": "assistant", "content": calls}, {"role": "user", "content": results}]
+            context += ("\nALREADY LOOKED UP: the venue(s) in the tool results below have been looked up for this question. "
+                        "Do not look them up again; call present_recommendations now with their vendor_id.")
     msgs = [dict(m) for m in messages]
     msgs[0] = {"role": msgs[0]["role"], "content": context + "\n\n" + msgs[0]["content"]}
-    msgs += presearch_msgs
+    msgs += presearch_msgs + prelook_msgs
 
     client = claude_client()
     usage = {"input_tokens": 0, "cache_read_tokens": 0, "cache_write_tokens": 0, "output_tokens": 0,
@@ -3545,6 +3573,8 @@ def run(token, user, paid, messages, profile_override=None, memory_notes=None, o
                  "cache_control": system_cache_control()}]
                # REC_FULL_ANSWERS: this question's length and price rule, outside the cached block
                + ([{"type": "text", "text": full_answers.block()}] if full_answers.block() else [])
+               + ([{"type": "text", "text": value.SHAPE_RULE.strip()}]
+                  if (not light and value.shape_on(user) and value.wants_shape(last_user)) else [])
                + ([{"type": "text", "text": free_mode.RULES + ("\n" + free_mode.COST_TOOLS_RULE if cost_on else "")}]
                   if free else []),
         tools=tool_list,

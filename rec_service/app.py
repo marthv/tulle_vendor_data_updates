@@ -64,6 +64,7 @@ import core_v2c
 import core_v2f
 import core_v2g
 import full_answers
+import value
 import core_v2b
 import anthropic
 from chips import (STARTER_CHIPS, STARTER_CHIPS_COST_TOOLS, CHIP_TOPUPS, dedupe_chips, ensure_chips,
@@ -318,6 +319,24 @@ def _answer_shape(kind, user, messages, paid, access):
     return full_answers.shape_for(last if isinstance(last, str) else "", full_answers.ENTRY.get())
 
 
+def _prepare_full(token, user, question, history, prior_ids):
+    """REC_PAGE_SURFACE / REC_FAST_START, full members: what the page points at, and the named venue, priced before the
+    model's first turn. Changes prior_ids in place (those venues may be shown as cards). Never fails the answer."""
+    if not (value.page() or value.fast_on(user)):
+        return
+    try:
+        named = []
+        if value.fast_on(user):
+            named = value.find_named(token, question, value.history_cards(history))
+        cards, kind = value.page_cards(named)
+        value.NOTE.set(value.page_note(cards, kind))
+        look = cards or named
+        value.PRELOOK.set(tuple(c["vendor_id"] for c in look if (c.get("category") or "Venue") == "Venue")[:3])
+        prior_ids += [v for v in value.PRELOOK.get() if v not in prior_ids]
+    except Exception as e:
+        print("prepare_full failed:", repr(e)[:160])
+
+
 def _fact_lines(result):
     """"Dobbin St: About $31,800 for 120 guests before tax and tip, an estimate." from the answer's own venue cards."""
     out = []
@@ -333,6 +352,8 @@ def _pf(out, user, asked=None):
     A new dict: the full answer (out["text"]) is still what is stored and what the model reads back."""
     if not config.PHOTO_FIRST or not isinstance(out, dict):
         return out
+    if out.get("free_value"):     # REC_FREE_VALUE: the answer is the words, never the one line
+        return dict(photo_first.strip(out), full_answer=True)
     if not photo_first.on(user) or _is_ww(out):   # not asked for (the bubble...), the 50/50's control arm, or a whole-wedding answer: today's response
         return photo_first.strip(out)
     try:
@@ -458,6 +479,9 @@ class RefineBody(BaseModel):
     ctx_arm: str = Field("", max_length=16)   # 11-14 context-first test: "context" | "control" | "" (test off)
     ww: Optional[dict] = None     # 11-15 whole-wedding flow (whole_wedding.py): sent only by a page that can draw its
                                   # cards. {v, action?, category?, answers?, skip?, active?}. None = flow never runs.
+    surface: str = ""             # 12-29 (REC_PAGE_SURFACE): "discovery" | "venue" | "assistant"; absent = today
+    vendor_id: str = ""           # the venue page's venue (Vendor_ID, or the row id WeWeb links carry)
+    compare_ids: list = []        # the venues open in compare
     onboarding: bool = False      # 11-23: the sign-up flow's one question (REC_ONBOARDING): not counted as a free question
     entry: str = ""       # 12-12: how the question was entered: "chip" | "typed" | other source ids (page's `via`); ids only
     chip_idx: int = -1    # 12-12: which chip (0-based position among the chips shown) when entry == "chip"
@@ -465,6 +489,16 @@ class RefineBody(BaseModel):
 
     # 12-12 round 2: these three are telemetry only. A value that does not fit is IGNORED (becomes the default), never a 422 that would fail the
     # couple's question - with REC_CORE_V2 off the old server never looked at them at all.
+    @field_validator("surface", "vendor_id", mode="before")
+    @classmethod
+    def _page_word(cls, v):     # a value that does not fit is ignored, never a 422
+        return str(v)[:24] if isinstance(v, (str, int)) and not isinstance(v, bool) else ""
+
+    @field_validator("compare_ids", mode="before")
+    @classmethod
+    def _page_ids(cls, v):
+        return [str(x)[:24] for x in v if isinstance(x, (str, int))][:3] if isinstance(v, list) else []
+
     @field_validator("entry", "chip_id", mode="before")
     @classmethod
     def _id_or_blank(cls, v):
@@ -756,7 +790,7 @@ def _gate(kind, user, chat_id=0, waive_free=False, row_kind=None, lookup_free=Fa
         return _trial_gate(user, chat_id, waive_free)
     paid = xano.beta_member(user)
     access = xano.has_paid_access(user)
-    f_rows = _POOL.submit(xano.user_usage, user["id"])
+    f_rows = _read(xano.user_usage, user["id"])
     f_spend = _POOL.submit(xano.spend_today)
     # Feedback matters for paid members (beta check-in) and, in free mode, for free users (required once).
     f_fb = _POOL.submit(_feedback_given, user["id"]) if paid or not config.FOREVER_ONLY else None
@@ -813,7 +847,7 @@ def _trial_gate(user, chat_id, waive_free):
     """_gate for a held free-trial question (free_trial): no per-couple allowance here (the trial's own count already
     ran); the kill switch and both spend caps still apply. Never "paid": detail follows what the account already sees."""
     access = xano.has_paid_access(user)
-    f_rows = _POOL.submit(xano.user_usage, user["id"])
+    f_rows = _read(xano.user_usage, user["id"])
     spend, free_spend = xano.spend_today()
     rows = f_rows.result()
     base = {"user_id": user["id"], "kind": free_trial.row_kind(waive_free), "chat_id": chat_id, "model": config.MODEL,
@@ -1041,13 +1075,30 @@ def _run_guarded(kind, token, user, messages, chat_id=0, prior_ids=(), active_fi
         # Detail: full members get figures; a non-member with a plan gets fit, not numbers ("light"); no plan at
         # all gets no price of any kind ("free", 2026-10-14).
         t_model = time.time()
+        free_value = kind == "refine" and value.applies_free(user, ticket)
+        if free_value:
+            price_q = False
+        last_q = messages[-1].get("content") if messages else ""
+        last_q = last_q if isinstance(last_q, str) else ""
+        prior_ids = list(prior_ids or ())
+        value.NOTE.set("")
+        value.PRELOOK.set(())
+        if not free_value and kind == "refine" and _detail(paid, access) == "full":
+            _prepare_full(token, user, last_q, history, prior_ids)
         shape = _answer_shape(kind, user, messages, paid, access)
         full_answers.SHAPE.set(shape)
         sources = {} if shape else None
         full_answers.SOURCES.set(sources)
         if shape and tracker and full_answers.first_words_for(user) and hasattr(tracker, "full_answer") and photo_first.on(user):
             tracker.full_answer(lambda words, s=shape, src=sources: full_answers.streamed(words, s, src.get("figures")))
-        result, usage = agent.run(token, user, access, messages, memory_notes=notes, user_context=user_context,
+        if not shape and value.shape_on(user) and kind == "refine" and paid and access and value.wants_shape(last_q) \
+                and not free_trial.current(user):
+            shape = "full"     # REC_FOREVER_SHAPE: a comparison or a budget question is shown in full
+            full_answers.SHAPE.set(shape)
+            sources = {}
+            full_answers.SOURCES.set(sources)
+        result, usage = value.free_run(token, user, messages, history, tracker) if free_value else agent.run(
+                                  token, user, access, messages, memory_notes=notes, user_context=user_context,
                                   detail=_detail(paid, access),
                                   prior_vendor_ids=prior_ids, active_filters=active_filters,
                                   preferences=pref_hint, profile_questions=qs,
@@ -1072,11 +1123,12 @@ def _run_guarded(kind, token, user, messages, chat_id=0, prior_ids=(), active_fi
         return _stopped(kind, paid, access, rows, feedback_given)
     redactions = None
     result = free_trial.price_guard(result)     # before any sentence split can part a sign from its number
-    if _detail(paid, access) == "free":   # price-free mode: price guard on text, cards and chips (code, not only the prompt)
+    if not free_value and _detail(paid, access) == "free":   # price-free mode: price guard on text, cards and chips (code, not only the prompt)
         # REC_FREE_BUDGET_FIT: the three verdict phrases survive (only in a sentence with no figure at all).
         result = free_mode.sanitize_result(result, allow_verdicts=bool(usage.get("budget_fit")), v2=config.CORE_V2, planning=config.COST_TOOLS_IN_CHAT)
         redactions = result.pop("price_redactions", 0)
-    result = free_trial.answer_filters(result)
+    if not free_value:     # free_run checks its own blocks; these filters would add a pointer to the PDF
+        result = free_trial.answer_filters(result)
     if config.VENUE_LOG and usage.get("venue_keywords"):
         typed = next((m.get("content") for m in reversed(messages or []) if m.get("role") == "user"
                       and isinstance(m.get("content"), str)), "")
@@ -1103,11 +1155,21 @@ def _run_guarded(kind, token, user, messages, chat_id=0, prior_ids=(), active_fi
     if saved_lines:
         result["notes_saved"] = list(saved_lines) + list(result.get("notes_saved") or [])
     if shape:     # REC_FULL_ANSWERS: the guard and the length; None = today's form, with the model's text untouched
+        full_answers.GUARD.set(config.GUARD_MODEL or full_answers._listed(user, config.GUARD_MODEL_PREVIEW_IDS))
+        full_answers.GUARD_STATS.set(None)
+        full_answers.TOOL_DATA.set(" ".join((sources or {}).get("evidence") or [])[:6000])
         shown = full_answers.finish(result.get("text"), shape, _fact_lines(result), (sources or {}).get("figures"))
+        full_answers.GUARD.set(False)
+        guard_stats = full_answers.GUARD_STATS.get()
+        if guard_stats:     # its cost counts toward the same spend as the answer
+            usage["router_cost_usd"] = (usage.get("router_cost_usd") or 0) + guard_stats["cost_usd"]
+            print("guard_model ms=%s ok=%s cost=%.6f" % (guard_stats["ms"], guard_stats["ok"], guard_stats["cost_usd"]))
         if shown:
             result.update(text=shown, answer_shape=shape)
         full_answers.SHAPE.set("")
         full_answers.SOURCES.set(None)
+    if not free_value and kind == "refine" and value.nudge_on(user) and paid and access and not free_trial.current(user):
+        result = dict(result, text=value.nudge(result.get("text"), last_q, result.get("cards"), history))
     if reuse_fp is not None and not (tracker and tracker.cancelled()):
         # stores only a normal answer (opening_reuse.reusable); then release anyone waiting on this run
         opening_reuse.STORE.put(user["id"], reuse_fp, result, parts=reuse_parts, src="prewarm" if prewarm else "opening")
@@ -1163,6 +1225,8 @@ def _run_guarded(kind, token, user, messages, chat_id=0, prior_ids=(), active_fi
                       plan_next=plan.next_step(plan_rows, asked, plan.covered_slots(
                           usage.get("categories"), messages[-1].get("content") if messages else ""))
                       if config.PLAN_NEXT_STEP else None)
+    if free_value:
+        result = dict(result, free_left=free_trial.current().left(), chips=[], plan_next=None)
     return dict(result, paid=paid, has_access=access,
                 **_counters(kind, paid, rows, counted_free, feedback_given, access))
 
@@ -1405,6 +1469,8 @@ def _compare_ask(user, text, history=(), chat_id=0):
     """REC_COMPARE_ASK (owner 2026-11-27): "compare venues", "Compare my saved venues"... typed or tapped as a chip ->
     ask which venues, with a picker of their saved venues and this chat's venues; its Compare button runs compare_picked
     (the side by side). No model, no question used (like /rec/tool). None = not that request (or the switch is off)."""
+    if len(value.page().get("compare_ids") or []) >= 2:     # compare is open: the venues are known
+        return None
     if config.KILL_SWITCH or free_trial.current(user) or not compare.ask_on(user) or not compare.is_ask(text):
         return None
     t0 = time.time()
@@ -1428,6 +1494,8 @@ def _lookup_fast(token, user, text, last_assistant="", chat_id=0, tracker=None, 
                  chat_states=(), history=()):
     """The fast answer for "look up <venue>", or None (not a lookup, or unsure -> the model answers as before).
     chat_states (REC_DID_YOU_MEAN): the states of the chat's latest search - "Central park" during a New York chat."""
+    if value.applies_free(user, free_trial.current(user)):
+        return None          # REC_FREE_VALUE: a free question is written by value.free_run, never a bare name card
     if config.DEAD_END_FIXES:
         out = _source_fast(token, user, text, chat_id, tracker, history)    # "show me the actual pdf" (no model)
         if out is not None:
@@ -2214,6 +2282,8 @@ def _refine_in_chat(token, user, chat, text, background, tracker=None, quote=Non
         # They answered one of the opening's 2 questions: ask the other one now, its answers as the chips.
         out["questions"] = rest[:1]
         out["chips"] = [o["label"] for o in rest[0]["options"]][:4]
+    if out.get("free_value"):
+        out["chips"] = []
     _open_ended(out)
     _carry_stated_guests(out, text, history)
     if (chat.get("title") or "").startswith("Venue picks"):
@@ -2265,6 +2335,8 @@ def _refine_route(token, user, body, background):
     full_answers.ENTRY.set(None if body.quote is not None else (body.entry or ""))   # REC_FULL_ANSWERS: typed questions only
     if config.CORE_V2:      # 12-12: chip vs typed rides on the existing rec_server_request event (core_v2c.entry_props)
         core_v2c.set_entry(body.entry, body.chip_idx, body.chip_id)
+    value.set_page(user, body.surface, body.vendor_id, body.compare_ids)
+    xano.USAGE_MEMO.set({} if value.fast_on(user) else None)     # REC_FAST_START: usage rows are read once per request
     if body.quote is not None and not _can_attach(user):
         raise HTTPException(403, {"status": "quote_forever_only"})   # only when REC_QUOTE_AUDIENCE=forever (11-08 rule)
     try:
@@ -2422,6 +2494,8 @@ def _refine(token, user, body, background, tracker):
         if out.get("price_locked"):
             out["chips"] = free_mode.chips(out["chips"], planning=config.COST_TOOLS_IN_CHAT)
         out["chips"] = _next_step(out)   # client-held turns carry no chips
+    if out.get("free_value"):
+        out["chips"] = []
     _open_ended(out)
     _carry_stated_guests(out, text, [])
     chat = xano.create_chat(user["id"], _question_title(text))

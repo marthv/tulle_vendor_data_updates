@@ -245,10 +245,19 @@ def _search_all(table_id, search):
     return rows
 
 
+USAGE_MEMO = contextvars.ContextVar("rec_usage_memo", default=None)     # REC_FAST_START: {user id: rows} for one request
+
+
 def user_usage(user_id):
     """All of this user's rec_usage rows (small: a few per user)."""
     uid = int(user_id)
-    return [r for r in _search_all(config.USAGE_TABLE_ID, [{"user_id": uid}]) if int(r.get("user_id") or 0) == uid]
+    memo = USAGE_MEMO.get()
+    if memo is not None and uid in memo:
+        return list(memo[uid])
+    rows = [r for r in _search_all(config.USAGE_TABLE_ID, [{"user_id": uid}]) if int(r.get("user_id") or 0) == uid]
+    if memo is not None:
+        memo[uid] = rows
+    return list(rows)
 
 
 def spend_today_usd():
