@@ -1,6 +1,6 @@
 """The one fix round after the 2026-12-29 check, one test per item. Fakes only; names and addresses are made up."""
 import pytest
-from test_detractor_reply_1229 import (FEEDBACK, ROOT_TS, Sender, Slack, Xano, drafted, replies, switches, tap,  # noqa: F401
+from test_detractor_reply_1229 import (COUPLE, FEEDBACK, ROOT_TS, Claude, Sender, Slack, Xano, drafted, replies, switches, tap,  # noqa: F401
                                        thread_msg)
 
 import detractor
@@ -60,3 +60,37 @@ def test_e_a_restart_mid_send_is_said_in_the_thread_once():
 def test_e_app_start_up_calls_it():
     import pathlib
     assert ".on_start()" in (pathlib.Path(detractor.__file__).parent / "app.py").read_text(encoding="utf-8")
+
+
+@pytest.mark.parametrize("raw,want", [("sam lee", "Sam"), ("McKay", "McKay"), ("", ""), ("x@y.com", ""), ("test", ""), ("J", "")])
+def test_f_first_name(raw, want):
+    assert detractor.first_name(raw) == want
+
+
+VENUE = {"subject": "Your venue", "kind": "venue_missing",
+         "message": "Thanks for telling us the orchard barn is not there. " + detractor.ACTIONS["venue_missing"]}
+
+
+def test_f_greets_by_name_names_their_words_and_says_the_one_action():
+    claude = Claude(VENUE)
+    s, r = drafted(claude=claude, xano=Xano(comment="orchard barn not listed", first="robin"))
+    body = r.store.get("7")["body"]
+    assert body == "Hi Robin,\n\n" + VENUE["message"] + "\n\nDes, Tulle Together" and len(body.split()) < 110
+    assert "Robin" not in claude.asked[0] and "someone has to do it" in str(s.cards()[0]["blocks"])
+    assert COUPLE not in s.everything()
+
+
+@pytest.mark.parametrize("message,why", [
+    ("Thanks about the orchard barn. We will add it soon.", "exact sentence"),
+    ("Thanks about the orchard barn. We'll fix that. " + detractor.ACTIONS["venue_missing"], "promise of its own"),
+    ("Thank you for the rating. " + detractor.ACTIONS["venue_missing"], "their words")])
+def test_f_a_draft_off_the_list_is_refused(message, why):
+    _, _, problems = detractor.assemble(dict(VENUE, message=message), "", "orchard barn not listed", "free")
+    assert any(why in p for p in problems), problems
+
+
+def test_f_cost_sentence_follows_the_account_and_no_words_overrides_the_model():
+    free = dict(VENUE, kind="cost", message="You mentioned the paywall. " + detractor.ACTIONS["cost_free"])
+    assert detractor.assemble(free, "", "paywall", "free")[2] == []
+    assert any("exact sentence" in p for p in detractor.assemble(free, "", "paywall", "paid")[2])
+    assert any("exact sentence" in p for p in detractor.assemble(VENUE, "", "", "free")[2])

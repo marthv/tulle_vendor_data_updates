@@ -16,9 +16,9 @@ FEEDBACK, ROOT_TS = "C0FEEDBACK", "1798560000.000100"
 COUPLE, TEST_TO = "couple.person@example.com", "our.test@example.com"
 ASK = ("can you draft an email response that we should send to this user and let me approve the draft so you can send "
        "to them from our gmail account? Include subject line and body")
-GOOD = {"subject": "What were you looking for?",
-        "body": "Hi there,\n\nThank you for the rating. What were you looking for, and where did we fall short? A person "
-                "on our team reads every reply.\n\nDes, Tulle Together"}
+CLOSING = "What were you looking for, and where did we fall short?"
+GOOD = {"subject": "What were you looking for?", "kind": "no_words", "message": "Thank you for the rating. " + CLOSING}
+GOOD_BODY = "Hi,\n\n" + GOOD["message"] + "\n\nDes, Tulle Together"
 SECOND = {"subject": "About your venue search",
           "body": "Hi there,\n\nThanks for rating us. Which venue were you looking for? Just reply here.\n\nDes, Tulle Together"}
 
@@ -62,14 +62,19 @@ class Claude(FakeClaude):
 class Xano:
     enabled = True
 
-    def __init__(self, score=2, comment="nnnnnnnnnnnn", uid=4242):
+    def __init__(self, score=2, comment="nnnnnnnnnnnn", uid=4242, first=""):
+        self.first = first
         self.row = {"id": 7, "user_id": uid, "user_email": COUPLE, "score": score, "comment": comment, "page": "Discovery",
                     "cohort": "paid", "slack_posted_at": int(float(ROOT_TS) * 1000) + 900, "created_at": 0}
 
     def get(self, path, params=None):
         if path == "/table/77/content":
             return {"items": [self.row], "nextPage": None}
-        raise AssertionError(path)                                   # the bot reads ratings, never an account
+        if path == f"/table/77/content/{self.row['id']}":
+            return self.row
+        if path == f"/table/1/content/{self.row['user_id']}":
+            return {"First_Name": self.first, "email": COUPLE}        # only the name may come out of this
+        raise AssertionError(path)
 
 
 class Sender:
@@ -121,7 +126,7 @@ def test_draft_has_subject_body_three_buttons_and_no_address():
     s, r = drafted()
     card = s.cards()[0]
     text = card["blocks"][1]["text"]
-    assert text["type"] == "plain_text" and text["text"] == f"Subject: {GOOD['subject']}\n\n{GOOD['body']}"
+    assert text["type"] == "plain_text" and text["text"] == f"Subject: {GOOD['subject']}\n\n{GOOD_BODY}"
     assert [e["action_id"] for e in card["blocks"][-1]["elements"]] == ["tb_dr_approve", "tb_dr_change", "tb_dr_reject"]
     assert card["thread_ts"] == ROOT_TS
     assert COUPLE not in s.everything()
@@ -158,15 +163,15 @@ def test_team_account_gets_no_draft_except_in_test_mode(monkeypatch):
                                  "Hi there,\n\nSorry! Here's 20% off.\n\nDes, Tulle Together",
                                  "Hi there,\n\nWrite to a.b@example.com.\n\nDes, Tulle Together"])
 def test_a_bad_draft_is_refused_and_redrafted(bad):
-    claude = Claude({"subject": "Hello", "body": bad}, GOOD)
+    claude = Claude({"subject": "Hello", "kind": "no_words", "message": bad.split("\n\n")[1] + " " + CLOSING}, GOOD)
     s, r = drafted(claude=claude)
     assert len(claude.asked) == 2 and "refused because" in claude.asked[1]
-    assert len(s.cards()) == 1 and GOOD["body"] in s.cards()[0]["blocks"][1]["text"]["text"]
+    assert len(s.cards()) == 1 and GOOD_BODY in s.cards()[0]["blocks"][1]["text"]["text"]
     assert "great price" not in s.everything() and "20%" not in s.everything() and "a.b@" not in s.everything()
 
 
 def test_three_bad_drafts_post_nothing_to_approve():
-    claude = Claude({"subject": "Hello", "body": "Here's 20% off.\nDes, Tulle Together"})
+    claude = Claude({"subject": "Hello", "kind": "no_words", "message": "Here's 20% off. " + CLOSING})
     s = Slack()
     r = replies(s, claude)
     assert r.request(FEEDBACK, ROOT_TS) == "detractor:no-draft"
@@ -174,9 +179,9 @@ def test_three_bad_drafts_post_nothing_to_approve():
 
 
 def test_ordinary_prose_with_at_is_shown_exactly():
-    words = {"subject": "Your search", "body": "Hi there,\n\nTell us what you were looking at yesterday. Thanks.\n\n"
-                                               "Des, Tulle Together"}
-    s, r = drafted(claude=Claude(words))
+    said = "Tell us what you were looking at yesterday. Thanks. " + CLOSING
+    words = {"subject": "Your search", "body": "Hi,\n\n" + said + "\n\nDes, Tulle Together"}
+    s, r = drafted(claude=Claude({"subject": "Your search", "kind": "no_words", "message": said}))
     assert words["body"] in s.cards()[0]["blocks"][1]["text"]["text"]
     assert tap(r, detractor.ACT_APPROVE) == "detractor:sent" and r.sender.sent[0]["body"] == words["body"]
 
@@ -185,10 +190,10 @@ def test_ordinary_prose_with_at_is_shown_exactly():
 def test_approve_sends_once_the_words_on_the_card_and_says_who():
     s, r = drafted()
     assert tap(r, detractor.ACT_APPROVE) == "detractor:sent"
-    assert r.sender.sent == [{"rating_id": 7, "to": "", "subject": GOOD["subject"], "body": GOOD["body"], "copy": True}]
+    assert r.sender.sent == [{"rating_id": 7, "to": "", "subject": GOOD["subject"], "body": GOOD_BODY, "copy": True}]
     assert "Approved by Kate" in s.posts[-1]["text"] and "UTC" in s.posts[-1]["text"] and s.updates
     rec = r.store.get("7")
-    assert rec["status"] == "sent" and rec["outcome"] == "approved" and rec["by"] == "UDES" and rec["final"]["body"] == GOOD["body"]
+    assert rec["status"] == "sent" and rec["outcome"] == "approved" and rec["by"] == "UDES" and rec["final"]["body"] == GOOD_BODY
     assert COUPLE not in s.everything() and COUPLE not in r.store.path.read_text()
 
 
