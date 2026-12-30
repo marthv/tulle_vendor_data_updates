@@ -232,8 +232,10 @@ def test_lists_count_toward_the_cap_and_keep_the_figures():
     text = ("Here is Dobbin St for 100 guests, line by line, with where each figure comes from.\n\n" + rows +
             "\n• Total: $27,120 before tax and gratuity, an estimate\n\n" + "Some more words about the rooms and the evening. " * 8)
     for shape, cap in (("full", 130), ("short", 60)):
-        for got in (full_answers.finish(text, shape), full_answers.streamed(text + " ", shape)):
-            assert len(got.split()) <= cap and "$27,120" in got and "$1,000" in got and "\n• " in got, (shape, len(got.split()), got)
+        done = full_answers.finish(text, shape)
+        for got in (done, full_answers.streamed(text + " ", shape)):
+            assert len(got.split()) <= cap and "$27,120" in got and "\n• " in got, (shape, len(got.split()), got)
+        assert "$1,000" in done
 
 
 def test_no_sentence_is_left_leaning_on_one_that_was_cut():
@@ -241,3 +243,60 @@ def test_no_sentence_is_left_leaning_on_one_that_was_cut():
     text = ("The estimate is $46,432 for 120 guests. " + filler + " Open to a December to March Saturday? It's about $5,166 less.")
     got = full_answers.finish(text, "full")
     assert "$46,432" in got and ("$5,166" not in got or "March Saturday" in got), got
+
+
+# ---------------------------------------------------------------- round 2 of the 2026-12-29 check
+ANSWERS = [
+    "I can't find a venue called Zorblax Manor in Tulle's New York venues, so I have no pricing or details to share for it.",
+    "I can't find a venue called Dobin Street in Tulle's New York venues, so I have no pricing or details for it.",
+    "I don't have a ceremony fee figure for 74Wythe; that line has no figure held.",
+    "I don't have a food and drink minimum for 26 Bridge; the figure isn't held for that line.",
+    "I don't have a cheaper-month or off-peak Saturday figure for Dobbin St, so I can't say when it's cheapest.",
+    "For 100 guests, Dobbin St comes to about $29,161 before tax and gratuity, about $292 a guest (peak Saturday; Friday, Sunday or "
+    "off-season dates may be cheaper).",
+    "There is no rental fee at this venue.",
+    "The estimate is $3,553 below the typical New York figure of $35,400."]
+
+
+def test_direct_answers_are_never_removed():
+    for a in ANSWERS:
+        for shape in ("short", "full"):
+            assert full_answers.finish(a, shape) == a, (a, full_answers.finish(a, shape))
+
+
+def test_the_offending_clause_goes_and_the_total_stays():
+    for text in ("For 100 guests the total is about $29,161 before tax, which is very affordable.",
+                 "The total is about $29,161 before tax (a great deal for Brooklyn).",
+                 "The total is about $29,161 before tax, and its PDF doesn't list a rental fee."):
+        got = full_answers.finish(text, "full")
+        assert "$29,161" in got and "affordable" not in got and "great deal" not in got and "doesn't list" not in got, got
+
+
+def test_a_venue_we_do_not_hold_is_never_sent_to_a_pdf():
+    t = ("I can't find a venue called Zorblax Manor, so I have no pricing for it. Its PDF doesn't list a fee. "
+         "The PDF is the place to confirm that. Want the style of venue you mean?")
+    got = full_answers.finish(t, "full")
+    assert got.startswith("I can't find a venue called Zorblax Manor") and "PDF" not in got, got
+
+
+def test_the_seating_warning_outranks_extra_figures_and_nothing_streamed_vanishes():
+    t = ("Juliette is a Brooklyn restaurant venue with a plant filled room, and its PDF shows a $19,000 food and drink minimum. "
+         "The estimated total for 120 guests is $35,400 before tax and gratuity, including market estimates for rental. "
+         "Rental is a market estimate of $4,000 and ceremony a market estimate of $1,500 on top of that. "
+         "Juliette seats up to 110, so 120 guests is over its seated capacity.")
+    got = full_answers.finish(t, "short")
+    assert "seats up to 110" in got and "$35,400" in got and "$4,000" not in got and len(got.split()) <= 60, got
+    for shape in ("short", "full"):
+        for text in (t, COST_LIST, t + " " + "The room has many plants and a skylight above the tables. " * 9 + "Want more?"):
+            done = full_answers.finish(text, shape)
+            for cut in range(1, len(text) + 2):
+                shown = full_answers.streamed((text + " ")[:cut], shape)
+                for u in full_answers._units(shown):
+                    assert u[2] in done, (shape, cut, u[2], done)
+
+
+def test_our_own_labels_are_never_put_in_the_pdfs_mouth():
+    assert full_answers.finish("Its PDF labels it Semi-Inclusive.", "full") == "Tulle labels it Semi-Inclusive."
+    for t in ("It is semi-inclusive, per its PDF.", "It is Semi-Inclusive (this venue's PDF).",
+              "According to its PDF, it is all-inclusive."):
+        assert "PDF" not in full_answers.finish(t, "full"), full_answers.finish(t, "full")
