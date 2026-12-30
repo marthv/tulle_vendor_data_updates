@@ -26,14 +26,15 @@ import reports
 import sanitize
 from cards import esc
 from detractor import (ALERT, DRAFT_LOCK, MATCH_WINDOW_S, PHONE, Replies, ReplyStore, has_address, hide_contacts,
-                       no_meaning, thread_link, unslack)
+                       no_meaning, only_banned, thread_link, unslack)
 
 log = logging.getLogger("slack_qa.low_ratings")
 
 MAX_AGE_DAYS = 7          # a rating older than this is left alone, whatever the start date says
 HISTORY_PAGES = 10        # of 200 messages: how far back #feedback is read
 MISSING_ALERT_S = 1800    # the row says Xano alerted but it is not in #feedback: after this, post one
-TRIES = 3                 # draft attempts per rating
+TRIES = 3                 # draft attempts per rating when the draft breaks a rule; the thread is told after this many
+OUTAGE_TRIES = 12         # when the model does not answer: waits of 5, 10, 20 ... up to 6 hours, about a day and a half
 STALE_LOCK_S = 900
 OWN_MARK = "Low rating "  # must not read as Xano's "Rating N/5 - detractor" (the watcher and the weekly digest count those)
 
@@ -175,9 +176,14 @@ def alert_text(row: dict) -> str:
     return f"{head}\n{line}{tail}"
 
 
-def _card_there(replies: list[dict], rid: str) -> bool:
-    return any(str(b.get("block_id") or "").startswith(f"tb:{Replies.TAG}:{rid}|")
-               for m in replies for b in m.get("blocks") or [])
+def _card_there(replies: list[dict], rid: str) -> str:
+    """The ts of this rating's card among a thread's messages, or ""."""
+    return next((m.get("ts") or "?" for m in replies for b in m.get("blocks") or []
+                 if str(b.get("block_id") or "").startswith(f"tb:{Replies.TAG}:{rid}|")), "")
+
+
+def _wait(tries: int) -> int:
+    return min(300 * 2 ** (tries - 1), 6 * 3600)
 
 
 def on_request(replies: Replies, channel: str, thread: str) -> str | None:
@@ -264,18 +270,46 @@ def _pass(replies: AutoReplies, channel: str, since: float, now: float, lock) ->
 
 
 def _one(replies, channel, row, st, day, done, theirs, own, now) -> None:
-    slack, rid = replies.slack, str(int(row["id"]))
     if own:
         st["own"] = own
-    if own and theirs and not st.get("linked"):            # the card was completed after the bot's alert
-        there = slack.replies(channel, theirs)
-        note = ("Same rating as the alert I posted earlier; one draft, in that thread: " + thread_link(channel, own))
-        if str(row.get("comment") or "").strip():
-            note += " They have written a comment since: read it before you approve."
-        if any(_machine(m) and thread_link(channel, own) in unslack(_text(m)) for m in there):
-            st["linked"] = True
-        elif there and slack.post_message(channel, note, thread_ts=theirs, sanitize=True).get("ok"):
-            st["linked"] = True
+    _late(replies, row, st, now)
+    _handle(replies, channel, row, st, day, done, theirs, own, now)
+    _point(replies, channel, row, st, theirs, own)
+
+
+def _point(replies, channel, row, st, theirs, own) -> None:
+    """The card was completed after the bot's alert: one line under Xano's, naming a draft only if there is one."""
+    if not (own and theirs) or st.get("linked"):
+        return
+    slack, rid = replies.slack, str(int(row["id"]))
+    there = slack.replies(channel, theirs)
+    if any(_machine(m) and thread_link(channel, own) in unslack(_text(m)) for m in there):
+        st["linked"] = True
+        return
+    drafted = st.get("card") or (replies.store.get(rid) or {}).get("card_ts")
+    note = ("Same rating as the alert I posted earlier" + ("; one draft, in that thread: " if drafted else ": ")
+            + thread_link(channel, own))
+    if drafted and str(row.get("comment") or "").strip():
+        note += " They have written a comment since: read it before you approve."
+    if there and slack.post_message(channel, note, thread_ts=theirs, sanitize=True).get("ok"):
+        st["linked"] = True
+
+
+def _late(replies, row, st, now) -> None:
+    """A comment that arrived after the draft was written: rewrite the draft on its card."""
+    rec = replies.store.get(str(int(row["id"])))
+    if (not rec or rec.get("saw_words") is not False or rec.get("status") != "drafted" or not rec.get("card_ts")
+            or rec.get("made_in") != replies.mode() or no_meaning(row.get("comment"))
+            or st.get("late_tries", 0) >= OUTAGE_TRIES or now < st.get("late_next", 0)):
+        return
+    held = replies.late_comment(rec, rec["card_ts"])
+    if held and held[0] == "detractor:held":
+        st["late_tries"] = st.get("late_tries", 0) + 1
+        st["late_next"] = now + _wait(st["late_tries"])
+
+
+def _handle(replies, channel, row, st, day, done, theirs, own, now) -> None:
+    slack, rid = replies.slack, str(int(row["id"]))
     if st.get("done"):
         return
     uid = int(row.get("user_id") or 0)
@@ -291,7 +325,8 @@ def _one(replies, channel, row, st, day, done, theirs, own, now) -> None:
                 return
         elif now - max(_secs(row.get("created_at")), _secs(row.get("completed_at"))) < config.auto_grace_minutes() * 60:
             return
-        if day.get("alerts", 0) >= config.auto_daily_cap():
+        count = "alerts" if uid else "anonymous"            # anonymous ratings never use up a couple's limit
+        if day.get(count, 0) >= config.auto_daily_cap():
             done["waiting"] += 1
             return
         res = slack.post_message(channel, alert_text(row), sanitize=True)
@@ -299,10 +334,9 @@ def _one(replies, channel, row, st, day, done, theirs, own, now) -> None:
             done["failed"] += 1                             # the next pass reads the channel before posting again
             return
         thread = st["own"] = res["ts"]
-        day["alerts"] = day.get("alerts", 0) + 1
+        day[count] = day.get(count, 0) + 1
         done["alerts"] += 1
-    if not uid:
-        st["done"] = "no-account"
+    if not uid:                                             # not marked done: its alert is checked again next pass
         return
     if not replies.mode():                                  # sending off: a draft could never be approved
         return
@@ -310,25 +344,35 @@ def _one(replies, channel, row, st, day, done, theirs, own, now) -> None:
         there = slack.replies(channel, thread, limit=200)
         if not there:                                       # cannot tell what is in the thread: post nothing
             return
-        if _card_there(there, rid):
+        found = _card_there(there, rid)
+        if found:
             st["done"] = st["card"] = True
+            if rec and not rec.get("card_ts") and found != "?":
+                replies.store.update(rid, lambda r: (dict(r, card_ts=found), None))
             return
     if rec is None:
         if day.get("drafts", 0) >= config.auto_daily_cap():
             done["waiting"] += 1
             return
-        if (not no_meaning(row.get("comment")) and replies.state is not None and replies.state.over_budget()):
+        if now < st.get("next", 0):
+            return
+        comment = str(row.get("comment") or "")
+        if (not no_meaning(comment) and not only_banned(comment) and replies.state is not None
+                and replies.state.over_budget()):
             return
         out = replies.draft_for(channel, thread, row, post=False)
         rec = replies.store.get(rid)
         if out != "detractor:drafted" or rec is None:
             st["tries"] = st.get("tries", 0) + 1
             done["failed"] += 1
-            if st["tries"] >= TRIES:
-                res = slack.post_message(channel, "I couldn't write a draft for this rating. Mention me here with "
-                                                  "\"draft a reply\" to try again.", thread_ts=thread, sanitize=True)
-                if res.get("ok"):
-                    st["done"] = "no-draft"
+            down = replies.model_down
+            st["next"] = now + _wait(st["tries"])
+            if st["tries"] >= TRIES and not st.get("said"):
+                note = ("I couldn't write a draft for this rating" + (" yet. I'll keep trying for about a day and a "
+                        "half." if down else ".") + " Mention me here with \"draft a reply\" to try now.")
+                st["said"] = bool(slack.post_message(channel, note, thread_ts=thread, sanitize=True).get("ok"))
+            if st["tries"] >= (OUTAGE_TRIES if down else TRIES):
+                st["done"] = "no-draft"
             return
         day["drafts"] = day.get("drafts", 0) + 1
     if rec.get("status") != "drafted":                      # already sent, rejected or being changed by a person

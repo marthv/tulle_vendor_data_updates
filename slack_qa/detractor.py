@@ -67,13 +67,16 @@ ACTIONS = {
 }
 KINDS = ("venue_missing", "price_wrong", "cost", "other", "no_words")
 # DETRACTOR_AUTO=1: closings that only ask. Nothing is promised that somebody would have to remember to do.
-ASK_ONLY = dict(ACTIONS, venue_missing="Which venue or area did you have in mind?",
+ASK_ONLY = dict(ACTIONS, cost_free="What were you hoping to see before paying?",
+                venue_missing="Which venue or area did you have in mind?",
                 price_wrong="Which venue was it, and what looked wrong?")
 # promises PROMISE does not see ("someone from our team will check", "let me ask")
 SOFT_PROMISE = re.compile(r"\b(?:someone|somebody|our team|the team|a (?:team )?member)\b[^.?!\n]{0,40}?\bwill\b"
                           r"|\blet me (?:check|ask|look|find|dig)\b|\b(?:i|we) (?:can|am|are) (?:check|ask|look)\w*", re.I)
-# a phone number: 3-4 local, or 10 to 15 digits with the usual separators
-PHONE = re.compile(r"(?<![\w$])\+?\(?(?:\d[\s().\-]{0,2}){9,14}\d(?![\w])|(?<![\w\-./$,])\d{3}[.\-]\d{4}(?![\w\-./])")
+# a phone number: 3 then 4 digits (with a separator or none), or 10 to 15 digits with any usual separators
+_SEP = r"[\s().\-/_\u2010-\u2015]"
+PHONE = re.compile(r"(?<![\d$,.])\+?\(?(?:\d" + _SEP + r"{0,3}){9,14}\d(?![\d])"
+                   r"|(?<![\d$,.])\d{3}" + _SEP + r"{0,3}\d{4}(?!\d|[,.]\d)")
 PROMISE = re.compile(r"\b(?:i|we)(?:'ll| will| shall|'ve| have|'re going to| are going to|'m going to| am going to)\b", re.I)
 SIGNATURE = "Des, Tulle Together"
 
@@ -183,7 +186,40 @@ def layout(body: str) -> str:
 
 def no_meaning(comment: str) -> bool:
     """has_words, and a word made of one repeated letter ("aaa aaa") does not count either."""
-    return not has_words(" ".join(w for w in re.findall(r"[^\W\d_]{2,}", str(comment or "").lower()) if len(set(w)) > 1))
+    return not has_words(" ".join(w for w in re.findall(r"[^\W\d_]{2,}", str(comment or "").lower())
+                                  if len(set(w)) > 1 and w not in SHORT_ANSWERS and not _mashed(w)))
+
+
+SHORT_ANSWERS = {"no", "ok", "okay", "nope", "yes", "meh"}
+_KEY_RUNS = ("asd", "sdf", "dfg", "fgh", "ghj", "hjk", "jkl", "qwe", "wer", "zxc", "xcv")
+
+
+def _mashed(w: str) -> bool:
+    """Keys hit at random: six consonants in a row, two keyboard runs, or a long word from the middle row only."""
+    return bool(re.search(r"[b-df-hj-np-tvwxz]{6,}", w) or sum(w.count(k) for k in _KEY_RUNS) >= 2
+                or (len(w) >= 8 and set(w) <= set("asdfghjkl")))
+
+
+def _said(words: str) -> set:
+    """The words of theirs a reply can be asked to repeat."""
+    return {w for w in re.findall(r"[a-z]{4,}", str(words or "").lower()) if w not in _COMMON}
+
+
+def only_banned(words: str) -> bool:
+    """Every distinctive word they used is one a reply may not say ("Too expensive", "I want a refund")."""
+    said = _said(words)
+    return bool(said) and all(DISCOUNT.search(w) or VERDICT.search(w) for w in said)
+
+
+def neutral_draft(name: str, words: str, cohort: str) -> tuple[str, str]:
+    """No model call: it names the subject without repeating a word the rules ban."""
+    if re.search(r"refund|money|charge|paid|credit|waiv|reimburs", words.lower()):
+        subject, middle = "About your payment", "Thank you for your note about your payment. Can you tell me what happened?"
+    else:
+        subject = "About the price"
+        middle = ("Thank you for telling us what you think about the price. " +
+                  ASK_ONLY["cost_paid" if cohort == "paid" else "cost_free"])
+    return subject, layout((f"Hi {name}," if name else "Hi,") + f"\n\n{middle}\n\n{SIGNATURE}")
 
 
 def hide_contacts(text: str) -> str:
@@ -223,7 +259,7 @@ def assemble(data: dict, name: str, words: str, cohort: str, actions: dict = ACT
         problems.append("it makes a promise of its own")
     if kind == "other" and rest.count("?") != 1:
         problems.append("it must ask exactly one question")
-    said = {w for w in re.findall(r"[a-z]{4,}", words.lower()) if w not in _COMMON}
+    said = _said(words)
     if said and not any(w in rest.lower() for w in said):
         problems.append("it does not name what they said in their words")
     return subject, body, problems
@@ -459,6 +495,7 @@ class Replies:
     ACTS = (ACT_APPROVE, ACT_CHANGE, ACT_REJECT)
     TAG = "dr"
     SEND_SWITCH = "DETRACTOR_REPLY_SEND"
+    model_down = False                  # the last write_draft got no answer from the model
 
     def mode(self) -> str:
         return config.detractor_send_mode()
@@ -467,7 +504,8 @@ class Replies:
         return config.detractor_reply()
 
     def title(self, rec: dict) -> str:
-        return f"Draft reply to a {rec['score']}/5 rating ({rec['cohort']}, {rec['page'] or 'unknown page'})"
+        page = hide_contacts(rec["page"]) if self.auto() else rec["page"]
+        return f"Draft reply to a {rec['score']}/5 rating ({rec['cohort']}, {page or 'unknown page'})"
 
     def __init__(self, slack, claude=None, xano=None, state=None, limiter=None, store: ReplyStore | None = None,
                  sender=None):
@@ -649,10 +687,9 @@ class Replies:
                 "page": sanitize.scrub_text(str(row.get("page") or ""))[:80],
                 "cohort": "paid" if row.get("cohort") == "paid" else "free"}
         words = str(row.get("comment") or "")
-        if self.auto() and no_meaning(words):
-            draft = no_words_draft(self.first_name_of(uid))
-        else:
-            draft = self.write_draft(meta, channel, thread, words=words, name=self.first_name_of(uid))
+        if self.auto():
+            meta["saw_words"] = not no_meaning(words)         # False: a comment written later holds Approve
+        draft = self.write_draft(meta, channel, thread, words=words, name=self.first_name_of(uid))
         if draft is None:
             return "detractor:no-draft"
 
@@ -671,6 +708,12 @@ class Replies:
     def write_draft(self, meta: dict, channel: str, thread: str, current: tuple | None = None,
                     instruction: str = "", words: str = "", name: str = "") -> tuple[str, str] | None:
         """Up to three tries; a draft that breaks a rule is refused and redrafted."""
+        self.model_down = False
+        if self.auto() and not current:                       # two kinds of first draft need no model
+            if no_meaning(words):
+                return no_words_draft(name)
+            if only_banned(words):
+                return neutral_draft(name, words, meta["cohort"])
         if self.state is not None and self.state.over_budget():
             self.say(channel, thread, "I've hit today's spending cap, so I can't write a draft until tomorrow (UTC).")
             return None
@@ -695,6 +738,7 @@ class Replies:
                                                     SCHEMA if current else SCHEMA_FIRST)
             except Exception:  # noqa: BLE001
                 log.exception("draft call failed")
+                self.model_down = True
                 self.say(channel, thread, "I couldn't write a draft just now. Ask me again in a minute.")
                 return None
             if self.state is not None:
@@ -732,6 +776,8 @@ class Replies:
                                             "text": f"Subject: {rec['subject']}\n\n{rec['body']}"[:3000]}},
                {"type": "context", "elements": [{"type": "plain_text", "text": footer or self._mode_line(rec)}]},
                {"type": "context", "elements": [{"type": "plain_text", "text": CAUTION}]}]
+        if self.auto() and rec.get("late"):
+            out.insert(1, {"type": "context", "elements": [{"type": "plain_text", "text": self.late_line(rec["rid"])}]})
         if footer is None and self.auto() and promises_in(rec["body"]):
             out.append({"type": "context", "elements": [{"type": "plain_text",
                                                          "text": ("Promised: " + " ".join(promises_in(rec["body"])))[:1900]}]})
@@ -751,8 +797,67 @@ class Replies:
     def post_card(self, rec: dict) -> dict:
         # verbatim: the email scrubber reads "looking at venues. Thanks" as an address, and what is shown must be
         # exactly what is sent. check_draft has already refused any address in the subject and body.
-        return self.slack.post_verbatim_blocks(rec["channel"], self.notice(rec), self.blocks(rec),
-                                               thread_ts=rec["thread"])
+        res = self.slack.post_verbatim_blocks(rec["channel"], self.notice(rec), self.blocks(rec),
+                                              thread_ts=rec["thread"])
+        if self.auto() and res.get("ok") and res.get("ts"):
+            self.store.update(rec["rid"], lambda r: (dict(r, card_ts=res["ts"]), None) if r else (None, None))
+        return res
+
+    def row_now(self, rid: str) -> dict:
+        """The rating as it is now; raises when it cannot be read."""
+        return next(r for r in self.rating_rows() if str(r.get("id")) == str(rid))
+
+    def late_line(self, rid: str) -> str:
+        words = hide_contacts(" ".join(self.words_of(rid).split()))[:600]
+        if not words or has_address(words) or PHONE.search(words):
+            words = "(I can't show it here; read it in the ratings table)"
+        return f"They wrote this after the first draft: {words}"
+
+    def late_comment(self, rec: dict, card_ts: str | None) -> tuple[str, str] | None:
+        """A draft written before the couple's comment is rewritten on the same card, never sent. None = no newer
+        comment; else (outcome, what to tell the person who tapped)."""
+        rid = rec["rid"]
+        try:
+            row = self.row_now(rid)
+        except Exception as e:  # noqa: BLE001
+            log.warning("could not check rating %s for a comment (%s)", rid, type(e).__name__)
+            return ("detractor:comment-unchecked",
+                    "I couldn't check for a newer comment, so I haven't sent it. Press Approve again in a minute.")
+        words = str(row.get("comment") or "")
+        if no_meaning(words):
+            return None
+        with DRAFT_LOCK:
+            cur = self.store.get(rid)
+            if (not cur or cur.get("saw_words") is not False or cur["version"] != rec["version"]
+                    or cur["status"] not in ("drafted", "changing")):
+                return "detractor:old-version", "That draft was replaced. Read the newer one. Nothing was sent."
+            draft = self.write_draft(cur, cur["channel"], cur["thread"], words=words,
+                                     name=self.first_name_of(int(row.get("user_id") or 0)))
+            new = dict(cur, late=True)
+            if draft:
+                v = cur["version"] + 1
+                new.update(subject=draft[0], body=draft[1], version=v, status="drafted", saw_words=True, edited=False,
+                           history=cur["history"] + [{"action": "drafted", "at": now_iso(), "version": v}])
+
+            def swap(r):
+                same = r and r["version"] == cur["version"] and r["status"] == cur["status"]
+                return (new, True) if same else (None, False)
+            saved, ok = self.store.update(rid, swap)
+            if ok:
+                self.refresh_card(saved, card_ts, repost=bool(draft))
+        if draft:
+            return ("detractor:redrafted", "They wrote a comment after that draft, so I rewrote it. Read the new one "
+                                           "and press Approve. Nothing was sent.")
+        return ("detractor:held", "They wrote a comment after that draft and I couldn't write a new one, so Approve is "
+                                  "held. Press Change and type the reply. Nothing was sent.")
+
+    def refresh_card(self, rec: dict, card_ts: str | None, repost: bool) -> None:
+        """The same card, edited. A new one only for new words when the old cannot be edited."""
+        if card_ts and self.slack.update_verbatim_message(rec["channel"], card_ts, self.notice(rec),
+                                                          self.blocks(rec)).get("ok"):
+            return
+        if repost:
+            self.post_card(rec)
 
     def _done(self, rec: dict) -> bool:
         if rec.get("status") not in ("sent", "sending", "unknown"):
@@ -810,11 +915,15 @@ class Replies:
                 return "detractor:change-failed"
             subject, body = draft
 
+        seen: dict = {}
+        if self.auto() and not no_meaning(self.words_of(rid)):      # these words are written after the comment
+            seen = {"saw_words": True, "late": bool(rec.get("late") or rec.get("saw_words") is False)}
+
         def apply(r):
             if not r or r["status"] != "changing" or r["version"] != version:
                 return None, False
             v = r["version"] + 1
-            return dict(r, subject=subject, body=body, version=v, status="drafted", edited=True,
+            return dict(r, **seen, subject=subject, body=body, version=v, status="drafted", edited=True,
                         history=r["history"] + [{"action": "changed", "by": user, "at": now_iso(), "version": v}]), True
         rec, ok = self.store.update(rid, apply)
         if not ok:
@@ -910,6 +1019,11 @@ class Replies:
             tell("I won't send that: " + "; ".join(problems) + ". Nothing was sent.")
             return "detractor:refused-wording"
         rid = rec["rid"]
+        if self.auto() and rec.get("saw_words") is False:
+            held = self.late_comment(rec, msg_ts)
+            if held:
+                tell(held[1])
+                return held[0]
         test_to = config.detractor_test_to() if mode == "test" else ""
         if not self.store.claim(rid, mode):
             tell(self._done_text(dict(rec, status="unknown")))

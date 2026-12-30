@@ -443,3 +443,131 @@ def test_whole_path_through_the_scheduler_and_the_bot(monkeypatch):
     assert [x["mode"] for x in sender.sent] == ["live"] and sender.sent[0]["rating_id"] == 7
     Scheduler(bot, clock=lambda: NOW + timedelta(minutes=5)).tick()
     assert len(s.alerts()) == 1 and len(s.cards()) == 2
+
+
+# --- the fix round after CHECK_low_ratings_1230.md ---------------------------------------------------------------
+def body(card):
+    return next(b["text"]["text"] for b in card["blocks"] if b["type"] == "section")
+
+
+@pytest.mark.parametrize("words,about", [("Too expensive", "the price"), ("Overpriced!", "the price"),
+                                         ("Very pricey", "the price"), ("I want a refund", "your payment")])
+def test_fix1_a_short_price_complaint_gets_a_draft(words, about):
+    bot = setup([row(comment=words, done=ms(30))])
+    run(bot)
+    (c,) = cards(bot)
+    assert about in body(c) and not detractor.VERDICT.search(body(c)) and not detractor.DISCOUNT.search(body(c))
+
+
+def test_fix1_keyboard_mashing_is_no_words():
+    bot = setup([row(comment="asdkjfhaskdjfh", done=ms(30))])
+    run(bot)
+    assert not bot.claude.asked and "What were you looking for" in body(cards(bot)[0])
+    for real in ("strengths", "salads", "Alaska venues", "no venues"):
+        assert not detractor.no_meaning(real), real
+
+
+def late_comment(bot, words="the barn venues were missing"):
+    bot.xano.rows[0].update(comment=words, completed_at=ms(-5))
+
+
+def test_fix2_the_tick_rewrites_the_same_card_and_shows_the_comment():
+    bot = setup([row()])
+    run(bot)
+    late_comment(bot)
+    run(bot, NOW + timedelta(minutes=10))
+    run(bot, NOW + timedelta(minutes=15))
+    assert len(cards(bot)) == 1 and len(bot.slack.updates) == 1
+    shown = str(bot.slack.updates[0]["blocks"])
+    assert "after the first draft: the barn venues were missing" in shown and "Which venue or area" in shown
+
+
+def test_fix2_approve_never_sends_a_draft_older_than_the_comment():
+    bot = setup([row()])
+    run(bot)
+    late_comment(bot)
+    sender = Sender()
+    assert tap(bot, "tb_dr_approve", sender=sender) == "detractor:redrafted" and sender.sent == []
+    assert tap(bot, "tb_dr_approve", sender=sender) == "detractor:old-version" and sender.sent == []
+    assert tap(bot, "tb_dr_approve", version=2, sender=sender) == "detractor:sent"
+    assert len(sender.sent) == 1 and "Which venue or area" in sender.sent[0]["body"] and len(cards(bot)) == 1
+
+
+def test_fix2_approve_is_held_when_the_redraft_fails():
+    bot = setup([row()], claude=Claude(boom=True))
+    run(bot)
+    late_comment(bot)
+    sender = Sender()
+    assert tap(bot, "tb_dr_approve", sender=sender) == "detractor:held" and sender.sent == []
+    assert "Approve is held" in bot.slack.whispers[-1]["text"]
+    assert "the barn venues were missing" in str(bot.slack.updates[-1]["blocks"])
+    bot.xano.down = True
+    assert tap(bot, "tb_dr_approve", sender=sender) == "detractor:comment-unchecked" and sender.sent == []
+
+
+@pytest.mark.parametrize("who", ["anonymous", "sending off"])
+def test_fix3_the_pointer_claims_no_draft_when_there_is_none(monkeypatch, who):
+    if who == "sending off":
+        monkeypatch.setenv("DETRACTOR_REPLY_SEND", "")
+    extra = {"uid": 0, "email": ""} if who == "anonymous" else {}
+    bot = setup([row(**extra)])
+    run(bot)
+    late = xano_alert(-5, who="" if extra else COUPLE)
+    bot.slack.add(late)
+    bot.xano.rows[0].update(completed_at=ms(-5), slack_posted_at=ms(-5))
+    run(bot, NOW + timedelta(minutes=10))
+    (note,) = [p for p in bot.slack.posts if p.get("thread_ts") == late["ts"]]
+    assert "draft" not in note["text"] and "alert I posted earlier" in note["text"]
+
+
+def test_fix4_a_model_outage_does_not_drop_the_draft_for_good():
+    claude = Claude(boom=True)
+    bot = setup([row(comment="barn venues missing", done=ms(30))], claude=claude)
+    for m in range(0, 120, 5):
+        run(bot, NOW + timedelta(minutes=m))
+    said = [p["text"] for p in bot.slack.posts if p.get("thread_ts")]
+    assert len(said) == 1 and "keep trying" in said[0] and len(claude.asked) <= 6
+    claude.boom = False
+    for m in range(120, 600, 5):
+        run(bot, NOW + timedelta(minutes=m))
+    assert len(cards(bot)) == 1
+
+
+@pytest.mark.parametrize("number", ["212 - 555 - 0142", "212/555/0142", "212_555_0142", "212\u2013555\u20130142", "5550142",
+                                    "555 1234", "tel2125550142"])
+def test_fix5_phone_formats(number):
+    hidden = detractor.hide_contacts(f"call {number} please")
+    assert "0142" not in hidden and "1234" not in hidden, hidden
+    for plain in ("2026 2027 pricing", "a budget of $1500000", "150 guests on 12/30/2026"):
+        assert not detractor.PHONE.search(plain), plain
+
+
+def test_fix5_no_phone_in_the_card_title():
+    bot = setup([dict(row(), page="Venue 212 - 555 - 0142")])
+    run(bot)
+    assert "0142" not in bot.slack.everything()
+
+
+def test_fix6_anonymous_ratings_do_not_use_up_the_limit(monkeypatch):
+    monkeypatch.setenv("DETRACTOR_AUTO_DAILY_CAP", "2")
+    bot = setup([row(rid=i, uid=0, email="", minutes=90 - i) for i in range(1, 6)] + [row(rid=9, minutes=30)])
+    run(bot)
+    assert len(cards(bot)) == 1
+
+
+def test_fix7_no_count_of_free_views_in_a_draft():
+    bot = setup([row(comment="did not expect paying", done=ms(30), cohort="free_engaged")],
+                claude=Claude({"subject": "About paying", "kind": "cost", "message": "Thank you, you did not expect paying. "
+                               "What were you hoping to see before paying?"}))
+    run(bot)
+    assert "three pricing PDFs" not in bot.claude.asked[0][0] and len(cards(bot)) == 1
+
+
+def test_fault7_the_closed_one_of_two_anonymous_ratings_still_gets_an_alert():
+    al = xano_alert(1, who="")
+    bot = setup([row(rid=7, uid=0, email="", minutes=40), row(rid=8, uid=0, email="", minutes=30, done=ms(1))], al)
+    run(bot)                                                  # posted, not yet stamped: 7 takes it for now
+    bot.xano.rows[1]["slack_posted_at"] = ms(1)
+    run(bot, NOW + timedelta(minutes=5))
+    (a,) = bot.slack.alerts()
+    assert "rating #7" in a["text"]

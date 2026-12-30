@@ -224,6 +224,8 @@ card completed afterwards still raises Xano's alert; the bot adds one line there
 `DETRACTOR_REPLY_SEND` unset it posts alerts only. Drafts waiting more than one working day ride on the daily roll-up
 (`ROLLUP_ENABLED=1`). With the switch on, drafts only ask (no promises), refuse phone numbers, and typed wording that
 promises something shows a "Promised:" line.
+A comment written after a draft is shown on the card and the draft is rewritten before it can be sent. When the model
+does not answer, the bot retries with a growing wait for about a day and a half.
 
 | Variable | Default | Meaning |
 |---|---|---|
