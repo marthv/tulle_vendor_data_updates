@@ -130,7 +130,9 @@ def test_message_12_merge_count_and_message_15_resume_do_not_reach_the_model(tmp
     bot = make(tmp_path, Model(RuntimeError("must not be asked")))
     monkeypatch.setattr(bot, "merge_stats", lambda q, ev: "mergestats:answered")
     assert send(bot, "how many merges has the bot done")[0] == "mergestats:answered"
-    send(bot, "resume queue")
+    resumed = []
+    bot.interactions_fn = lambda: type("I", (), {"resume_command": lambda *a: resumed.append(a) or "queue:resumed"})()
+    assert send(bot, "resume queue")[0] == "queue:resumed" and resumed
     send(bot, "sweep duplicates")                # message 16
     assert bot.claude.asked == []
 
