@@ -1058,7 +1058,7 @@ def _bands_on():
 def _light_card(v, bands=None):
     band = price_band(v) if (_bands_on() if bands is None else bands) else None
     out = {k: val for k, val in v.items()
-           if k not in ("venue_fee_range", "food_minimum", "estimate_label", "estimate_total", "estimate_guests", "food_minimum_note")}
+           if k not in ("venue_fee_range", "food_minimum", "price_hidden", "estimate_label", "estimate_total", "estimate_guests", "food_minimum_note")}
     if band:
         out["price_band"] = band
     return out
@@ -1151,7 +1151,9 @@ def _pe_row(v, bench, light):
            "package_count": v.get("package_count"), "hours_range": v.get("hours_range"),
            "offers": v.get("offers"), "blurb": (_no_figures(v.get("blurb")) if light else (v.get("blurb") or ""))[:300],
            "top_packages": pk, "starting_price_vs_state": vs, "keyword_match": v.get("keyword_match")}
-    if not light:
+    if v.get("price_hidden"):
+        out["pricing"] = PRICE_HELD
+    elif not light:
         out["price_range"] = v.get("price_range")
         out["card_price"] = _pe_card(v, light=False).get("price_label")   # what the card shows - quote this one
     return {k: val for k, val in out.items() if val not in (None, "", [])}
@@ -1266,8 +1268,15 @@ def _listing_row(v, level="free"):
            "address": v.get("address"), "kind": _listing_card(v).get("venue_type"),
            "description": _no_figures(v.get("description"))[:300], "keyword_match": v.get("keyword_match")}
     if v.get("category") == "Flowers":
-        out["pricing"] = _florist_view(v.get("florist_pricing"), level)
+        out["pricing"] = _florist_view(v.get("florist_pricing"), level) or (PRICE_HELD if v.get("price_hidden") else None)
     return {k: val for k, val in out.items() if val not in (None, "", [])}
+
+
+FLORIST_LOCKED_NOTE = ("FLORISTS, PRICES NOT SHOWN: Tulle holds pricing from some florists' own PDFs, but this account does not see "
+                       "it here. Never state, estimate or compare a price, never call a pick affordable, and never say that no "
+                       "prices exist. Recommend on location, kind and description; the card opens the florist's Tulle page, "
+                       "where the PDF is.")
+PRICE_HELD = "held by Tulle but not shown to this account: never state one and never say there is none"
 
 
 def _listing_say(category, total, states):
@@ -2412,7 +2421,8 @@ def run(token, user, paid, messages, profile_override=None, memory_notes=None, o
             if not light and not any(row.get("venue_fee_range") or []):
                 # never read a 0 placeholder as "$0". Not for LIGHT (2026-11-07): its cards carry no rental at all,
                 # and every LIGHT venue was being described to the model as "rental not in this venue's PDF".
-                row["venue_fee_range"] = "rental not in this venue's PDF"
+                # price_hidden (2026-12-31): just paid, the search answer still came without prices. Locked, not missing.
+                row["venue_fee_range"] = PRICE_HELD if v.get("price_hidden") else "rental not in this venue's PDF"
             if i < len(prices) and prices[i]:
                 row["pricing"] = prices[i]
             if share_on and not light and not (v.get("estimate_total") or ((row.get("pricing") or {}).get("estimate") or {}).get("total_before_tax_and_gratuity")):
@@ -2537,6 +2547,9 @@ def run(token, user, paid, messages, profile_override=None, memory_notes=None, o
                 res["already_seen_note"] = ("no NEW venue matches; these are the best matches they've already seen - "
                                             "show them as cards, say plainly they've seen them, and suggest the one "
                                             "filter to relax for new options")
+        if food_cap and any(v.get("price_hidden") for v, _ in pairs):
+            res["minimums_not_checked"] = ("This account does not see these venues' food and drink minimums, so they were not "
+                                           "compared with the couple's budget. Never say one of them fits the budget.")
         if any(removed.values()):
             res["left_out_for_minimums"] = {k: v for k, v in removed.items() if v}
         if r.get("matches_by_state") and not city:
@@ -2784,6 +2797,11 @@ def run(token, user, paid, messages, profile_override=None, memory_notes=None, o
                                 "Quote only its tier and price_band label exactly as written - no other figure. ")
                              + "A florist without pricing: recommend on location, kind and description. The card "
                                "opens the florist's Tulle page, where the PDF is."))
+        elif cat == "Flowers" and level != "full":
+            # Not told "no prices exist" (2026-12-31): this account's answer comes without them, which proves nothing.
+            res.update(say_this="We list %d florists%s." % (int(r["total_matches"] or 0), (" in " + " and ".join(sts))
+                                                            if sts and "International" not in sts else ""),
+                       note=FLORIST_LOCKED_NOTE, pricing_held="not shown to this account")
         if "keyword_matches" in r:
             res["keyword_matches"] = r["keyword_matches"]
         if r.get("matches_by_state"):

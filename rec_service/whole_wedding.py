@@ -577,9 +577,9 @@ def locked_why(fact, reader):
 
 def _has_pdf_price(v):
     """True when the venue's search card itself carries a price read from its pricing PDF (table 11's fee range or
-    food-and-drink minimum) - the checked fact a locked venue row rests on."""
+    food-and-drink minimum, or the search's own mark that it holds one it did not send) - the checked fact a locked venue row rests on."""
     fee = v.get("venue_fee_range")
-    return bool((isinstance(fee, (list, tuple)) and any(isinstance(x, (int, float)) and x > 0 for x in fee))
+    return bool(v.get("price_hidden") or (isinstance(fee, (list, tuple)) and any(isinstance(x, (int, float)) and x > 0 for x in fee))
                 or (isinstance(v.get("food_minimum"), (int, float)) and v["food_minimum"] > 0))
 
 
@@ -805,7 +805,7 @@ def _pe_row(token, slot, ctx, full, cap, share, target, mode, prev_row, exclude,
     v, amount = picked
     label = dict(SLOTS)[slot].lower()
     fit = " · ".join(x for x in (agent._pe_type_label(v), agent._hours_label(v)) if x).replace(" - ", ": ")
-    if not price(v):
+    if not price(v) and (full or not v.get("price_hidden")):
         # no package price came back for them: nothing to show AND nothing to lock - an estimate, for everyone
         return _estimate_row(slot, share, target, v, why=fit)
     row = _row(slot, name=v.get("name") or "", image=_image(v), vendor_id=str(v.get("vendor_id") or ""), vendor_idx=v.get("vendor_idx"),
@@ -838,7 +838,7 @@ def _flowers_row(token, ctx, full, detail, cap, share, target, mode, prev_row, e
         if not vendors:
             return _estimate_row("Flowers", share, target)
         v = vendors[0]
-        if not total(v):
+        if not total(v) and not v.get("price_hidden"):
             return _estimate_row("Flowers", share, target, v)
         band = agent._florist_note(v.get("florist_pricing"), "light") if detail == "light" else ""
         return _row("Flowers", name=v.get("name") or "", image=_image(v), vendor_id=str(v.get("vendor_id") or ""),

@@ -384,6 +384,12 @@ def venue_search_params(*, states, guests=0, max_venue_fee=0, max_food_per_perso
     return params
 
 
+def _hidden(it):
+    """{"price_hidden": True} when the search emptied this listing's prices for a caller without access and says it holds
+    one (has_price, sent only on emptied answers, 2026-12-31). Empty then means locked, never "no price". Else {}."""
+    return {"price_hidden": True} if it.get("has_price") is True else {}
+
+
 def _venue_result(d):
     out = []
     for it in d.get("items", []):
@@ -397,7 +403,7 @@ def _venue_result(d):
             "food_minimum": it.get("min_fb_min_peak_sat") or 0,
             "at_a_glance": it.get("flt_glance"), "image": it.get("image_1"),
             "description": (it.get("Description") or "")[:300],
-            **({"setting_tags": glance_tags(_glance_of(it))} if config.PHOTO_FIRST else {}),
+            **({"setting_tags": glance_tags(_glance_of(it))} if config.PHOTO_FIRST else {}), **_hidden(it),
         })
     return {"total_matches": d.get("itemsTotal"), "venues": out}
 
@@ -909,7 +915,7 @@ def _pe_item(it, category, searched_state, stems):
         "offers": [o for o in (it.get("venue_attributes") or []) if o and ";" not in o][:8],
         "packages": pk, "image": it.get("image_1"),
         "blurb": (it.get("vendor_blurb") or it.get("pdf_description") or it.get("Description") or "")[:400],
-        "keyword_match": _kw_hit(_kw_text(it), stems) if stems else None,
+        "keyword_match": _kw_hit(_kw_text(it), stems) if stems else None, **_hidden(it),
     }
 
 
@@ -1052,7 +1058,7 @@ def _listing_item(it, category, searched_state, stems):
            "address": it.get("Address") or "", "subtype": it.get("Type_of_Beauty") or "",
            "image": it.get("image_1"),
            "description": (g.get("pdf_description") or it.get("Description") or "")[:400],
-           "keyword_match": _kw_hit(_listing_text(it), stems) if stems else None}
+           "keyword_match": _kw_hit(_listing_text(it), stems) if stems else None, **_hidden(it)}
     if category == "Flowers" and config.FLORIST_PRICING:
         fp = florist_pricing(it)
         if fp:
