@@ -1216,7 +1216,7 @@ def _florist_view(fp, level):
     if tot and not (t and not t.report):
         lo, hi = _band_edges(tot)
         out["price_band"] = {"low": lo, "high": hi,
-                             "label": "typical wedding florals about %s-%s" % (_band_k(lo), _band_k(hi))}
+                             "label": "estimated wedding florals about %s-%s" % (_band_k(lo), _band_k(hi))}
     return out or None
 
 
@@ -1228,7 +1228,7 @@ def _florist_note(fp, level):
     if level == "full":
         bits = []
         if v.get("typical_total"):
-            bits.append("Typical florals about $%s" % format(v["typical_total"], ","))
+            bits.append("Estimated florals about $%s" % format(v["typical_total"], ","))
         b = (v.get("from") or {}).get("bouquet")
         if b:
             bits.append("bouquets from $%s" % format(b, ","))
@@ -1268,7 +1268,10 @@ def _listing_row(v, level="free"):
            "address": v.get("address"), "kind": _listing_card(v).get("venue_type"),
            "description": _no_figures(v.get("description"))[:300], "keyword_match": v.get("keyword_match")}
     if v.get("category") == "Flowers":
-        out["pricing"] = PRICE_HELD if v.get("price_hidden") else _florist_view(v.get("florist_pricing"), level)
+        fp = _florist_view(v.get("florist_pricing"), level)
+        if fp and "typical_total" in fp:     # Tulle's own estimate (flt_fl_est), never a price in the PDF (2026-12-31)
+            fp = {("tulle_estimated_total" if k == "typical_total" else k): x for k, x in fp.items()}
+        out["pricing"] = PRICE_HELD if v.get("price_hidden") else fp
     return {k: val for k, val in out.items() if val not in (None, "", [])}
 
 
@@ -2796,10 +2799,15 @@ def run(token, user, paid, messages, profile_override=None, memory_notes=None, o
             res.update(pricing_held=True,
                        say_this="We list %d florists%s, with real pricing from their PDFs for many of them."
                                 % (int(r["total_matches"] or 0), where),
-                       note=("FLORISTS WITH PRICING: each vendor's pricing comes from its own pricing PDF. "
-                             + ("Quote its figures (typical_total = a typical full wedding order; from = starting "
-                                "prices per item; min_spend) and compare picks on them. " if level == "full" else
-                                "Quote only its tier and price_band label exactly as written - no other figure. ")
+                       note=("FLORISTS WITH PRICING: "
+                             + ("from (starting prices per item) and min_spend are read from the florist's own pricing PDF. "
+                                "tulle_estimated_total is TULLE'S ESTIMATE of a full wedding order, not a price in the PDF: "
+                                "every time you quote it, call it an estimate (e.g. \"we estimate about $4,000 for a full "
+                                "wedding order\"), and never say it comes from the PDF or is what they charge. tier follows "
+                                "that estimate. Compare picks on these figures; for a budget, say the estimate fits it, not "
+                                "that the florist does. " if level == "full" else
+                                "Quote only its tier and price_band label exactly as written - no other figure. The band is "
+                                "Tulle's estimate, not a price in the PDF. ")
                              + "A florist without pricing: recommend on location, kind and description. The card "
                                "opens the florist's Tulle page, where the PDF is."))
         elif withheld:

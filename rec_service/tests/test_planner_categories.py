@@ -39,12 +39,14 @@ def test_levels_full_light_free(monkeypatch):
     monkeypatch.setattr(config, "FLORIST_PRICING", True)
     v = xano._listing_item(ROW, "Flowers", "New Jersey", [])
     full = agent._listing_card(v, "full")["price_note"]
-    assert full == "Typical florals about $6,600 · bouquets from $325"
+    assert full == "Estimated florals about $6,600 · bouquets from $325"
     light = agent._listing_card(v, "light")["price_note"]
-    assert light == "Typical wedding florals about $6K-$7K · Mid tier"
+    assert light == "Estimated wedding florals about $6K-$7K · Mid tier"
     assert "price_note" not in agent._listing_card(v, "free")
     assert agent._listing_row(v, "light")["pricing"]["price_band"]["low"] == 6000
-    assert "typical_total" not in agent._listing_row(v, "light")["pricing"]
+    assert not {"typical_total", "tulle_estimated_total"} & set(agent._listing_row(v, "light")["pricing"])
+    row = agent._listing_row(v, "full")["pricing"]                             # the model sees it named as an estimate
+    assert row["tulle_estimated_total"] == 6600 and "typical_total" not in row
     assert "pricing" not in agent._listing_row(v, "free")
     assert "price_note" not in free_mode.card(agent._listing_card(v, "full"))
 

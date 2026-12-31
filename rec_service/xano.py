@@ -1034,7 +1034,8 @@ def _listing_text(it):
 
 
 def florist_pricing(it):
-    """The florals fields table 11 carries for a florist (flt_fl_*, written 2026-10-27 from the florists' pricing
+    """typical_total is Tulle's ESTIMATE (stated spend or quote total, else worked out from the minimum or item prices).
+    The florals fields table 11 carries for a florist (flt_fl_*, written 2026-10-27 from the florists' pricing
     PDFs) -> {tier, tiers, typical_total, min_spend, no_minimum, from: {bouquet, centerpiece, ...}}, or None.
     flt_fl_min_eff: stated $, 1 = no minimum, 0 = not stated (see the florals filter notes)."""
     if not any(str(k).startswith("flt_fl_") for k in it):
