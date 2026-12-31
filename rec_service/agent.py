@@ -1282,6 +1282,13 @@ FLORIST_LOCKED_NOTE = ("FLORISTS, PRICES NOT SHOWN: Tulle holds pricing from som
 PRICE_HELD = "held by Tulle but not shown to this account: never state one and never say there is none"
 
 
+def _florist_places(states, joiner="and"):
+    """' in Texas and Ohio' | ' outside the US' | ' in Texas or outside the US' | '' - every place that was searched."""
+    us = [x for x in states or [] if x != "International"]
+    bits = (["in " + (" %s " % joiner).join(us)] if us else []) + (["outside the US"] if len(us) < len(states or []) else [])
+    return (" " + (" %s " % joiner).join(bits)) if bits else ""
+
+
 def _listing_say(category, total, states):
     noun = LISTING_NOUN.get(category, "vendors")
     where = (" in " + " and ".join(states)) if states and "International" not in states else (
@@ -2795,7 +2802,7 @@ def run(token, user, paid, messages, profile_override=None, memory_notes=None, o
                 res["nearby_note"] = _nearby_note(sts[0])
         if priced:
             # Florists with pricing (2026-11-07): this replaces the listings-only note for THIS result.
-            where = (" in " + " and ".join(sts)) if sts and "International" not in sts else ""
+            where = _florist_places(sts)
             res.update(pricing_held=True,
                        say_this="We list %d florists%s, with real pricing from their PDFs for many of them."
                                 % (int(r["total_matches"] or 0), where),
@@ -2812,13 +2819,11 @@ def run(token, user, paid, messages, profile_override=None, memory_notes=None, o
                                "opens the florist's Tulle page, where the PDF is."))
         elif withheld:
             # Never told "no prices exist" (2026-12-31) when this account's answer came without the ones we hold.
-            res.update(say_this="We list %d florists%s." % (int(r["total_matches"] or 0), (" in " + " and ".join(sts))
-                                                            if sts and "International" not in sts else ""),
+            res.update(say_this="We list %d florists%s." % (int(r["total_matches"] or 0), _florist_places(sts)),
                        note=FLORIST_LOCKED_NOTE, pricing_held="not shown to this account")
         elif cat == "Flowers":      # none of THESE has a price; "no florist prices exist" would be false (2026-12-31)
-            where = (" in " + " and ".join(sts)) if sts and "International" not in sts else ""
-            res["say_this"] = ("We list %d florists%s." % (int(r["total_matches"]), where) if r["total_matches"] else
-                               "We don't list any florists%s yet." % where)
+            res["say_this"] = ("We list %d florists%s." % (int(r["total_matches"]), _florist_places(sts))
+                               if r["total_matches"] else "We don't list any florists%s yet." % _florist_places(sts, "or"))
             res["note"] = ("NO FLORISTS LISTED THERE: say so with say_this, and offer another state. Tulle does hold prices for "
                            "florists elsewhere: never say florist prices do not exist." if not r["total_matches"] else
                            "FLORISTS, NONE OF THESE PRICED: Tulle holds prices for many florists, but not for the ones in this "

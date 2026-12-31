@@ -2,6 +2,7 @@
 search_vendors -> xano.search_listings (ep119 / Railway with ep119 fallback, Category_Input = Flowers | Beauty |
 Food and Beverage | Wedding Planner). Tulle holds NO pricing for these, so cards and model rows carry no figure at
 any DETAIL level, and the prompt says so precisely. No network: ep119 responses are synthetic."""
+import pytest
 import copy
 import json
 import pathlib
@@ -328,3 +329,21 @@ def test_a_state_with_no_florists_is_said_plainly(monkeypatch):
     s = seen_out["search"]
     assert s["say_this"] == "We don't list any florists in New York yet."
     assert "being added" not in json.dumps(s) and "ones in this result" not in s["note"]
+
+
+def test_florist_lines_name_every_place_searched():
+    p = _mods()[0]._florist_places
+    assert (p(["Texas"]), p(["International"]), p([]), p(None)) == (" in Texas", " outside the US", "", "")
+    assert p(["California", "Georgia"], "or") == " in California or Georgia"
+    assert p(["Texas", "International"]) == p(["International", "Texas"]) == " in Texas and outside the US"
+
+
+@pytest.mark.parametrize("states,line", [(["International"], "We don't list any florists outside the US yet."),
+                                         (["California", "Georgia"], "We don't list any florists in California or Georgia yet.")])
+def test_no_florists_names_the_place(monkeypatch, states, line):
+    monkeypatch.setattr(__import__("sys").modules[__name__], "EP119_FLOWERS", {"items": [], "itemsTotal": 0})
+    seen_out = {}
+    script = _script(seen_out)
+    script[0][1]["states"] = states
+    _run(monkeypatch, "full", script)
+    assert seen_out["search"]["say_this"] == line
