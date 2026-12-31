@@ -77,6 +77,9 @@ class Xano:
 
 
 class Sender:
+    def lookup(self, rating_id):
+        return {"outcome": "checked", "contact_status": 404}
+
     def __init__(self, outcome="sent", boom=None, gate=None):
         self.sent, self.outcome, self.boom, self.gate = [], outcome, boom, gate
 
@@ -407,14 +410,16 @@ def test_typed_one_line_is_laid_out_and_the_mail_client_gets_the_card_text(monke
         status_code = 200
 
         def json(self):
-            return {"outcome": "sent"}
+            return ({"outcome": "checked", "contact_status": 404} if posted[-1]["mode"] == "check"
+                    else {"outcome": "sent"})
     s, r = drafted()
     r.sender = detractor.XanoSender(post=lambda *a, **k: posted.append(k["json"]) or R())
     tap(r, detractor.ACT_CHANGE)
     assert thread_msg(r, "Subject: Your search\n" + ONE_LINE) == "detractor:changed"
     card = s.cards()[-1]["blocks"][1]["text"]["text"]
     assert tap(r, detractor.ACT_APPROVE, version=2) == "detractor:sent"
-    assert posted[0]["body"] == LAID_OUT and card == f"Subject: Your search\n\n{posted[0]['body']}"
+    assert [p["mode"] for p in posted] == ["check", "live"]
+    assert posted[-1]["body"] == LAID_OUT and card == f"Subject: Your search\n\n{posted[-1]['body']}"
 
 
 def test_typed_lines_are_kept_as_typed():

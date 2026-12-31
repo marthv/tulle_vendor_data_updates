@@ -9,6 +9,10 @@
 // WHAT: one plain-text email from hello@ through Brevo (Brevo refuses calls from the bot's host), a copy to hello@.
 // Only for a rating of 1 to 3 stars. mode "live": to the address of the account that owns the rating (never passed in).
 // mode "test": only to test_to, which must end in @tulletogether.com. The bot side is slack_qa/detractor.py.
+// CHANGED 2026-12-31, NOT APPLIED (update of endpoint 642; keep a copy of the applied one first): mode "check" looks the
+// address up in Brevo and sends nothing; mode "live" refuses a blocked or unsubscribed address, or a failed lookup.
+// Until it is applied the bot's "Send to couple" sends nothing. url_encode and the lambda are NOT RUN.
+// MORE TESTS: mode "check" -> 200 {"outcome": "checked", "contact_status": 200 or 404}, and nothing in any inbox.
 // ONE EMAIL PER RATING IS THE BOT'S GUARD ONLY (its claim file): this endpoint would send the same rating again.
 //
 // REFUSAL TESTS after applying (none of them may send). Base body: {"secret": <real>, "rating_id": <a 1 to 3 star
@@ -57,9 +61,10 @@ query "detractor/reply_send" verb=POST {
       error = "subject and body are required."
     }
 
-    precondition ($input.mode == "test" || $input.mode == "live") {
+    // "check" looks the address up in Brevo and sends nothing; the bot asks it before "Send to couple"
+    precondition ($input.mode == "test" || $input.mode == "live" || $input.mode == "check") {
       error_type = "inputerror"
-      error = "mode must be test or live."
+      error = "mode must be test, live or check."
     }
 
     var $test_to {
@@ -67,7 +72,7 @@ query "detractor/reply_send" verb=POST {
     }
 
     // error messages never carry an address
-    precondition ($input.mode == "live" || (($test_to|ends_with:"@tulletogether.com") && ($test_to|split:"@"|count) == 2)) {
+    precondition ($input.mode != "test" || (($test_to|ends_with:"@tulletogether.com") && ($test_to|split:"@"|count) == 2)) {
       error_type = "inputerror"
       error = "Test mode sends only to our own domain."
     }
@@ -155,6 +160,53 @@ query "detractor/reply_send" verb=POST {
       value = "api-key: " ~ $env.brevo_api_key
     }
 
+    // The unsubscribe lookup, by the rules of the checkout reminder (fn182 $decide). Not for test mode.
+    var $contact {
+      value = {status: 0, body: null}
+    }
+
+    conditional {
+      if ($input.mode != "test") {
+        var $contact_url {
+          value = "https://api.brevo.com/v3/contacts/" ~ ($account.email|to_lower|trim|url_encode)
+        }
+
+        try_catch {
+          try {
+            api.request {
+              url = $contact_url
+              method = "GET"
+              headers = []
+                |push:$key_header
+              timeout = 15
+            } as $brevo_contact
+
+            var.update $contact {
+              value = {status: $brevo_contact.response.status, body: $brevo_contact.response.result}
+            }
+          }
+
+          catch {
+          }
+        }
+      }
+    }
+
+    api.lambda {
+      code = """
+          const c = $var.contact || {};
+          const s = Number(c.status) || 0;
+          const b = c.body && typeof c.body === 'object' ? c.body : null;
+          const un = (b && b.statistics && b.statistics.unsubscriptions) || {};
+          const n = ['userUnsubscription', 'adminUnsubscription'].reduce(function (t, k) { return t + (Array.isArray(un[k]) ? un[k].length : 0); }, 0);
+          const black = b && typeof b.emailBlacklisted === 'boolean' ? b.emailBlacklisted : null;
+          const may = s === 404 || (s === 200 && black === false && n === 0);
+          const why = black === true || n > 0 ? 'unsubscribed' : 'unsubscribe lookup failed';
+          return { contact_status: s, blacklisted: black, unsubscriptions: n, may_send: may, why: why };
+        """
+      timeout = 10
+    } as $look
+
     // sent | refused | unknown
     var $outcome {
       value = "unknown"
@@ -168,6 +220,30 @@ query "detractor/reply_send" verb=POST {
       value = ""
     }
 
+    var $send {
+      value = $input.mode == "test" || ($input.mode == "live" && $look.may_send)
+    }
+
+    conditional {
+      if ($input.mode == "check") {
+        var.update $outcome {
+          value = "checked"
+        }
+      }
+
+      elseif ($send == false) {
+        var.update $outcome {
+          value = "refused"
+        }
+
+        var.update $message {
+          value = $look.why
+        }
+      }
+    }
+
+    conditional {
+      if ($send) {
     try_catch {
       try {
         api.request {
@@ -214,9 +290,11 @@ query "detractor/reply_send" verb=POST {
         }
       }
     }
+      }
+    }
   }
 
-  response = {outcome: $outcome, status: $code, message: $message}
+  response = {outcome: $outcome, status: $code, message: $message, contact_status: $look.contact_status, blacklisted: $look.blacklisted, unsubscriptions: $look.unsubscriptions}
 
   // no request history: it would keep the address and the secret
   history = false

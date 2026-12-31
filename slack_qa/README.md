@@ -212,7 +212,7 @@ Send to couple sends one plain-text email per rating through a Xano endpoint (no
 | `DETRACTOR_MAIL_URL` | empty | the Xano endpoint that sends |
 | `DETRACTOR_MAIL_SECRET` | empty | the shared machine secret it checks (Xano setting `DETRACTOR_MAIL_SECRET`, 32+ characters, not the export secret) |
 
-Each card shows the page the rating was given on (page_link.py): the address saved on the rating row if Xano ever saves one (`page_url`, `vendor_id`), else the account's last page in Mixpanel before the rating ("likely page"; needs `MIXPANEL_SA_USER` / `MIXPANEL_SA_SECRET`). A couple whose account says they turned our email off is refused; an unsubscribe held only by Brevo is not seen. Each send press is listed on the card.
+Each card shows the page the rating was given on (page_link.py): the address saved on the rating row if Xano ever saves one (`page_url`, `vendor_id`), else the account's last page in Mixpanel before the rating ("likely page"; needs `MIXPANEL_SA_USER` / `MIXPANEL_SA_SECRET`). A couple whose account says they turned our email off is refused. Before Send to couple the bot also asks the send endpoint (mode `check`, ready/detractor_mail_endpoint.xs) what Brevo holds: blocked or unsubscribed is refused; no clear answer sends nothing. Each send press is listed on the card.
 
 Outcomes: `detractor_replies.json` and `detractor_claims/` on the state volume. The claim files are the only
 once-per-rating guard: the endpoint does not check it.

@@ -221,3 +221,58 @@ def test_no_email_address_is_written_to_any_file(tmp_path):
     written = "".join(p.read_text(encoding="utf-8", errors="replace") for p in tmp_path.rglob("*") if p.is_file())
     assert "pressed" not in COUPLE and "presses" in written and "@" not in written
     assert COUPLE not in s.everything()
+
+
+# --- Brevo ----------------------------------------------------------------------------------------------------------
+class Brevo(Sender):
+    def __init__(self, answer):
+        super().__init__()
+        self.answer, self.looked = answer, 0
+
+    def lookup(self, rating_id):
+        self.looked += 1
+        if isinstance(self.answer, Exception):
+            raise self.answer
+        return self.answer
+
+
+def held(status=200, blacklisted=False, unsubscriptions=0):
+    return {"outcome": "checked", "contact_status": status, "blacklisted": blacklisted,
+            "unsubscriptions": unsubscriptions}
+
+
+@pytest.mark.parametrize("answer", [held(unsubscriptions=1), held(blacklisted=True)])
+def test_unsubscribed_or_blocked_in_brevo_only_is_refused(answer):
+    s, r = drafted(sender=Brevo(answer))
+    assert press(r, detractor.ACT_COUPLE) == "detractor:unsubscribed" and r.sender.sent == []
+    assert "unsubscribed in our mail service" in card_now(s)
+
+
+@pytest.mark.parametrize("answer", [None, RuntimeError("x"), held(500), held(0), held(200, None), {}])
+def test_an_unclear_lookup_sends_nothing_and_can_be_retried(answer):
+    s, r = drafted(sender=Brevo(answer))
+    assert press(r, detractor.ACT_COUPLE) == "detractor:lookup-failed" and r.sender.sent == []
+    assert "gave no clear answer" in card_now(s) and "tb_dr_couple" in card_now(s)
+    r.sender.answer = held()
+    assert press(r, detractor.ACT_COUPLE) == "detractor:sent"
+
+
+def test_no_contact_in_brevo_may_be_sent_to_once():
+    s, r = drafted(sender=Brevo(held(404, None)))
+    assert press(r, detractor.ACT_COUPLE) == "detractor:sent"
+    assert press(r, detractor.ACT_COUPLE) == "detractor:already-done"
+    assert [m["mode"] for m in r.sender.sent] == ["live"]
+
+
+def test_the_test_button_skips_the_lookup():
+    _, r = drafted(sender=Brevo(None))
+    assert press(r, detractor.ACT_TEST) == "detractor:test-sent" and r.sender.looked == 0
+
+
+def test_the_lookup_asks_the_endpoint_without_sending_and_an_old_endpoint_counts_as_failed():
+    asked = []
+
+    def post(url, **kw):
+        asked.append(kw["json"]["mode"])
+        return SimpleNamespace(status_code=400, json=lambda: {"message": "mode must be test or live."})
+    assert detractor.XanoSender(post).lookup(7) is None and asked == ["check"]

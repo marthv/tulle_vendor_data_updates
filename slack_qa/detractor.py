@@ -473,6 +473,22 @@ class XanoSender:
     def configured(self) -> bool:
         return bool(config.detractor_mail_url() and config.detractor_mail_secret())
 
+    def lookup(self, rating_id: int) -> dict | None:
+        """What Brevo holds on this rating's account, asked through the same endpoint (mode "check", which sends
+        nothing): the bot's host is refused by Brevo, and the address stays in Xano. None = no usable answer, also
+        while the endpoint does not know "check" yet."""
+        import requests
+        post = self._post or requests.post
+        try:
+            r = post(config.detractor_mail_url(), timeout=30,
+                     json={"secret": config.detractor_mail_secret(), "rating_id": rating_id, "subject": "check",
+                           "body": "check", "mode": "check", "test_to": ""})
+            data = r.json() if r.status_code == 200 else None
+        except (requests.RequestException, ValueError) as e:
+            log.warning("unsubscribe lookup failed (%s)", type(e).__name__)
+            return None
+        return data if isinstance(data, dict) and data.get("outcome") == "checked" else None
+
     def send(self, rating_id: int, subject: str, body: str, mode: str, test_to: str) -> tuple[str, str]:
         """mode "live" = the couple on that rating (Xano looks the address up); "test" = only test_to."""
         import requests
@@ -495,6 +511,27 @@ class XanoSender:
         if r.status_code != 200 or data.get("outcome") not in ("sent", "refused"):
             return "unknown", msg or f"HTTP {r.status_code}"
         return data["outcome"], msg or str(data.get("status") or "")
+
+
+def contact_verdict(c: dict | None) -> str:
+    """"send" | "unsubscribed" | "unknown", from what the mail service holds on the address. The rules of the live
+    checkout reminder (Xano fn182, its $decide step): no contact = may send; blocked or unsubscribed = no; a failed
+    or unclear lookup = do not send."""
+    if not isinstance(c, dict):
+        return "unknown"
+    status = c.get("contact_status")
+    if status == 404:
+        return "send"
+    if status != 200:
+        return "unknown"
+    if c.get("blacklisted") is True:
+        return "unsubscribed"
+    n = c.get("unsubscriptions")
+    if not isinstance(n, int):
+        return "unknown"
+    if n > 0:
+        return "unsubscribed"
+    return "send" if c.get("blacklisted") is False else "unknown"
 
 
 class Replies:
@@ -1142,6 +1179,20 @@ class Replies:
                 self._press(rec, user, COUPLE_LABEL, "refused, this couple turned our email off", msg_ts)
                 tell("This couple turned our email off, so I won't send to them. Nothing was sent.")
                 return "detractor:unsubscribed"
+            try:
+                verdict = contact_verdict(self.sender.lookup(int(rid)))
+            except Exception as e:  # noqa: BLE001 - never log the exception text: it can hold the address
+                log.warning("unsubscribe lookup failed (%s)", type(e).__name__)
+                verdict = "unknown"
+            if verdict == "unsubscribed":
+                self._press(rec, user, COUPLE_LABEL, "refused, blocked or unsubscribed in our mail service (Brevo)", msg_ts)
+                tell("This address is blocked or unsubscribed in Brevo, so I won't send to them. Nothing was sent.")
+                return "detractor:unsubscribed"
+            if verdict != "send":
+                self._press(rec, user, COUPLE_LABEL, "nothing sent, the Brevo unsubscribe check gave no clear answer; "
+                                                     "you can press it again", msg_ts)
+                tell("I couldn't check Brevo for an unsubscribe, so I haven't sent it. You can press it again.")
+                return "detractor:lookup-failed"
         test_to = config.detractor_test_to() if mode == "test" else ""
         if not self.store.claim(rid, mode):
             tell(self._done_text(dict(rec, status="unknown")))
