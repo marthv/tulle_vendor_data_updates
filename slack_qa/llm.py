@@ -393,12 +393,12 @@ ROLLUP_SCHEMA = {
 
 
 def _structured(claude: "Claude", system: str, user: str, schema: dict, max_tokens: int = 1500,
-                model: str | None = None) -> tuple[dict, float]:
+                model: str | None = None, effort: str = "low") -> tuple[dict, float]:
     model = model or config.triage_model()
     resp = claude.client.messages.create(
         model=model, max_tokens=max_tokens, system=system,
         messages=[{"role": "user", "content": user}],
-        output_config={"effort": "low", "format": {"type": "json_schema", "schema": schema}},
+        output_config={"effort": effort, "format": {"type": "json_schema", "schema": schema}},
     )
     usd = cost_usd(model, resp.usage)
     if getattr(resp, "stop_reason", None) == "refusal":
@@ -440,6 +440,15 @@ def person_names(claude: "Claude", text: str) -> tuple[dict, float]:
     return _structured(claude, NAMES_SYSTEM, f"<message>\n{text}\n</message>", NAMES_SCHEMA, max_tokens=600)
 
 
+ASK_MAX_TOKENS = 4000      # thinking counts toward it
+
+
+def read_form(claude: "Claude", system: str, user: str, schema: dict) -> tuple[dict, float]:
+    """A count or Mixpanel question as a fixed form (ask.py). The router's model; it sees no data."""
+    return _structured(claude, system, user, schema, max_tokens=ASK_MAX_TOKENS, effort=config.ask_effort())
+
+
+Claude.read_form = read_form
 Claude.person_names = person_names
 Claude.propose_fix = propose_fix
 Claude.rollup_items = rollup_items

@@ -733,6 +733,14 @@ def bot_open() -> bool:             # BOT_OPEN=1 (default off): the request kind
     return _s("BOT_OPEN") == "1"
 
 
+def bot_ask() -> bool:              # BOT_ASK=1 (default off): count and Mixpanel questions read into a form (ask.py)
+    return _s("BOT_ASK") == "1"
+
+
+def ask_effort() -> str:            # QA_ASK_EFFORT: effort of the question-to-form call (owner 2026-12-30: medium)
+    return _s("QA_ASK_EFFORT", "medium")
+
+
 def couple_send_mode() -> str:      # COUPLE_EMAIL_SEND=test|live; anything else = Approve on an email draft sends nothing
     v = _s("COUPLE_EMAIL_SEND").lower()
     return v if v in ("test", "live") else ""

@@ -81,6 +81,20 @@ class State:
             self._save()
             return rep[day]
 
+    # --- the last answered count form per thread (ask.py): filters and dates only, never typed words ---------------
+    def form(self, key: str) -> list:
+        with self._lock:
+            return list(self._data.get("forms", {}).get(key) or [])
+
+    def set_form(self, key: str, asks: list) -> None:
+        with self._lock:
+            forms = self._data.setdefault("forms", {})
+            forms.pop(key, None)
+            forms[key] = asks
+            for old in list(forms)[:-200]:
+                forms.pop(old, None)
+            self._save()
+
     def over_budget(self) -> bool:
         return self.spent_today() >= config.daily_usd_cap()
 
