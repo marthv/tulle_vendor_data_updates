@@ -121,12 +121,12 @@ def thread_msg(r, text, user="UDES", **extra):
 
 
 # --- the draft ----------------------------------------------------------------------------------------------------
-def test_draft_has_subject_body_three_buttons_and_no_address():
+def test_draft_has_subject_body_four_buttons_and_no_address():
     s, r = drafted()
     card = s.cards()[0]
     text = card["blocks"][1]["text"]
     assert text["type"] == "plain_text" and text["text"] == f"Subject: {GOOD['subject']}\n\n{GOOD_BODY}"
-    assert [e["action_id"] for e in card["blocks"][-1]["elements"]] == ["tb_dr_approve", "tb_dr_change", "tb_dr_reject"]
+    assert [e["action_id"] for e in card["blocks"][-1]["elements"]] == ["tb_dr_couple", "tb_dr_test", "tb_dr_change", "tb_dr_reject"]
     assert card["thread_ts"] == ROOT_TS
     assert COUPLE not in s.everything()
     assert "@" not in s.everything().replace("hello@", "")            # our own hello@ is named; nobody else's address

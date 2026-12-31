@@ -199,18 +199,20 @@ either is set (README lists only `message.channels`, `message.groups`, `app_ment
 
 ## Replies to low ratings (detractor.py, spec 2026-12-29, OFF by default)
 
-In the thread of a "Rating 1-3/5 - detractor" alert in #feedback, "draft a reply" posts a draft with Approve / Change / Reject.
-Approve sends one plain-text email per rating through a Xano endpoint (not Brevo directly). Needs `FEEDBACK_CHANNEL`,
+In the thread of a "Rating 1-3/5 - detractor" alert in #feedback, "draft a reply" posts a draft with Send to couple / Send test to us / Change / Reject.
+Send to couple sends one plain-text email per rating through a Xano endpoint (not Brevo directly). Needs `FEEDBACK_CHANNEL`,
 `XANO_METADATA_TOKEN` and a volume.
 
 | Variable | Default | Meaning |
 |---|---|---|
 | `DETRACTOR_REPLY` | off | `1` turns the feature on |
-| `DETRACTOR_REPLY_SEND` | nothing sends | `test` = only to the test address; `live` = to the couple; a copy to hello@. A draft keeps the mode it was written in: a test draft is never sent to a couple |
+| `DETRACTOR_REPLY_SEND` | couple button off | only `live` lets Send to couple work (copy to hello@). Send test to us goes to the test address whatever this says. A draft keeps the mode it was written in: one written before `live` must be drafted again |
 | `DETRACTOR_REPLY_TEST_TO` | empty | the test address |
-| `REPLY_APPROVERS` | empty = nobody | Slack user ids who may Approve / Change |
+| `REPLY_APPROVERS` | empty = nobody | Slack user ids who may press either send button or Change |
 | `DETRACTOR_MAIL_URL` | empty | the Xano endpoint that sends |
 | `DETRACTOR_MAIL_SECRET` | empty | the shared machine secret it checks (Xano setting `DETRACTOR_MAIL_SECRET`, 32+ characters, not the export secret) |
+
+Each card shows the page the rating was given on (page_link.py): the address saved on the rating row if Xano ever saves one (`page_url`, `vendor_id`), else the account's last page in Mixpanel before the rating ("likely page"; needs `MIXPANEL_SA_USER` / `MIXPANEL_SA_SECRET`). A couple whose account says they turned our email off is refused; an unsubscribe held only by Brevo is not seen. Each send press is listed on the card.
 
 Outcomes: `detractor_replies.json` and `detractor_claims/` on the state volume. The claim files are the only
 once-per-rating guard: the endpoint does not check it.

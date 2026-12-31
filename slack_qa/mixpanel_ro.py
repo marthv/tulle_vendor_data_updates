@@ -6,6 +6,7 @@ time and are only ever handed to the HTTP library: no error, log line or message
 exception's text."""
 from __future__ import annotations
 
+import json
 import logging
 import os
 from datetime import date
@@ -16,6 +17,7 @@ log = logging.getLogger("slack_qa.mixpanel")
 
 PROJECT_ID = 3963130
 URL = "https://mixpanel.com/api/query/"                  # US host; the project's links are on mixpanel.com
+EXPORT_URL = "https://data.mixpanel.com/api/2.0/export"  # raw events, one JSON object a line
 USER_VAR, SECRET_VAR = "MIXPANEL_SA_USER", "MIXPANEL_SA_SECRET"
 
 
@@ -53,6 +55,36 @@ class Client:
                              f"`{SECRET_VAR}` in Railway, and that the account can open project {PROJECT_ID}.")
             raise Failed(f"Mixpanel returned HTTP {status}, so no number.")
         return data
+
+    def page_views(self, user_id: int, start: date, end: date) -> list[tuple[float, str]]:
+        """(UTC seconds, page address) of one account's events, for page_link.py only. The address can carry anything,
+        so the caller must never show or keep it as it is. Every event is checked to be that account's: a filter the
+        server ignored must not hand over somebody else's page."""
+        uid = str(int(user_id))
+        auth = (os.environ.get(USER_VAR, "").strip(), os.environ.get(SECRET_VAR, "").strip())
+        try:
+            r = self.http.get(EXPORT_URL, params={"project_id": PROJECT_ID, "from_date": str(start), "to_date": str(end),
+                                                  "where": f'properties["$user_id"] == "{uid}"'},
+                              auth=auth, timeout=20, headers={"Accept": "text/plain"}, allow_redirects=False)
+            status = int(r.status_code)
+            text = r.text if status == 200 else ""
+        except Exception as e:  # noqa: BLE001 - the type only
+            log.warning("mixpanel export failed: %s", type(e).__name__)
+            raise Failed("Mixpanel didn't answer, so no page.") from None
+        if status != 200:
+            log.warning("mixpanel export failed: HTTP %s", status)
+            raise Failed(f"Mixpanel returned HTTP {status}, so no page.")
+        out = []
+        for one in text.splitlines():
+            try:
+                p = json.loads(one)["properties"]
+                if str(p.get("$user_id") or p.get("distinct_id") or "") != uid or not p.get("$current_url"):
+                    continue
+                ms = p.get("mp_processing_time_ms")          # UTC; "time" may be in the project's own time zone
+                out.append((float(ms) / 1000 if ms else float(p["time"]), str(p["$current_url"])))
+            except (ValueError, KeyError, TypeError, AttributeError):
+                continue
+        return out
 
     def event_names(self) -> list[str]:
         data = self._get("events/names", {"type": "general", "limit": 255})

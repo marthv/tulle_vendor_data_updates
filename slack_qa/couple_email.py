@@ -69,6 +69,7 @@ class _Sender:
 class Emails(Replies):
     ACTS = (ACT_EM_APPROVE, ACT_EM_CHANGE, ACT_EM_REJECT)
     TAG = "em"
+    TWO_BUTTONS = False
     SEND_SWITCH = "COUPLE_EMAIL_SEND"
 
     def __init__(self, slack, claude=None, state=None, limiter=None, store=None, sender=None):

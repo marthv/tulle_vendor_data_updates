@@ -1,20 +1,21 @@
 """Replies to low star ratings (spec tulletogether/specs/2026-12-29-detractor-reply-from-slack.md, slices 1 and 2).
 
-In the thread of a "Rating N/5 - detractor" alert in #feedback, "draft a reply" posts a draft with Approve / Change /
-Reject. Nothing is sent until an approver (REPLY_APPROVERS) presses Approve. One email per rating.
+In the thread of a "Rating N/5 - detractor" alert in #feedback, "draft a reply" posts a draft with Send to couple /
+Send test to us / Change / Reject. Nothing is sent until an approver (REPLY_APPROVERS) presses a send button. One email
+to the couple per rating. "Send test to us" goes only to DETRACTOR_REPLY_TEST_TO, whatever the send switch says.
 
 Switches, all off / safe by default:
   DETRACTOR_REPLY=1              the feature (off = the bot behaves exactly as before; no extra reads or calls)
-  DETRACTOR_REPLY_SEND=test|live anything else = nothing is sent
-  DETRACTOR_REPLY_TEST_TO        the only address test mode sends to
-  REPLY_APPROVERS                Slack user ids, comma separated; empty = nobody can Approve or Change
+  DETRACTOR_REPLY_SEND=live      only this lets "Send to couple" reach a couple
+  DETRACTOR_REPLY_TEST_TO        the only address a test goes to
+  REPLY_APPROVERS                Slack user ids, comma separated; empty = nobody can send or Change
   DETRACTOR_MAIL_URL / _SECRET   the Xano endpoint that sends (Brevo refuses calls from this host's address)
 
 Where outcomes are kept: detractor_replies.json on the state volume, plus one claim file per send (created with
 O_EXCL) so that a second tap, a retry, a second process or a restart in the middle of a send can never send twice.
 The bot never handles the couple's address: it gives Xano the rating id, and the endpoint looks the address up from
 that rating's account at send time and checks it is the one on the rating. From the account row the bot takes the first
-name only, for the greeting. The couple's comment is not written to the outcome file.
+name, for the greeting, and whether the couple turned our email off; nothing else. The couple's comment is not written to the outcome file.
 """
 from __future__ import annotations
 
@@ -37,6 +38,12 @@ log = logging.getLogger("slack_qa.detractor")
 RATINGS_TABLE = 77
 USERS_TABLE = 1
 ACT_APPROVE, ACT_CHANGE, ACT_REJECT = "tb_dr_approve", "tb_dr_change", "tb_dr_reject"
+# The two send buttons (owner 2026-12-31). tb_dr_approve stays for cards posted before them: it follows the send switch.
+ACT_COUPLE, ACT_TEST = "tb_dr_couple", "tb_dr_test"
+COUPLE_LABEL, TEST_LABEL = "Send to couple", "Send test to us"
+COUPLE_OFF = "Sending to couples is switched off (DETRACTOR_REPLY_SEND is not live)."
+# marketing_opt_in_source values that, with marketing_opt_in false, mean the couple turned our email off
+OPTED_OUT = ("unsubscribe", "profile_toggle")
 PREFIX = "tb_dr_"
 MATCH_WINDOW_S = 900                 # the alert message and the row's slack_posted_at are seconds apart
 DRAFT_LOCK = threading.RLock()       # one draft per rating: a person asking and the automatic pass never draft at once
@@ -494,6 +501,7 @@ class Replies:
     # couple_email.py reuses this class for other emails: these name what it changes.
     ACTS = (ACT_APPROVE, ACT_CHANGE, ACT_REJECT)
     TAG = "dr"
+    TWO_BUTTONS = True                  # Send to couple / Send test to us, and the page line
     SEND_SWITCH = "DETRACTOR_REPLY_SEND"
     model_down = False                  # the last write_draft got no answer from the model
 
@@ -508,8 +516,10 @@ class Replies:
         return f"Draft reply to a {rec['score']}/5 rating ({rec['cohort']}, {page or 'unknown page'})"
 
     def __init__(self, slack, claude=None, xano=None, state=None, limiter=None, store: ReplyStore | None = None,
-                 sender=None):
+                 sender=None, mixpanel=None):
         self.slack, self._claude, self._xano, self.state, self.limiter = slack, claude, xano, state, limiter
+        self.mixpanel = mixpanel
+        self._where: dict = {}
         self._store = store
         self.sender = sender or XanoSender()
 
@@ -607,29 +617,57 @@ class Replies:
             log.warning("could not re-read rating %s (%s)", rid, type(e).__name__)
             return ""
 
-    def first_name_of(self, uid: int) -> str:
-        """Only the first name is taken from the account row; nothing else is kept, logged or shown. The read client
-        allows no single-account read, so this halves the pages (they come in id order)."""
+    def account_row(self, uid: int) -> dict | None:
+        """The account's row, or None when there is none; raises when it cannot be read. The read client allows no
+        single-account read, so this halves the pages (they come in id order)."""
         lo, hi = 1, 0
+        while True:
+            page = (lo + hi) // 2 if hi else lo
+            d = self.xano.get(f"/table/{USERS_TABLE}/content", {"page": page, "per_page": 500})
+            hi = hi or int(d.get("pageTotal") or 1)
+            items = d.get("items") or []
+            if not items:
+                return None
+            if uid < int(items[0]["id"]):
+                hi = page - 1
+            elif uid > int(items[-1]["id"]):
+                lo = page + 1
+            else:
+                return next((r for r in items if int(r["id"]) == uid), None)
+            if lo > hi:
+                return None
+
+    def first_name_of(self, uid: int) -> str:
+        """Only the first name is taken from the account row; nothing else is kept, logged or shown."""
         try:
-            while True:
-                page = (lo + hi) // 2 if hi else lo
-                d = self.xano.get(f"/table/{USERS_TABLE}/content", {"page": page, "per_page": 500})
-                hi = hi or int(d.get("pageTotal") or 1)
-                items = d.get("items") or []
-                if not items:
-                    return ""
-                if uid < int(items[0]["id"]):
-                    hi = page - 1
-                elif uid > int(items[-1]["id"]):
-                    lo = page + 1
-                else:
-                    return first_name(next((r.get("name") for r in items if int(r["id"]) == uid), ""))
-                if lo > hi:
-                    return ""
+            return first_name((self.account_row(uid) or {}).get("name", ""))
         except Exception as e:  # noqa: BLE001
             log.warning("could not read a first name (%s)", type(e).__name__)
             return ""
+
+    def opted_out(self, rid: str) -> bool | None:
+        """Did this couple turn our email off? None = the account could not be read (then nothing is sent). This is what
+        Xano holds; an unsubscribe held only by the mail service is not seen here."""
+        try:
+            acct = self.account_row(int(self.row_now(rid).get("user_id") or 0))
+        except Exception as e:  # noqa: BLE001 - type only
+            log.warning("could not check the opt-out for rating %s (%s)", rid, type(e).__name__)
+            return None
+        if acct is None:
+            return None
+        return not acct.get("marketing_opt_in") and str(acct.get("marketing_opt_in_source") or "") in OPTED_OUT
+
+    def where_of(self, row: dict) -> dict:
+        """The page this rating was given on (page_link.py), looked up once per rating."""
+        key = str(row.get("id"))
+        if key not in self._where:
+            import mixpanel_ro
+            import page_link
+            client = self.mixpanel
+            if client is None and not mixpanel_ro.missing():
+                client = mixpanel_ro.Client()
+            self._where[key] = page_link.locate(row, self.xano, client)
+        return self._where[key]
 
     def auto(self) -> bool:
         """The DETRACTOR_AUTO=1 rules (low_ratings.py). Never for the other emails that reuse this class."""
@@ -677,6 +715,9 @@ class Replies:
             return "detractor:already-done"
         mode = self.mode()
         if rec and rec.get("status") != "rejected" and rec.get("made_in") == mode:   # the same draft again, no model call
+            if "where" not in rec:                             # a draft from before the page line
+                where = self.where_of(row)
+                rec, _ = self.store.update(rid, lambda r: (dict(r, where=where), None) if r else (None, None))
             if self.auto() and rec.get("thread") != thread:        # never a second card for one rating
                 self.say(channel, thread, "The reply draft for this rating is in an earlier thread: " +
                          thread_link(rec["channel"], rec["thread"]))
@@ -685,7 +726,7 @@ class Replies:
             return "detractor:reposted"
         meta = {"rid": rid, "made_in": mode, "score": int(row["score"]), "channel": channel, "thread": thread,
                 "page": sanitize.scrub_text(str(row.get("page") or ""))[:80],
-                "cohort": "paid" if row.get("cohort") == "paid" else "free"}
+                "cohort": "paid" if row.get("cohort") == "paid" else "free", "where": self.where_of(row)}
         words = str(row.get("comment") or "")
         if self.auto():
             meta["saw_words"] = not no_meaning(words)         # False: a comment written later holds Approve
@@ -763,6 +804,11 @@ class Replies:
         mode = self.mode()
         if mode == "live" and rec.get("made_in") != "live":
             return OLD_TEST_DRAFT if rec.get("made_in") == "test" else OLD_OFF_DRAFT
+        if self.TWO_BUTTONS:
+            if mode == "live":
+                return (f"{COUPLE_LABEL} emails them from hello@, with a copy to hello@. {TEST_LABEL} goes to our test "
+                        "address only.")
+            return f"{COUPLE_OFF} Only {TEST_LABEL} sends, to our test address."
         if mode == "live":
             return "Approve sends this from hello@ to the couple, with a copy to hello@."
         if mode == "test":
@@ -783,15 +829,23 @@ class Replies:
                                                          "text": ("Promised: " + " ".join(promises_in(rec["body"])))[:1900]}]})
         if footer is None and any(ACTIONS[k] in rec["body"] for k in ("venue_missing", "price_wrong")):
             out.append({"type": "context", "elements": [{"type": "plain_text", "text": FOLLOW_UP}]})
+        if self.TWO_BUTTONS:
+            import page_link
+            out[0]["elements"].append({"type": "mrkdwn", "text": page_link.line(hide_contacts(rec.get("page")), rec.get("where"))})
+        presses = rec.get("presses") or []
+        if presses:
+            said = "\n".join(f"{when_label(p['at'])} · {p['by']} pressed {p['button']}: {p['result']}" for p in presses[-8:])
+            out.append({"type": "context", "elements": [{"type": "plain_text", "text": said[:2900]}]})
         if footer is None:
             value = f"{rec['rid']}|{rec['version']}"
 
             def button(label, action, style=None):
                 b = {"type": "button", "action_id": action.replace("tb_dr_", f"tb_{self.TAG}_"), "value": value, "text": {"type": "plain_text", "text": label}}
                 return dict(b, style=style) if style else b
+            send = ([button(COUPLE_LABEL, ACT_COUPLE, "primary"), button(TEST_LABEL, ACT_TEST)] if self.TWO_BUTTONS
+                    else [button("Approve", ACT_APPROVE, "primary")])
             out.append({"type": "actions", "block_id": f"tb:{self.TAG}:{value}",
-                        "elements": [button("Approve", ACT_APPROVE, "primary"), button("Change", ACT_CHANGE),
-                                     button("Reject", ACT_REJECT, "danger")]})
+                        "elements": send + [button("Change", ACT_CHANGE), button("Reject", ACT_REJECT, "danger")]})
         return out
 
     def post_card(self, rec: dict) -> dict:
@@ -850,6 +904,14 @@ class Replies:
                                            "and press Approve. Nothing was sent.")
         return ("detractor:held", "They wrote a comment after that draft and I couldn't write a new one, so Approve is "
                                   "held. Press Change and type the reply. Nothing was sent.")
+
+    def _press(self, rec: dict, user: str, button: str, result: str, msg_ts: str) -> None:
+        """Who pressed a send button, when and what came of it: kept on the record and shown on the card."""
+        press = {"at": now_iso(), "by": self.slack.user_name(user), "button": button, "result": result}
+        saved, _ = self.store.update(rec["rid"], lambda r: (dict(r, presses=r.get("presses", []) + [press]), None)
+                                     if r else (None, None))
+        if msg_ts and saved and saved.get("status") in ("drafted", "changing"):
+            self.slack.update_verbatim_message(saved["channel"], msg_ts, self.notice(saved), self.blocks(saved))
 
     def refresh_card(self, rec: dict, card_ts: str | None, repost: bool) -> None:
         """The same card, edited. A new one only for new words when the old cannot be edited."""
@@ -944,7 +1006,7 @@ class Replies:
         if not rec or not ver.isdigit() or channel != rec.get("channel") or thread != rec.get("thread"):
             tell("I can't find that draft. Ask me to draft it again. Nothing was sent.")
             return "detractor:missing"
-        if aid in (ACT_APPROVE, ACT_CHANGE) and user not in config.reply_approvers():
+        if aid in (ACT_APPROVE, ACT_CHANGE, ACT_COUPLE, ACT_TEST) and user not in config.reply_approvers():
             tell("You're not on the list of people who can approve or change these replies. Nothing was sent.")
             return "detractor:not-approver"
         if self._done(rec):
@@ -962,7 +1024,50 @@ class Replies:
             return self._reject(rec, user, msg_ts)
         if aid == ACT_APPROVE:
             return self._approve(rec, user, msg_ts, tell)
+        if aid == ACT_COUPLE and self.TWO_BUTTONS:
+            if self.mode() != "live":                        # this button never turns into a test send
+                self._press(rec, user, COUPLE_LABEL, "nothing sent, sending to couples is switched off", msg_ts)
+                tell(f"{COUPLE_OFF} Nothing was sent.")
+                return "detractor:couple-off" if self.mode() else "detractor:send-off"
+            return self._approve(rec, user, msg_ts, tell)
+        if aid == ACT_TEST and self.TWO_BUTTONS:
+            return self._send_test(rec, user, msg_ts, tell)
         return "detractor:unknown-action"
+
+    def _send_test(self, rec: dict, user: str, msg_ts: str, tell) -> str:
+        """The draft to our own test address. "test" is written here, never read from the switch, so this path cannot
+        reach a couple; and the record stays open, so Send to couple still works afterwards."""
+        rid, mode = rec["rid"], f"test-v{int(rec['version'])}"      # one test per wording: a double press sends once
+        test_to = config.detractor_test_to()
+        if rec.get("status") not in ("drafted", "changing"):
+            tell(self._done_text(rec))
+            return "detractor:already-done"
+        if not self.sender.configured():
+            tell("The mail link to Xano isn't set up yet. Nothing was sent.")
+            return "detractor:no-sender"
+        if "@" not in test_to:
+            tell("There is no test address (DETRACTOR_REPLY_TEST_TO). Nothing was sent.")
+            return "detractor:no-test-address"
+        problems = check_draft(rec["subject"], rec["body"], written_by_model=False)
+        if problems:
+            tell("I won't send that: " + "; ".join(problems) + ". Nothing was sent.")
+            return "detractor:refused-wording"
+        if not self.store.claim(rid, mode):
+            tell("A test of this wording was already sent, or is being sent. Nothing more was sent.")
+            return "detractor:test-already"
+        try:
+            outcome, message = self.sender.send(int(rid), rec["subject"], rec["body"], "test", test_to)
+        except Exception as e:  # noqa: BLE001 - never log the exception text: it can hold the address
+            outcome, message = "unknown", type(e).__name__
+        if outcome == "sent":
+            self._press(rec, user, TEST_LABEL, "test sent to our test address only", msg_ts)
+            return "detractor:test-sent"
+        self.store.release(rid, mode)                        # a second test to ourselves does no harm
+        result = (f"the mail service refused it ({message})" if outcome == "refused"
+                  else "no clear answer from the mail service; the couple got nothing")
+        self._press(rec, user, TEST_LABEL, result, msg_ts)
+        tell(f"Test not confirmed: {result}.")
+        return f"detractor:test-{outcome}"
 
     def _change(self, rec: dict, user: str) -> str:
         def mark(r):
@@ -975,7 +1080,7 @@ class Replies:
         self.say(rec["channel"], rec["thread"],
                  f"<@{user}> reply here with the whole new text (start with \"Hi\" or a \"Subject:\" line) and I'll use it word "
                  "for word, or tell me what to change (for example \"shorter, and mention the venue\"). `cancel` keeps this one. "
-                 "Nothing is sent until Approve.")
+                 "Nothing is sent until you press a send button.")
         return "detractor:change-asked"
 
     def _reject(self, rec: dict, user: str, msg_ts: str) -> str:
@@ -1006,6 +1111,9 @@ class Replies:
             tell("The mail link to Xano isn't set up yet. Nothing was sent.")
             return "detractor:no-sender"
         if mode == "live" and rec.get("made_in") != "live":
+            if self.TWO_BUTTONS:
+                self._press(rec, user, COUPLE_LABEL, "nothing sent, this draft is from before couple sending was on; "
+                                                     "ask me to draft it again", msg_ts)
             tell(self._mode_line(rec) + " Nothing was sent.")
             return "detractor:wrong-mode"
         if mode == "live" and not self.store.durable():
@@ -1024,6 +1132,16 @@ class Replies:
             if held:
                 tell(held[1])
                 return held[0]
+        if mode == "live" and self.TWO_BUTTONS:
+            out = self.opted_out(rid)
+            if out is None:
+                self._press(rec, user, COUPLE_LABEL, "nothing sent, could not check whether they unsubscribed", msg_ts)
+                tell("I couldn't check whether they unsubscribed, so I haven't sent it. Try again in a minute.")
+                return "detractor:optout-unchecked"
+            if out:
+                self._press(rec, user, COUPLE_LABEL, "refused, this couple turned our email off", msg_ts)
+                tell("This couple turned our email off, so I won't send to them. Nothing was sent.")
+                return "detractor:unsubscribed"
         test_to = config.detractor_test_to() if mode == "test" else ""
         if not self.store.claim(rid, mode):
             tell(self._done_text(dict(rec, status="unknown")))
@@ -1046,6 +1164,11 @@ class Replies:
             outcome, message = "unknown", type(e).__name__
 
         name = self.slack.user_name(user)
+        if self.TWO_BUTTONS:
+            said = {"sent": "sent to the couple" if mode == "live" else "sent to our test address only",
+                    "refused": f"nothing sent, the mail service refused it ({message})"}.get(outcome, "not known whether it went")
+            self._press(cur, user, COUPLE_LABEL if mode == "live" else "Approve", said, "")
+            cur = self.store.get(rid) or cur
         if outcome == "sent":
             def done(r):
                 return dict(r, status="sent", outcome="changed" if r.get("edited") else "approved",
@@ -1060,9 +1183,15 @@ class Replies:
                 return dict(r, status="drafted", history=r["history"] + [{"action": "refused", "at": now_iso()}]), None
             self.store.update(rid, undo)
             self.store.release(rid, mode)
-            self.say(cur["channel"], cur["thread"], f"Not sent: the mail service refused it ({message}). You can press Approve again.")
+            again = COUPLE_LABEL if self.TWO_BUTTONS else "Approve"
+            now = self.store.get(rid)
+            if msg_ts and now and self.TWO_BUTTONS:
+                self.slack.update_verbatim_message(now["channel"], msg_ts, self.notice(now), self.blocks(now))
+            self.say(cur["channel"], cur["thread"], f"Not sent: the mail service refused it ({message}). You can press {again} again.")
             return "detractor:refused"
-        self.store.update(rid, lambda r: (dict(r, status="unknown"), None))
+        saved, _ = self.store.update(rid, lambda r: (dict(r, status="unknown"), None))
+        if msg_ts and saved and self.TWO_BUTTONS:
+            self.slack.update_verbatim_message(saved["channel"], msg_ts, self.notice(saved), self.blocks(saved))
         self.say(cur["channel"], cur["thread"],
                  "I don't know whether that email went (no clear answer from the mail service): " + CHECK_COPY +
                  " I won't send it again.")

@@ -22,6 +22,7 @@ import time
 from datetime import datetime, timedelta, timezone
 
 import config
+import page_link
 import reports
 import sanitize
 from cards import esc
@@ -160,9 +161,10 @@ def match(rows: list[dict], alerts: list[dict]) -> dict:
     return out
 
 
-def alert_text(row: dict) -> str:
+def alert_text(row: dict, where: dict | None = None) -> str:
     """The bot's own alert: no address, no phone, no name. The couple's words only with contact details taken out."""
-    page = esc(hide_contacts(row.get("page"))[:80]) or "unknown page"
+    page = esc(hide_contacts(row.get("page"))[:80]) or ("unknown page" if where is None or where.get("source")
+                                                        else "page not recorded")
     cohort = "paid" if row.get("cohort") == "paid" else "free"
     head = (f":rotating_light: {OWN_MARK}{int(row['score'])}/5 | rating #{int(row['id'])} | {cohort} | {page}")
     words = str(row.get("comment") or "").strip()
@@ -173,7 +175,8 @@ def alert_text(row: dict) -> str:
         line = ("_(comment not shown: it holds contact details)_" if has_address(shown) or PHONE.search(shown)
                 else "> " + esc(" ".join(shown.split())))
     tail = "" if int(row.get("user_id") or 0) else "\nNo account on this rating, so there is nobody to send a reply to."
-    return f"{head}\n{line}{tail}"
+    link = (f"\n{page_link.line(hide_contacts(row.get('page')), where)}" if where and where.get("source") else "")
+    return f"{head}{link}\n{line}{tail}"
 
 
 def _card_there(replies: list[dict], rid: str) -> str:
@@ -329,7 +332,7 @@ def _handle(replies, channel, row, st, day, done, theirs, own, now) -> None:
         if day.get(count, 0) >= config.auto_daily_cap():
             done["waiting"] += 1
             return
-        res = slack.post_message(channel, alert_text(row), sanitize=True)
+        res = slack.post_message(channel, alert_text(row, replies.where_of(row)), sanitize=True)
         if not res.get("ok") or not res.get("ts"):
             done["failed"] += 1                             # the next pass reads the channel before posting again
             return
@@ -417,4 +420,4 @@ def waiting_line(now: datetime | None = None, store: ReplyStore | None = None) -
                       for r in waiting[:8])
     more = f" and {len(waiting) - 8} more" if len(waiting) > 8 else ""
     return (f"*Replies to low ratings waiting more than one working day: {len(waiting)}* ({links}{more}). "
-            "Approve, change or reject each in its thread.")
+            "Send, change or reject each in its thread.")
