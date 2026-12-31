@@ -74,13 +74,17 @@ _S = r"[-. _,/\u00a0\u2010-\u2015]"                    # separators people type 
 _EXT = r"(?:\s*(?:ext\.?|extension|x|#)\s*\d{1,6})?"
 _CONTACT = re.compile(
     r"(?:[\w.+-]+(?:\s?@\s?|%40)[\w-]+(?:\.[\w-]+)+"                                          # address
+    r"|\b[\w.+-]+\s*(?:\sat\s|\[at\]|\(at\)|\s@\s)\s*(?:gmail|yahoo|hotmail|outlook|icloud|aol|live|msn|protonmail|proton|"
+    r"comcast)\s*(?:\.|\sdot\s|\(dot\)|\[dot\])\s*(?:com|net|me|io)\b"                              # jo at gmail.com
+    r"|\b[\w.+-]+\s*(?:\[at\]|\(at\))\s*[\w-]+\.(?:com|net|org|edu|co)\b"
     r"|\b[\w.+-]+\s*(?:\sat\s|\[at\]|\(at\))\s*[\w-]+\s*(?:\sdot\s|\[dot\]|\(dot\))\s*(?:com|net|org|edu|co)\b"
     r"|(?:(?<![\w.])\+|(?<![\d.,:$+-])00(?=[1-9]))\d[\d _.\-/()]{6,18}\d" + _EXT +                  # + or 00 numbers
     rf"|(?<!\d)(?<!\d\.)(?:1{_S}?)?(?:\(\d{{3}}\)|\d{{3}}){_S}{{0,3}}\d{{3}}{_S}{{0,3}}\d{{2}}{_S}?\d{{2}}(?!\d){_EXT}"   # US
     r"|(?<![\d.,:$/-])\(?0(?!\.)(?:[ _.\-()]{0,2}\d){8,11}(?!\d)" + _EXT +                          # 0... national
     r"|(?<![\d$])[6-9]\d{4}[ _-]\d{5}(?!\d)"                                                       # 5 + 5 mobile
     r"|(?<!\d)(?:\d[ _.\-]){9,14}\d(?!\d))", re.I)                                                  # digit by digit
-_CONTACT_COL = re.compile(r"(?:e-?mail|phone)(?!.*(?:_at$|opt_in))", re.I)
+_CONTACT_COL = re.compile(r"(?:e-?mail|phone)(?!.*(?:_at$|opt_in|count|_sent$|_opens?$|_clicks?$|_verified$))", re.I)
+_ID_COL = re.compile(r"(?:^|[_ ])(?i:ids?)$|[a-z]I[Dd]$")
 
 
 def without_contacts(text: str) -> str:
@@ -94,7 +98,9 @@ def csv_without_contacts(data: bytes) -> tuple[bytes, list[str]]:
     if not rows:
         return data, []
     keep = [i for i, c in enumerate(rows[0]) if not _CONTACT_COL.search(c)]
-    out = [[rows[0][i] for i in keep]] + [[without_contacts(r[i]) for i in keep if i < len(r)] for r in rows[1:]]
+    codes = {i for i in keep if _ID_COL.search(rows[0][i])}     # an unbroken code in an id column is not a phone
+    out = [[rows[0][i] for i in keep]] + [[r[i] if i in codes and re.fullmatch(r"[A-Za-z0-9_]+", r[i]) else
+                                           without_contacts(r[i]) for i in keep if i < len(r)] for r in rows[1:]]
     if out == rows:
         return data, []
     buf = io.StringIO()

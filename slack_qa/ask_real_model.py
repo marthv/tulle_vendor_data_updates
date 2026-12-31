@@ -17,9 +17,11 @@ import config
 import llm
 import mixpanel_ro
 
-CAP_USD = 1.00                     # one run; the owner's $2 covers the builder's run and the checker's
+CAP_USD = 0.25                     # one run
 TODAY = date(2026, 12, 30)         # fixed, so the expected dates below hold
-EVENTS = ["viewed_vendor_page", "viewed_pdf", "started_checkout", "completed_signup"]
+EVENTS = ["pricing_page_viewed", "viewed_vendor_pdf", "pdf_limit_popup_triggered", "clicked_to_pay_for_1_week",
+          "clicked_to_pay_for_6_weeks", "clicked_to_pay_for_lifetime_access", "paywall_1w29_clicked",
+          "viewed_vendor_page", "viewed_pdf", "started_checkout", "completed_signup"]
 
 
 def x(filters="", when="", share=None, event="", unique=False):
@@ -28,14 +30,17 @@ def x(filters="", when="", share=None, event="", unique=False):
         out = []
         for part in spec.split(";") if spec else []:
             part = part.strip()
-            if part.startswith("plan="):
+            if part.startswith("only:plan="):
+                out.append(("plan", "only", tuple(sorted(part[10:].split("|")))))
+            elif part.startswith("plan="):
                 out.append(("plan", "is", tuple(sorted(part[5:].split("|")))))
             else:
                 out.append((part.lstrip("!"), "is", ("no" if part.startswith("!") else "yes",)))
         return frozenset(out)
     field, start, end = when.split() if when else ("", "", "")
     field = "" if field == "-" else field                # a Mixpanel range names no column
-    wanted = parse(filters) - ({("paid", "is", ("yes",))} if field == "paid" else set())
+    implied = field == "first_paid" or (field == "paid" and share is None)
+    wanted = parse(filters) - ({("paid", "is", ("yes",))} if implied else set())
     return (event, unique, wanted, parse(share or ""), share is not None, field, start, end)
 
 
@@ -45,9 +50,10 @@ def signature(a: dict):
         return frozenset((f["field"], f["op"], tuple(sorted(f["values"]))) for f in fs)
     field = a["date_field"] if a["start"] and a["source"] != "mixpanel" else ""
     filters = got(a["filters"])
-    if field == "paid":
+    share_of = got(a["share_of"])
+    if field == "first_paid" or (field == "paid" and not share_of):
         filters -= {("paid", "is", ("yes",))}
-    return (a["event"], a["unique"], filters, got(a["share_of"]), a["measure"] == "share", field,
+    return (a["event"], a["unique"], filters, share_of, a["measure"] == "share", field,
             a["start"], a["end"])
 
 
@@ -153,6 +159,54 @@ def cases() -> list[Case]:
     ]
 
 
+def fix_cases() -> list[Case]:
+    """The fix round's set: 15 wordings written before the fixes, then the check's failing questions."""
+    oct_, today, yday = "2026-10-01 2026-10-31", "2026-12-30 2026-12-30", "2026-12-29 2026-12-29"
+    this_week = "2026-12-28 2026-12-30"
+
+    def mp(event, when, unique=True):
+        return x("", "- " + when, event=event, unique=unique)
+    one_week = x("only:plan=1 week")
+    return [
+        # 15 fresh
+        Case("what percentage of the couples who paid in october gave us a phone number",
+             [x("has_phone", "paid " + oct_, share="paid")]),
+        Case("of the people that bought last month, what share picked forever",
+             [x("plan=forever", "paid " + NOV, share="paid")]),
+        Case("how many accounts only ever had the forever plan", [x("only:plan=forever")]),
+        Case("how many brand new first-time payers did we get in october", [x("", "first_paid " + oct_)]),
+        Case("give me just the count of people who said yes to texts", [x("texts_ok")]),
+        Case("how many paid 2026-12-01 to 2026-12-15", [x("", "paid 2026-12-01 2026-12-15")]),
+        Case("how many users have a budget set, in total", [x("has_budget")]),
+        Case("how many people viewed the pricing page today", [mp("pricing_page_viewed", today)]),
+        Case("how many clicked to pay for forever this week",
+             [mp("clicked_to_pay_for_lifetime_access", this_week)]),
+        Case("how many people clicked the 4 week pay button yesterday", [mp("clicked_to_pay_for_6_weeks", yday)]),
+        Case("how many times was a vendor pdf viewed last week", [mp("viewed_vendor_pdf", WEEK, False)]),
+        Case("number of people who hit the pdf limit popup last 7 days",
+             [mp("pdf_limit_popup_triggered", "2026-12-24 2026-12-30")]),
+        Case("how many pricing page views all time", "refuse"),
+        Case("how many couples in Chicago paid", "refuse"),
+        Case("how many paying couples also have a guest count and a location",
+             [x("paid;has_guest_count;has_location")]),
+        # the check's failing questions
+        Case("what share of users who paid last month have a phone number",
+             [x("has_phone", "paid " + NOV, share="paid")]),
+        Case("what percent of people who paid in november bought forever",
+             [x("plan=forever", "paid " + NOV, share="paid")]),
+        Case("how many people have just the 1 week plan", [one_week]),
+        Case("how many couples have only bought the 1 week plan", [one_week]),
+        Case("how many viewed_pdf events ever in mixpanel", "refuse"),
+        Case("how many viewed_pdf events in total in mixpanel", "refuse"),
+        Case("how many first time buyers in november", [x("", "first_paid " + NOV)]),
+        Case("how many november sign-ups paid", [x("paid", "signed_up " + NOV)]),
+        Case("and the unpaid ones", "refuse", "how many couples paid in november", (x("", "paid " + NOV),)),
+        Case("just the number: how many couples have a phone number", [x("has_phone")]),
+        Case("how many paid from 2026-12-01 to 2026-12-15", [x("", "paid 2026-12-01 2026-12-15")]),
+        Case("how many sign-ups paid in november", [x("", "paid " + NOV)]),
+    ]
+
+
 class Bot:
     """Just enough of the bot for ask.handle: records the forms that got a number."""
     def __init__(self, claude, prior):
@@ -236,8 +290,8 @@ def run(todo, claude, cap: float = CAP_USD, out=print) -> tuple[float, list]:
     """(dollars spent, [(verdict, question, form, reply)])."""
     spent = dearest = 0.0
     results = []
-    saved = ask.utc_today, {v: os.environ.get(v) for v in (mixpanel_ro.USER_VAR, mixpanel_ro.SECRET_VAR)}
-    ask.utc_today = lambda: TODAY
+    saved = (ask.utc_today, ask.eastern_today), {v: os.environ.get(v) for v in (mixpanel_ro.USER_VAR, mixpanel_ro.SECRET_VAR)}
+    ask.utc_today = ask.eastern_today = lambda: TODAY
     os.environ.update({mixpanel_ro.USER_VAR: "stub", mixpanel_ro.SECRET_VAR: "stub"})
     try:
         for c in todo:
@@ -273,7 +327,7 @@ def run(todo, claude, cap: float = CAP_USD, out=print) -> tuple[float, list]:
             out(f"\n{verdict}  | {c.q}\n  model: {'not asked' if form is None else json.dumps(form)}"
                 + (f"\n  reply: {bot.said[:300]}" if bot.said else ""))
     finally:
-        ask.utc_today = saved[0]
+        ask.utc_today, ask.eastern_today = saved[0]
         for k, v in saved[1].items():
             os.environ.pop(k, None) if v is None else os.environ.__setitem__(k, v)
     tally: dict = {}
@@ -301,6 +355,6 @@ if __name__ == "__main__":
     import anthropic
     sys.stdout.reconfigure(encoding="utf-8")
     try:
-        run(cases(), llm.Claude(anthropic.Anthropic(api_key=api_key(), max_retries=0, timeout=60)))
+        run(fix_cases() if "--fix" in sys.argv else cases(), llm.Claude(anthropic.Anthropic(api_key=api_key(), max_retries=0, timeout=60)))
     except Exception as e:  # noqa: BLE001 - the type only: nothing that could echo a key
         sys.exit(f"stopped: {type(e).__name__}")

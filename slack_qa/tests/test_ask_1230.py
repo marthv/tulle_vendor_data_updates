@@ -92,6 +92,7 @@ LAST_WEEK = {"date_field": "signed_up", "start": "2026-12-21", "end": "2026-12-2
 def _on(monkeypatch):
     monkeypatch.setenv("BOT_ASK", "1")
     monkeypatch.setattr(A, "utc_today", lambda: TODAY)
+    monkeypatch.setattr(A, "eastern_today", lambda: TODAY)
     for k in (M.USER_VAR, M.SECRET_VAR, "BOT_OPEN", "QA_INTERNAL_IDS"):
         monkeypatch.delenv(k, raising=False)
 
@@ -422,7 +423,7 @@ def test_the_real_model_script_stops_at_the_cap(tmp_path):
     class Dear:
         def read_form(self, system, user, schema):
             calls.append(user)
-            return {"asks": []}, 0.45
+            return {"asks": []}, 0.1
     cases = [R.Case(f"how many users {i}", "alone") for i in range(4)]
     assert R.run(cases, Dear(), out=lambda s: None)[0] <= R.CAP_USD and len(calls) == 2
 
@@ -440,3 +441,135 @@ def test_the_form_call_uses_medium_effort(monkeypatch):
     monkeypatch.setenv("QA_ASK_EFFORT", "high")
     llm.Claude(type("C", (), {"messages": Messages()})()).read_form("s", "u", A.SCHEMA)
     assert seen["output_config"]["effort"] == "high"
+
+
+# --- the fix round (check of 0cb7f32) --------------------------------------------------------------------------------
+def _form(**k):
+    base = {"source": "xano", "asked": "", "measure": "count", "filters": [], "share_of": [], "date_field": "",
+            "start": "", "end": "", "include_internal": False, "event": "", "unique": False, "by_day": False,
+            "unplaced": []}
+    return dict(base, **k)
+
+
+def _f(field, value="yes", op="is"):
+    return {"field": field, "op": op, "values": [value]}
+
+
+PAID_NOV = {"date_field": "paid", "start": "2026-11-01", "end": "2026-11-30"}
+MS = 1794000000000                                                                    # 2026-11-06
+
+
+def _people():
+    users = [{"id": 100 + i, "created_at": 0, "email": "a@example.org", "phone": "5125550100" if i < 3 else ""}
+             for i in range(1, 11)]
+    pays = [{"Client_Reference_ID": str(100 + i), "Time_of_Payment": MS, "Type": t}
+            for i, t in ((1, "1 week"), (2, "Forever"), (3, "1 week"), (4, "1 week"), (4, "Forever"))]
+    return users, pays
+
+
+def test_a_share_of_payers_divides_by_payers_in_those_dates():
+    from datetime import date
+    users, pays = _people()
+    got = A.count(_form(measure="share", share_of=[_f("paid")], filters=[_f("has_phone")], **PAID_NOV), users, pays, date(2026, 12, 30))
+    assert "(2 of 4)" in got
+    got = A.count(_form(measure="share", share_of=[_f("paid")], filters=[_f("plan", "forever")], **PAID_NOV), users, pays, date(2026, 12, 30))
+    assert "(2 of 4)" in got
+    got = A.count(_form(measure="share", share_of=[_f("has_phone")], filters=[_f("paid")], **PAID_NOV), users, pays, date(2026, 12, 30))
+    assert "(2 of 2)" in got
+    got = A.count(_form(measure="share", filters=[_f("paid")], **PAID_NOV), users, pays, date(2026, 12, 30))
+    assert "(4 of 10)" in got
+    got = A.count(_form(filters=[_f("plan", "1 week", "only")]), users, pays, date(2026, 12, 30))
+    assert got.startswith("*2* accounts")
+
+
+@pytest.mark.parametrize("question,form", [
+    ("how many people have just the 1 week plan", _form(filters=[_f("plan", "1 week")])),
+    ("how many couples have only bought the 1 week plan", _form(filters=[_f("plan", "1 week")])),
+    ("how many first time buyers in november", _form(**PAID_NOV)),
+    ("how many users in dallas have a phone number", _form(filters=[_f("has_phone")])),
+    ("how many users with a dog have a phone number", _form(filters=[_f("has_phone")])),
+    ("how many users have both a phone number and", _form(filters=[_f("has_phone")])),
+    ("how many couples paid in november", _form(date_field="signed_up", start="2026-11-01", end="2026-11-30")),
+    ("how many users have a phone number", _form(filters=[_f("has_phone"), _f("has_budget")])),
+    ("how many users have a phone number", _form(filters=[_f("has_phone", "no")])),
+    ("how many users have phones and how many have budgets", _form(filters=[_f("has_phone"), _f("has_budget")])),
+    ("how many people viewed the pricing page today", _form(source="mixpanel", event="pricing_page_viewed",
+                                                            start="2026-12-30", end="2026-12-30")),
+    ("how many pricing page views ever", _form(source="mixpanel", event="pricing_page_viewed")),
+    ("how many clicked to pay this week", _form(source="mixpanel", event="clicked_to_pay_for_1_week", unique=True,
+                                                start="2026-12-28", end="2026-12-30")),
+])
+def test_dropped_or_changed_words_get_no_number(question, form):
+    assert A.cross_check(question, [form], [], TODAY)
+
+
+@pytest.mark.parametrize("question,form", [
+    ("how many people have just the 1 week plan", _form(filters=[_f("plan", "1 week", "only")])),
+    ("how many paid 2026-12-01 to 2026-12-15", _form(date_field="paid", start="2026-12-01", end="2026-12-15")),
+    ("how many first time buyers in november", _form(**dict(PAID_NOV, date_field="first_paid"))),
+    ("how many clicked to pay for forever this week", _form(source="mixpanel", event="clicked_to_pay_for_lifetime_access",
+                                                            unique=True, start="2026-12-28", end="2026-12-30")),
+    ("how many people clicked the 4 week pay button yesterday",
+     _form(source="mixpanel", event="clicked_to_pay_for_6_weeks", unique=True, start="2026-12-29", end="2026-12-29")),
+    ("how many clicked to pay for 1 week this week",
+     _form(source="mixpanel", event="clicked_to_pay_for_1_week", unique=True, start="2026-12-28", end="2026-12-30")),
+    ("how many people viewed the pricing page today",
+     _form(source="mixpanel", event="pricing_page_viewed", unique=True, start="2026-12-30", end="2026-12-30")),
+    ("how many users have a phone number, in total", _form(filters=[_f("has_phone")])),
+])
+def test_right_forms_still_get_a_number(question, form):
+    assert A.cross_check(question, [form], [], TODAY) == ""
+
+
+def test_never_paid_cannot_be_dated_by_payment():
+    assert "no payment date" in A.invalid(_form(filters=[_f("paid", "no")], **PAID_NOV))
+
+
+def test_a_plain_mixpanel_question_end_to_end(monkeypatch):
+    """Recorded form, fake HTTP session: routing, checks, the request sent and the reply."""
+    from datetime import date
+    monkeypatch.setattr(A, "utc_today", lambda: date(2026, 12, 31))       # the Eastern day is what counts
+    monkeypatch.setattr(A, "eastern_today", lambda: TODAY)
+    monkeypatch.setenv(M.USER_VAR, "u")
+    monkeypatch.setenv(M.SECRET_VAR, "s")
+    asked = []
+
+    class Http:
+        def get(self, url, params, **k):
+            asked.append(params)
+            data = (["pricing_page_viewed"] if url.endswith("events/names")
+                    else {"data": {"values": {"pricing_page_viewed": {"2026-12-30": 41}}}})
+            return type("R", (), {"status_code": 200, "json": lambda self: data})()
+
+    class Stub:
+        def read_form(self, *a):
+            return {"asks": [_form(source="mixpanel", event="pricing_page_viewed", unique=True,
+                                   start="2026-12-30", end="2026-12-30")]}, 0.0
+    import ask_real_model as R
+    bot = R.Bot(Stub(), [])
+    bot.mixpanel = M.Client(Http())
+    status = A.handle(bot, "how many people viewed the pricing page today", {"channel": "C1", "ts": "1.0"})
+    assert status == "ask:answered" and "*41* unique users" in bot.said and "Eastern" in bot.said
+    assert asked[-1]["from_date"] == "2026-12-30" and asked[-1]["type"] == "unique"
+
+
+def test_contacts_codes_and_counts():
+    text = ("user_id,Client_Reference_ID,email_count,note\n"
+            "5125550100,5125550100,3,jo at gmail.com\n"
+            "7,8,4,jo(at)gmail.com and 5125550100\n")
+    out, dropped = reports.csv_without_contacts(text.encode())
+    out = out.decode()
+    assert not dropped and out.count("5125550100") == 2 and "gmail" not in out and "email_count" in out
+
+
+def test_a_share_of_named_payers_gets_payers_as_its_base():
+    a = _form(measure="share", filters=[_f("plan", "forever")], **PAID_NOV)
+    q = "what percent of people who paid in november bought forever"
+    A.name_the_payers(q, a)
+    assert a["share_of"] == [_f("paid")] and A.cross_check(q, [a], [], TODAY) == ""
+    b = _form(measure="share", share_of=[_f("has_phone")], filters=[_f("paid")], **PAID_NOV)
+    A.name_the_payers("what proportion of people with a phone number paid in november", b)
+    assert b["share_of"] == [_f("has_phone")]
+    q = "total number of couples who opted in to sms between october 1 and november 15"
+    c = _form(date_field="texts_consent", start="2026-10-01", end="2026-11-15", filters=[_f("texts_ok")])
+    assert A.cross_check(q, [c], [], TODAY) == ""
