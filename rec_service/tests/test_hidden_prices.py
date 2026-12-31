@@ -47,7 +47,39 @@ def test_florists_are_never_said_to_have_no_prices(monkeypatch, detail, mark):
     assert "no prices, packages" not in s["note"] and "still being added" not in s["say_this"]
     assert "never say that no prices exist" in s["note"] and s["pricing_held"] is not False
     assert ("pricing" in s["vendors"][0]) == bool(mark)
-    assert "price_hidden" not in json.dumps(res["cards"])
+    assert "price_hidden" not in json.dumps(res["cards"]) and "price_unknown" not in json.dumps(res["cards"])
+
+
+@pytest.mark.parametrize("detail", ["light", "free"])
+def test_a_leftover_no_minimum_does_not_count_as_priced(monkeypatch, detail):
+    data = copy.deepcopy(EP119_FLOWERS)
+    data["items"] = [dict(emptied(x), flt_fl_no_min=True) for x in data["items"]]
+    monkeypatch.setattr(test_listings, "EP119_FLOWERS", data)
+    seen = {}
+    _run(monkeypatch, detail, _script(seen))
+    assert seen["search"]["note"] == agent.FLORIST_LOCKED_NOTE and "no_minimum" not in json.dumps(seen["search"])
+
+
+@pytest.mark.parametrize("items", ["none listed", "none held"])
+def test_nothing_is_called_held_when_nothing_is(monkeypatch, items):
+    data = copy.deepcopy(EP119_FLOWERS)
+    data["items"] = [] if items == "none listed" else [emptied(x, False) for x in data["items"]]
+    data["itemsTotal"] = len(data["items"])
+    monkeypatch.setattr(test_listings, "EP119_FLOWERS", data)
+    for detail in ("light", "free"):
+        out = {}
+        _run(monkeypatch, detail, [("search_vendors", {"category": "florist", "states": ["New York"]}),
+                                   ("present_recommendations", lambda o: out.update(o) or {
+                                       "message": "Nothing yet.", "vendor_ids": [], "reasons": [], "chips": []})])
+        s = json.loads(out["search_vendors"])
+        assert s["pricing_held"] is False and "NOT SHOWN" not in s["note"]
+
+
+def test_prompt_and_tools_no_longer_say_florists_have_no_prices():
+    p = agent.system_prompt(True)
+    assert "FLORISTS, PRICES NOT SHOWN, follow its note" in p and agent.FLORIST_LOCKED_NOTE.startswith("FLORISTS, PRICES NOT SHOWN")
+    src = pathlib.Path(agent.__file__).read_text(encoding="utf-8")
+    assert 'for k in ("florists", "hair_and_makeup"' not in src and "holds NO pricing for them yet - results" not in src
 
 
 def test_a_hidden_food_minimum_is_not_read_as_zero(world, monkeypatch):          # noqa: F811
@@ -90,4 +122,5 @@ def test_whole_wedding_locks_a_hidden_price_and_estimates_a_missing_one(w, held)
         assert bool(rows[s].get("locked")) is held, (s, rows[s])
         if held:
             assert rows[s]["badge"] == (ww.REAL_LOCKED if s in ("Photography", "Entertainment") else ww.PRICED_LOCKED)
-    assert leaks(out) == [] and proposal_of(out)["total"] is None or not held
+    assert leaks(out) == []
+    assert not held or proposal_of(out)["total"] is None

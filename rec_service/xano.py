@@ -1059,6 +1059,9 @@ def _listing_item(it, category, searched_state, stems):
            "image": it.get("image_1"),
            "description": (g.get("pdf_description") or it.get("Description") or "")[:400],
            "keyword_match": _kw_hit(_listing_text(it), stems) if stems else None, **_hidden(it)}
+    if category == "Flowers" and "has_price" not in it and "flt_fl_est" in it and it["flt_fl_est"] is None and it.get(
+            "flt_fl_min_eff") is None:
+        out["price_unknown"] = True    # emptied by Xano's own search, which sends no mark (a full answer has 0, never None)
     if category == "Flowers" and config.FLORIST_PRICING:
         fp = florist_pricing(it)
         if fp:

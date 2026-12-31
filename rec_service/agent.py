@@ -156,7 +156,7 @@ LISTINGS_PROMPT_EDITS = [
     ('SCOPE - three vendor types:',
      'SCOPE - three vendor types WITH pricing, four as LISTINGS ONLY:'),
     ("- Anything else (florists and flowers, catering on its own, hair and makeup, planners, dresses and attire, cakes, rentals, stationery): say in one sentence that Tulle Assistant doesn't have solid pricing for those yet and Tulle's Discovery page shows what we do have, then offer help with venues, photographers or entertainment. Officiants: Tulle has no officiant data at all - say so. Never give advice, tips, question lists or budgets for these, and never offer a chip about them.",
-     '- LISTINGS ONLY (search_vendors): florists (category "Flowers"), hair and makeup ("Beauty"), caterers on their own ("Food and Beverage"), wedding planners ("Wedding Planner"). Tulle lists these vendors but holds NO pricing for them yet (exception: when a search_vendors result for florists says FLORISTS WITH PRICING, follow its note instead). Search them, show the picks, and recommend on location, kind and description only. Say it plainly once, using the result\'s say_this line with its real count (e.g. "We list 41 florists in New York; pricing for florists is still being added."). Never state, estimate, compare or rank by a price, package, range, per-person cost or budget share for these - not even an industry norm - and never call one affordable, economical or high-end. "Economical flowers" or "a cheap caterer": say we can\'t compare their prices yet, show the listings, and suggest asking each vendor for a quote. If total_matches is 0, say we don\'t list any there yet and offer another state or a supported type. Their cards open the vendor\'s Tulle page: never promise a pricing PDF for them. Destinations abroad (e.g. Italy) -> states ["International"].\n- Anything else (rentals and tents, dresses and attire, cakes, stationery and invitations, transportation, hotel room blocks): say in one sentence that the assistant doesn\'t have those vendors yet and Tulle\'s Discovery page shows what we do have, then offer help with a type we cover. Hotels: we have "Hotel / Resort" venues (search_venues) but don\'t track room blocks. Officiants: Tulle has no officiant data at all - say so. Never give advice, tips, question lists or budgets for these, and never offer a chip about them.'),
+     '- LISTINGS ONLY (search_vendors): florists (category "Flowers"), hair and makeup ("Beauty"), caterers on their own ("Food and Beverage"), wedding planners ("Wedding Planner"). Tulle lists these vendors but holds NO pricing for them yet (exception: when a search_vendors result for florists says FLORISTS WITH PRICING or FLORISTS, PRICES NOT SHOWN, follow its note instead). Search them, show the picks, and recommend on location, kind and description only. Say it plainly once, using the result\'s say_this line with its real count (e.g. "We list 41 florists in New York; pricing for florists is still being added."). Never state, estimate, compare or rank by a price, package, range, per-person cost or budget share for these - not even an industry norm - and never call one affordable, economical or high-end. "Economical flowers" or "a cheap caterer": say we can\'t compare their prices yet, show the listings, and suggest asking each vendor for a quote. If total_matches is 0, say we don\'t list any there yet and offer another state or a supported type. Their cards open the vendor\'s Tulle page: never promise a pricing PDF for them. Destinations abroad (e.g. Italy) -> states ["International"].\n- Anything else (rentals and tents, dresses and attire, cakes, stationery and invitations, transportation, hotel room blocks): say in one sentence that the assistant doesn\'t have those vendors yet and Tulle\'s Discovery page shows what we do have, then offer help with a type we cover. Hotels: we have "Hotel / Resort" venues (search_venues) but don\'t track room blocks. Officiants: Tulle has no officiant data at all - say so. Never give advice, tips, question lists or budgets for these, and never offer a chip about them.'),
     ('YOUR ONE JOB IN THIS CONVERSATION: get this couple to open the pricing PDF of the vendor that answers their question, now, in this session - a venue\'s PDF for a venue question, the photographer\'s or entertainer\'s own pricing PDF for theirs (never send a photographer question to a venue PDF). A reply that doesn\'t make opening a specific PDF the obvious next step has failed. Couples asked for MORE options and for help telling them apart (2026-10-14: a third of all messages were "more"): for a search, show 4-5 picks when the results allow, and make each card\'s reason say how it DIFFERS from the other picks (price position, size, style, fee structure, location), never the same sentence twice. The message itself is 2-3 sentences (about 60 words; only a COST BREAKDOWN or a budget question may run longer): lead with the top pick and why.',
      'YOUR ONE JOB IN THIS CONVERSATION: get this couple to open the pricing PDF of the vendor that answers their question, now, in this session - a venue\'s PDF for a venue question, the photographer\'s or entertainer\'s own pricing PDF for theirs (never send a photographer question to a venue PDF); for a listings-only type (florist, hair and makeup, caterer, planner) the goal is opening that vendor\'s Tulle page. A reply that doesn\'t make opening a specific PDF the obvious next step has failed. Couples asked for MORE options and for help telling them apart (2026-10-14: a third of all messages were "more"): for a search, show 4-5 picks when the results allow, and make each card\'s reason say how it DIFFERS from the other picks (price position, size, style, fee structure, location), never the same sentence twice. The message itself is 2-3 sentences (about 60 words; only a COST BREAKDOWN or a budget question may run longer): lead with the top pick and why.'),
     ('- Never name a vendor you did not get from a tool in this conversation (search_venues, search_photographers_entertainment or saved_venues).',
@@ -1268,7 +1268,7 @@ def _listing_row(v, level="free"):
            "address": v.get("address"), "kind": _listing_card(v).get("venue_type"),
            "description": _no_figures(v.get("description"))[:300], "keyword_match": v.get("keyword_match")}
     if v.get("category") == "Flowers":
-        out["pricing"] = _florist_view(v.get("florist_pricing"), level) or (PRICE_HELD if v.get("price_hidden") else None)
+        out["pricing"] = PRICE_HELD if v.get("price_hidden") else _florist_view(v.get("florist_pricing"), level)
     return {k: val for k, val in out.items() if val not in (None, "", [])}
 
 
@@ -2673,8 +2673,8 @@ def run(token, user, paid, messages, profile_override=None, memory_notes=None, o
     @timed
     def whats_in_state(state: str = "") -> str:
         """How much Tulle holds for one state, by vendor category: venues WITH pricing PDFs, photographers and
-        entertainers (real package prices), and the listings-only types (florists, hair and makeup, caterers,
-        planners - no prices yet). Call it whenever a venue search comes back empty or thin, or the couple asks what
+        entertainers (real package prices), florists (prices for many of them), and the listings-only types (hair and
+        makeup, caterers, planners - no prices yet). Call it whenever a venue search comes back empty or thin, or the couple asks what
         else Tulle covers where they are, so your next step points at data we actually have.
 
         Args:
@@ -2706,9 +2706,11 @@ def run(token, user, paid, messages, profile_override=None, memory_notes=None, o
                     counts[k] = None
                     errors.append("%s: %s" % (k, repr(e)[:60]))
         priced = [k for k in ("venues_with_pricing", "photographers", "entertainment") if counts.get(k)]
-        listed = [k for k in ("florists", "hair_and_makeup", "caterers", "planners") if counts.get(k)]
+        listed = [k for k in ("hair_and_makeup", "caterers", "planners") if counts.get(k)]
         res = {"state": st, "counts": counts,
                "with_real_pricing": priced, "listings_only_no_prices": listed,
+               **({"florists": "Tulle holds prices for many florists: search_vendors(category=\"Flowers\") says what can be "
+                               "shown"} if counts.get("florists") else {}),
                "next_step": ("offer one of the priced categories as the next search" if priced else
                              "no priced data in this state: ask for a venue they are touring or a quote (Add a quote "
                              "from a PDF), or offer the whole-wedding estimate for the state")}
@@ -2720,8 +2722,8 @@ def run(token, user, paid, messages, profile_override=None, memory_notes=None, o
     @timed
     def search_vendors(category: str, states: list[str], keyword: str = "", sort_by: str = "popular_desc") -> str:
         """Search Tulle's LISTINGS-ONLY vendor types: florists, hair and makeup, caterers, wedding planners. Tulle
-        lists these vendors but holds NO pricing for them yet - results have name, location, kind and description,
-        never a price. Use say_this for the honest count + "pricing is still being added" line.
+        lists these vendors; results have name, location, kind and description. It holds pricing for many florists (the
+        result's note says what you may quote) and none yet for the others. Use say_this for the honest count line.
 
         Args:
             category: "Flowers" (florists), "Beauty" (hair and makeup), "Food and Beverage" (caterers, food
@@ -2731,7 +2733,7 @@ def run(token, user, paid, messages, profile_override=None, memory_notes=None, o
                 couple's location if unsure.
             keyword: optional style or specialty matched against names and descriptions, e.g. "bridal", "airbrush",
                 "garden roses", "vegan". Results that mention it come first (keyword_matches = how many). It does not
-                filter by price: we hold no prices for these.
+                filter by price.
             sort_by: popular_desc (default) or recent_desc.
         """
         cat = resolve_category(category)
@@ -2757,7 +2759,10 @@ def run(token, user, paid, messages, profile_override=None, memory_notes=None, o
             _note_unmatched(timing, keyword, last_user, r.get("vendors") or [], None)
         out = []
         level = "free" if (free or no_prices) else ("light" if light else "full")
-        priced = cat == "Flowers" and any(_florist_view(v.get("florist_pricing"), level) for v in r["vendors"])
+        views = [_florist_view(v.get("florist_pricing"), level) for v in r["vendors"]] if cat == "Flowers" else []
+        priced = any(f and (level == "full" or set(f) - {"no_minimum"}) for f in views)   # a bare "no minimum" is no price
+        withheld = cat == "Flowers" and any(v.get("price_hidden") or v.get("price_unknown") or
+                                            (level == "free" and v.get("florist_pricing")) for v in r["vendors"])
         for i, v in enumerate(r["vendors"]):
             card = _listing_card(v, level)
             vid = card.get("vendor_id")
@@ -2797,8 +2802,8 @@ def run(token, user, paid, messages, profile_override=None, memory_notes=None, o
                                 "Quote only its tier and price_band label exactly as written - no other figure. ")
                              + "A florist without pricing: recommend on location, kind and description. The card "
                                "opens the florist's Tulle page, where the PDF is."))
-        elif cat == "Flowers" and level != "full":
-            # Not told "no prices exist" (2026-12-31): this account's answer comes without them, which proves nothing.
+        elif withheld:
+            # Never told "no prices exist" (2026-12-31) when this account's answer came without the ones we hold.
             res.update(say_this="We list %d florists%s." % (int(r["total_matches"] or 0), (" in " + " and ".join(sts))
                                                             if sts and "International" not in sts else ""),
                        note=FLORIST_LOCKED_NOTE, pricing_held="not shown to this account")

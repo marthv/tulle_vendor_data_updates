@@ -254,12 +254,8 @@ def test_run_listing_cards_at_every_detail_level(monkeypatch):
         assert not MONEY.search(blob), detail
         assert not any(PRICE_KEYS & set(c) for c in res["cards"])
         s = seen_out["search"]
-        assert s["total_matches"] == 41
-        if detail == "full":
-            assert s["pricing_held"] is False
-            assert s["say_this"] == "We list 41 florists in New York; pricing for florists is still being added."
-        else:      # 2026-12-31: an account without access is never told that no florist prices exist
-            assert s["pricing_held"] == "not shown to this account" and s["say_this"] == "We list 41 florists in New York."
+        assert s["pricing_held"] is False and s["total_matches"] == 41
+        assert s["say_this"] == "We list 41 florists in New York; pricing for florists is still being added."
         assert res["cards"][0]["venue_type"] == "Florist"
         assert "search_vendors" in captured["system"][0]["text"]
 
