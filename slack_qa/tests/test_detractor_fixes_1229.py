@@ -55,8 +55,8 @@ def test_e_a_restart_mid_send_is_said_in_the_thread_once():
     assert after.on_start() == 1 and after.on_start() == 0
     notice = s.posts[-1]
     assert notice["thread_ts"] == ROOT_TS and notice["text"].startswith(
-        "I was restarted while sending this. I don't know if it went: check the hello@ inbox for the copy before "
-        "approving again; if no copy is there, answer them from hello@ by hand.")
+        "I was restarted while sending this. I don't know if it went: check the hello@ inbox for the copy, or "
+        "Brevo's sent log, before anyone sends again; if neither has it, answer them from hello@ by hand.")
     assert "sent mail" not in s.everything().lower()
     assert tap(after, detractor.ACT_APPROVE) == "detractor:already-done" and after.sender.sent == []
 

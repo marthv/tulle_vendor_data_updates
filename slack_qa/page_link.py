@@ -22,12 +22,16 @@ HOSTS = ("tulletogether.app", "www.tulletogether.app", "go.tulletogether.app")
 LOOK_BACK_S = 6 * 3600           # how long before the rating a Mixpanel page view still counts
 AFTER_S = 60                     # the page view and the rating are stamped by two different servers
 VENDOR_PATH = re.compile(r"^/vendors/(V\d{1,7})(-copy)?/?$", re.I)
-PLAIN_PATH = re.compile(r"^/(?:[a-z]{1,24}(?:-[a-z]{1,24}){0,3}/?)?$", re.I)      # no digits: a code or token has them
+# The only pages besides a venue's that are ever linked: couple pages of the app. Admin, vendor, password, invite and
+# code pages, and anything new, show the page name with no link until it is added here.
+COUPLE_PAGES = frozenset({"/", "/discovery", "/planner", "/pricing", "/cost-research", "/venue-calculator",
+                          "/user-profile-page", "/roadmap-complete", "/connect-claude", "/terms", "/home", "/home-page",
+                          "/sign-up", "/lp/ask-tulle", "/lp/new-york", "/lp/real-prices"})
 VID = re.compile(r"^V\d{1,7}$", re.I)
 
 
 def parse(url: str) -> dict | None:
-    """{"vid", "copy"} for a vendor page, {"path"} for another plain page of ours, None for anything else."""
+    """{"vid", "copy"} for a vendor page, {"path"} for another page of ours, None for anything else."""
     try:
         u = urlsplit(str(url or "").strip())
         if u.scheme not in ("http", "https") or (u.hostname or "").lower() not in HOSTS:
@@ -42,7 +46,7 @@ def parse(url: str) -> dict | None:
         if not vid:
             return None
         return {"vid": vid.upper(), "copy": u.path.rstrip("/").lower().endswith("-copy")}
-    return {"path": u.path.rstrip("/") or "/"} if PLAIN_PATH.match(u.path) else None
+    return {"path": u.path.rstrip("/").lower() or "/"}
 
 
 def _is_vendor_page(name: str) -> bool:
@@ -108,10 +112,12 @@ def locate(row: dict, xano=None, mixpanel=None) -> dict:
         if not hit:
             return none
         if "path" in hit:
+            if hit["path"] not in COUPLE_PAGES:              # never shown: such a path can hold a code
+                return {"source": source, "url": "", "name": ""}
             return {"source": source, "url": SITE + hit["path"], "name": hit["path"]}
         v = listing(xano, hit["vid"])
-        if not v:
-            return {"source": source, "url": vendor_url(hit["vid"], copy=hit["copy"]), "name": hit["vid"]}
+        if not v:                                            # it may have been merged away: no link unless checked
+            return {"source": source, "url": "", "name": f"venue {hit['vid']} (could not be checked, so no link)"}
         name = v["name"] if v["name"] and "@" not in v["name"] else v["vid"]
         if v["hidden"]:
             return {"source": source, "url": "", "name": f"{name} (hidden from couples, so no link)"}
@@ -127,6 +133,8 @@ def line(page_name: str, where: dict) -> str:
     name = esc(" ".join(str(page_name or "").split())[:80])
     if not where or not where.get("source"):
         return f"Page: {name} (address not recorded)" if name else "Page not recorded"
+    if not where.get("url") and not where.get("name"):
+        return f"Page: {name} (no link)" if name else "Page not recorded"
     label = esc(where["name"][:120]).replace("|", "/")
     shown = f"<{where['url']}|{label}>" if where.get("url") else label
     kind = "likely page" if where["source"] == "likely" else "page saved with the rating"

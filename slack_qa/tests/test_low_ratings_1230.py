@@ -502,7 +502,7 @@ def test_fix2_approve_is_held_when_the_redraft_fails():
     late_comment(bot)
     sender = Sender()
     assert tap(bot, "tb_dr_approve", sender=sender) == "detractor:held" and sender.sent == []
-    assert "Approve is held" in bot.slack.whispers[-1]["text"]
+    assert "Send to couple is held" in bot.slack.whispers[-1]["text"]
     assert "the barn venues were missing" in str(bot.slack.updates[-1]["blocks"])
     bot.xano.down = True
     assert tap(bot, "tb_dr_approve", sender=sender) == "detractor:comment-unchecked" and sender.sent == []

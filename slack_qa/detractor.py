@@ -55,8 +55,11 @@ REQUEST = re.compile(r"\b(?:draft|write|compose|prepare)\b[^.?!\n]{0,80}\b(?:e-?
                      r"|\bdraft (?:it|this) again\b|\bredraft\b|\bdraft a new one\b", re.I)
 
 # A send through Brevo is not in hello@'s Sent mail: the copy arrives in its inbox.
-CHECK_COPY = ("check the hello@ inbox for the copy before approving again; if no copy is there, answer them from hello@ "
-              "by hand.")
+CHECK_COPY = ("check the hello@ inbox for the copy, or Brevo's sent log, before anyone sends again; if neither has it, "
+              "answer them from hello@ by hand.")
+# the card after a send with no clear answer (a slow send past the 30 s wait ends here)
+MAYBE_SENT = ("It may have been sent. Check hello@tulletogether.com's sent record or Brevo before anyone retries. "
+              "I will not send it again.")
 RESTARTED = ("I was restarted while sending this. I don't know if it went: " + CHECK_COPY +
              " I have locked this one so it can't send twice.")
 
@@ -838,6 +841,8 @@ class Replies:
 
     # --- the card ---------------------------------------------------------------------------------------------
     def _mode_line(self, rec: dict) -> str:
+        if self.TWO_BUTTONS and rec.get("status") == "unknown":
+            return MAYBE_SENT
         mode = self.mode()
         if mode == "live" and rec.get("made_in") != "live":
             return OLD_TEST_DRAFT if rec.get("made_in") == "test" else OLD_OFF_DRAFT
@@ -913,7 +918,7 @@ class Replies:
         except Exception as e:  # noqa: BLE001
             log.warning("could not check rating %s for a comment (%s)", rid, type(e).__name__)
             return ("detractor:comment-unchecked",
-                    "I couldn't check for a newer comment, so I haven't sent it. Press Approve again in a minute.")
+                    "I couldn't check for a newer comment, so I haven't sent it. Press Send to couple again in a minute.")
         words = str(row.get("comment") or "")
         if no_meaning(words):
             return None
@@ -938,8 +943,8 @@ class Replies:
                 self.refresh_card(saved, card_ts, repost=bool(draft))
         if draft:
             return ("detractor:redrafted", "They wrote a comment after that draft, so I rewrote it. Read the new one "
-                                           "and press Approve. Nothing was sent.")
-        return ("detractor:held", "They wrote a comment after that draft and I couldn't write a new one, so Approve is "
+                                           "and press Send to couple. Nothing was sent.")
+        return ("detractor:held", "They wrote a comment after that draft and I couldn't write a new one, so Send to couple is "
                                   "held. Press Change and type the reply. Nothing was sent.")
 
     def _press(self, rec: dict, user: str, button: str, result: str, msg_ts: str) -> None:
@@ -1217,7 +1222,8 @@ class Replies:
         name = self.slack.user_name(user)
         if self.TWO_BUTTONS:
             said = {"sent": "sent to the couple" if mode == "live" else "sent to our test address only",
-                    "refused": f"nothing sent, the mail service refused it ({message})"}.get(outcome, "not known whether it went")
+                    "refused": f"nothing sent, the mail service refused it ({message})"}.get(
+                        outcome, "it may have been sent; check hello@tulletogether.com's sent record or Brevo before retrying")
             self._press(cur, user, COUPLE_LABEL if mode == "live" else "Approve", said, "")
             cur = self.store.get(rid) or cur
         if outcome == "sent":

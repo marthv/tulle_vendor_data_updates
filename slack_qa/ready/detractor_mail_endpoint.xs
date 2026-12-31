@@ -11,8 +11,13 @@
 // mode "test": only to test_to, which must end in @tulletogether.com. The bot side is slack_qa/detractor.py.
 // CHANGED 2026-12-31, NOT APPLIED (update of endpoint 642; keep a copy of the applied one first): mode "check" looks the
 // address up in Brevo and sends nothing; mode "live" refuses a blocked or unsubscribed address, or a failed lookup.
-// Until it is applied the bot's "Send to couple" sends nothing. url_encode and the lambda are NOT RUN.
-// MORE TESTS: mode "check" -> 200 {"outcome": "checked", "contact_status": 200 or 404}, and nothing in any inbox.
+// Until it is applied the bot's "Send to couple" sends nothing. The two lambdas are NOT RUN.
+// MORE TESTS, all must pass; none may put anything in an inbox. Use team test accounts, one with a + in its address.
+//   5. mode "check", rating of an account that IS a Brevo contact -> 200 {"outcome": "checked", "contact_status": 200}.
+//      404 here is a FAIL (the address is encoded or looked up wrongly; 404 would mean "may send").
+//   6. mode "check", rating of an account that unsubscribed in Brevo -> contact_status 200 with blacklisted true or
+//      unsubscriptions above 0. Only after that: mode "live" on the same rating -> {"outcome": "refused",
+//      "message": "unsubscribed"}.
 // ONE EMAIL PER RATING IS THE BOT'S GUARD ONLY (its claim file): this endpoint would send the same rating again.
 //
 // REFUSAL TESTS after applying (none of them may send). Base body: {"secret": <real>, "rating_id": <a 1 to 3 star
@@ -26,7 +31,8 @@
 // inbox with that subject and body (this proves the list was not swallowed). The couple gets nothing. With another
 // @tulletogether.com test_to, hello@ also gets the copy.
 //
-// UNDO: delete this endpoint (only the bot calls it).
+// UNDO: restore the applied text from tulletogether
+// .claude/xano_backups/detractor_reply_send_NEW_endpoint_as_applied_2026-12-29.xs. Do not delete the endpoint.
 //
 // XanoScript trap (2026-12-29): a |push: filter inside an object literal swallows every key after it. Lists are built
 // in their own variables with array.push, as in couple_inbox/mail_send.
@@ -167,9 +173,14 @@ query "detractor/reply_send" verb=POST {
 
     conditional {
       if ($input.mode != "test") {
-        var $contact_url {
-          value = "https://api.brevo.com/v3/contacts/" ~ ($account.email|to_lower|trim|url_encode)
-        }
+        // encoded as fn182 does it: a + or other sign in an address must reach Brevo as part of the address
+        api.lambda {
+          code = """
+              const email = String(($var.account || {}).email || '').trim().toLowerCase();
+              return 'https://api.brevo.com/v3/contacts/' + encodeURIComponent(email);
+            """
+          timeout = 10
+        } as $contact_url
 
         try_catch {
           try {

@@ -7,7 +7,7 @@ Xano's own alert posts only when the rating card is completed. So on each schedu
   * none after DETRACTOR_AUTO_GRACE_MIN: the bot posts a short alert of its own and drafts in that thread.
   * Xano's alert arrives afterwards: one line in its thread points at the draft. No second draft. (There are then two
     alerts: only a Xano change can stop that.)
-Nothing here sends an email: that is still Approve in detractor.py, one per rating.
+Nothing here sends an email: that is still a send button in detractor.py, one per rating.
 
 A failed or unclear Slack post is safe to retry: before posting, the channel or thread is read for the same post, and
 when that read fails nothing is posted. low_ratings.json on the state volume holds rating ids, message times and
@@ -293,7 +293,7 @@ def _point(replies, channel, row, st, theirs, own) -> None:
     note = ("Same rating as the alert I posted earlier" + ("; one draft, in that thread: " if drafted else ": ")
             + thread_link(channel, own))
     if drafted and str(row.get("comment") or "").strip():
-        note += " They have written a comment since: read it before you approve."
+        note += " They have written a comment since: read it before you send."
     if there and slack.post_message(channel, note, thread_ts=theirs, sanitize=True).get("ok"):
         st["linked"] = True
 

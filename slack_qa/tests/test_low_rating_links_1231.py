@@ -276,3 +276,29 @@ def test_the_lookup_asks_the_endpoint_without_sending_and_an_old_endpoint_counts
         asked.append(kw["json"]["mode"])
         return SimpleNamespace(status_code=400, json=lambda: {"message": "mode must be test or live."})
     assert detractor.XanoSender(post).lookup(7) is None and asked == ["check"]
+
+
+# --- the last check's points ------------------------------------------------------------------------------------------
+@pytest.mark.parametrize("path", ["/admin", "/vendor-profile", "/update-password", "/redeem", "/invite/abc", "/newpage"])
+def test_only_couple_pages_are_linked(path):
+    mp = Mixpanel((RATED - 30, "https://www.tulletogether.app" + path))
+    s, _ = drafted(xano=Listings([venue()], page="Admin"), mixpanel=mp)
+    assert "Page: Admin (no link)" in head(s) and "http" not in head(s) and path not in head(s)
+
+
+def test_a_failed_listing_read_links_nothing():
+    xano = Listings([venue(merged_into="V900002")])
+
+    def down(*a, **k):
+        raise RuntimeError("x")
+    xano.http = SimpleNamespace(post=down)
+    s, _ = drafted(xano=xano, mixpanel=Mixpanel((RATED - 30, VENDOR)))
+    assert "could not be checked, so no link" in head(s) and "http" not in head(s)
+
+
+def test_a_send_with_no_clear_answer_says_it_may_have_gone():
+    s, r = drafted(sender=Sender(outcome="unknown"))
+    assert press(r, detractor.ACT_COUPLE) == "detractor:unknown"
+    shown = card_now(s)
+    assert "It may have been sent" in shown and "hello@tulletogether.com" in shown and "Brevo" in shown
+    assert press(r, detractor.ACT_COUPLE) == "detractor:already-done" and len(r.sender.sent) == 1
