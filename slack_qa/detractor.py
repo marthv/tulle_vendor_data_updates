@@ -58,7 +58,7 @@ REQUEST = re.compile(r"\b(?:draft|write|compose|prepare)\b[^.?!\n]{0,80}\b(?:e-?
 CHECK_COPY = ("check the hello@ inbox for the copy, or Brevo's sent log, before anyone sends again; if neither has it, "
               "answer them from hello@ by hand.")
 # the card after a send with no clear answer (a slow send past the 30 s wait ends here)
-MAYBE_SENT = ("It may have been sent. Check hello@tulletogether.com's sent record or Brevo before anyone retries. "
+MAYBE_SENT = ("It may have been sent. Check the copy in hello@tulletogether.com's inbox, or Brevo, before anyone retries. "
               "I will not send it again.")
 RESTARTED = ("I was restarted while sending this. I don't know if it went: " + CHECK_COPY +
              " I have locked this one so it can't send twice.")
@@ -1223,7 +1223,7 @@ class Replies:
         if self.TWO_BUTTONS:
             said = {"sent": "sent to the couple" if mode == "live" else "sent to our test address only",
                     "refused": f"nothing sent, the mail service refused it ({message})"}.get(
-                        outcome, "it may have been sent; check hello@tulletogether.com's sent record or Brevo before retrying")
+                        outcome, "it may have been sent; check the copy in hello@tulletogether.com's inbox, or Brevo, before retrying")
             self._press(cur, user, COUPLE_LABEL if mode == "live" else "Approve", said, "")
             cur = self.store.get(rid) or cur
         if outcome == "sent":
