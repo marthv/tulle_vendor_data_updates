@@ -215,6 +215,25 @@ Approve sends one plain-text email per rating through a Xano endpoint (not Brevo
 Outcomes: `detractor_replies.json` and `detractor_claims/` on the state volume. The claim files are the only
 once-per-rating guard: the endpoint does not check it.
 
+### Every low rating, without asking (DETRACTOR_AUTO=1, default off; low_ratings.py)
+
+Needs `DETRACTOR_REPLY=1`, `QA_SCHEDULER=1`, `FEEDBACK_CHANNEL` and a volume. On each scheduler tick (5 minutes) it
+reads table 77 and, for every 1 to 3 star rating since the start date (never older than 7 days): drafts under Xano's
+alert, or, when there is none after the wait, posts its own alert (no address, phone or name) and drafts under that. A
+card completed afterwards still raises Xano's alert; the bot adds one line there pointing at the one draft. With
+`DETRACTOR_REPLY_SEND` unset it posts alerts only. Drafts waiting more than one working day ride on the daily roll-up
+(`ROLLUP_ENABLED=1`). With the switch on, drafts only ask (no promises), refuse phone numbers, and typed wording that
+promises something shows a "Promised:" line.
+A comment written after a draft is shown on the card and the draft is rewritten before it can be sent. When the model
+does not answer, the bot retries with a growing wait for about a day and a half.
+
+| Variable | Default | Meaning |
+|---|---|---|
+| `DETRACTOR_AUTO` | off | `1` turns it on |
+| `DETRACTOR_AUTO_SINCE` | empty = nothing | date or time (UTC): older ratings get nothing |
+| `DETRACTOR_AUTO_GRACE_MIN` | 15 | minutes to wait for Xano's own alert |
+| `DETRACTOR_AUTO_DAILY_CAP` | 10 | most drafts, and most own alerts, per UTC day |
+
 ## The open bot (BOT_OPEN=1, default off)
 
 Code: `open_asks.py`, `couple_email.py`. Unset = the bot as before. Kinds: look up a user (LOOKUP_USER_IDS), report on a

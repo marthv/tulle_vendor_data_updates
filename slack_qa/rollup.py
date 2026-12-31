@@ -124,6 +124,9 @@ def run(slack, claude, state) -> str:
     if state.over_budget():
         return "rollup:over-budget"
     text, n = build(slack, claude, state)
+    if config.low_ratings_auto():                 # drafts nobody has acted on ride on this daily message
+        import low_ratings
+        text = "\n\n".join(p for p in (text, low_ratings.waiting_line()) if p)
     if not text:
         log.info("rollup: nothing to act on in %d posts, not posted", n)
         return f"rollup:{n}:quiet"

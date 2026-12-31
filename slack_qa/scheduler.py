@@ -110,6 +110,13 @@ class Scheduler:
         out = []
         now = self.clock()
         store = self.bot.store
+        if config.low_ratings_auto():             # every tick, first: a low rating should not wait behind a long scan
+            try:
+                import low_ratings
+                out.append(low_ratings.run(self.bot, now))
+            except Exception as e:  # noqa: BLE001 - the type only: a message could hold what a couple wrote
+                log.warning("low ratings job failed (%s)", type(e).__name__)
+                out.append("low_ratings:error")
         if config.dedupe_scheduled_scan() and config.dedupe_channel() and due(store, "dedupe", config.dedupe_hour_utc(), now):
             mark(store, "dedupe", now)            # mark first: a crash mid-scan must not loop every 5 minutes
             try:

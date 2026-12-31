@@ -261,6 +261,22 @@ def detractor_test_to() -> str:        # DETRACTOR_REPLY_TEST_TO: the only addre
     return _s("DETRACTOR_REPLY_TEST_TO")
 
 
+def low_ratings_auto() -> bool:        # DETRACTOR_AUTO=1 (default off): alert and draft every low rating (low_ratings.py); needs DETRACTOR_REPLY=1
+    return detractor_reply() and _flag("DETRACTOR_AUTO", False)
+
+
+def auto_since() -> str:               # DETRACTOR_AUTO_SINCE=2026-12-31 or ...T15:00:00Z: older ratings get nothing. Empty = nothing at all
+    return _s("DETRACTOR_AUTO_SINCE")
+
+
+def auto_grace_minutes() -> int:       # DETRACTOR_AUTO_GRACE_MIN: wait this long for Xano's own alert before posting one
+    return int(_f("DETRACTOR_AUTO_GRACE_MIN", 15))
+
+
+def auto_daily_cap() -> int:           # DETRACTOR_AUTO_DAILY_CAP: most drafts (and most alerts of the bot's own) per UTC day
+    return int(_f("DETRACTOR_AUTO_DAILY_CAP", 10))
+
+
 def reply_approvers() -> list[str]:    # REPLY_APPROVERS="U...,U...": who may press Approve / Change. Empty = nobody
     return [u.strip() for u in _s("REPLY_APPROVERS").split(",") if u.strip()]
 
