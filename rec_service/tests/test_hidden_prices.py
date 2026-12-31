@@ -77,7 +77,7 @@ def test_nothing_is_called_held_when_nothing_is(monkeypatch, items):
 
 def test_prompt_and_tools_no_longer_say_florists_have_no_prices():
     p = agent.system_prompt(True)
-    assert "FLORISTS, PRICES NOT SHOWN, follow its note" in p and agent.FLORIST_LOCKED_NOTE.startswith("FLORISTS, PRICES NOT SHOWN")
+    assert "follow the note in the search_vendors result (FLORISTS WITH PRICING or FLORISTS, PRICES NOT SHOWN)" in p and agent.FLORIST_LOCKED_NOTE.startswith("FLORISTS, PRICES NOT SHOWN")
     src = pathlib.Path(agent.__file__).read_text(encoding="utf-8")
     assert 'for k in ("florists", "hair_and_makeup"' not in src and "holds NO pricing for them yet - results" not in src
 

@@ -170,7 +170,8 @@ def test_prompt_scope_listings_on_and_off():
     for old, new in agent.LISTINGS_PROMPT_EDITS:
         assert agent.SYSTEM.count(old) == 1 and new in on
     assert "search_vendors" in on and "search_vendors" not in off
-    assert "pricing for florists is still being added" in on and "say_this" in on
+    assert "pricing for caterers is still being added" in on and "say_this" in on
+    assert "pricing for florists is still being added" not in on                # we hold prices for many (2026-12-31)
     scope = on.split("SCOPE - ")[1].split("YOUR ONE JOB")[0]
     unsupported = scope.split("- Anything else")[1]
     for t in ("florist", "hair and makeup", "planner", "catering"):
@@ -292,3 +293,27 @@ def test_run_flag_off_no_tool_and_main_prompt(monkeypatch):
     assert "search_vendors" not in captured["tools"]
     assert captured["system"][0]["text"].startswith(agent.SYSTEM)
     assert "search_vendors" not in captured["system"][0]["text"]
+
+
+def test_florist_prices_come_from_the_search_that_has_them(monkeypatch):
+    """The search-api has no florist prices (flt_fl_*), so a Railway user's florist search goes to ep119 (2026-12-31);
+    the other listings types still go to Railway, and FLORIST_PRICING off puts florists back there."""
+    import config
+    import railway_search as rs
+    import xano
+    rail, ep = [], []
+    bare = [{k: v for k, v in it.items() if not k.startswith("flt_fl_")} for it in EP119_FLOWERS["items"]]
+    priced = [dict(it, flt_fl_est=6600, flt_fl_tier="Mid", flt_fl_bouquet_from=325) for it in EP119_FLOWERS["items"]]
+    monkeypatch.setattr(rs, "railway_get", lambda t, p: (rail.append(p["Category_Input"]) or
+                                                         ({"items": bare, "itemsTotal": 41}, None)))
+    monkeypatch.setattr(xano, "_get", lambda *a, **k: ep.append(1) or {"items": priced, "itemsTotal": 41})
+    log = rs.SearchLog(rs.RAILWAY)
+    r = xano.search_listings("t", "Flowers", states=["New York"], search_log=log)
+    assert not rail and ep and all(v["florist_pricing"]["typical_total"] == 6600 for v in r["vendors"])
+    s = log.summary()
+    assert s["search_engine"] == "ep119" and s["search_fallbacks"] == 0
+    xano.search_listings("t", "Beauty", states=["New York"], search_log=log)
+    assert rail == ["Beauty"]
+    monkeypatch.setattr(config, "FLORIST_PRICING", False)
+    xano.search_listings("t", "Flowers", states=["New York"], search_log=log)
+    assert rail == ["Beauty", "Flowers"]

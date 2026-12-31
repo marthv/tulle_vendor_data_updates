@@ -6,6 +6,7 @@ straight away. Default 0 = off: nobody is bucketed into Railway and the search-a
 
 Also on this path since 2026-10-26: the listings-only categories (xano._search_listing_one - Flowers, Beauty, Food and
 Beverage, Wedding Planner), same params shape with Category_Input set; their searches count in the same SearchLog.
+Except Flowers since 2026-12-31: the search-api does not carry the florists' prices (flt_fl_*), so they go to ep119.
 Unchanged (never Railway): the radius path (xano.venues_near, table 11), photographers/entertainment
 (xano._search_pe_one), pricing (ep230/231).
 
@@ -159,11 +160,12 @@ def railway_get(token, params):
     return (d, None) if _ep119_shape(d) else (None, "bad_shape")
 
 
-def fetch(ep119_get, token, params, log=None):
+def fetch(ep119_get, token, params, log=None, use_railway=True):
     """The venue search: Railway first when the request's user is in the Railway arm, else (and on any Railway
     failure) `ep119_get(token, params)` - exactly the call origin/main makes. With no log or the ep119 arm the
-    search-api is never touched."""
-    if log is not None and log.railway:
+    search-api is never touched. use_railway=False: a search the search-api cannot answer in full (florists: it has no
+    flt_fl_* prices, 2026-12-31) goes straight to ep119, logged as an ep119 search, not as a fallback."""
+    if use_railway and log is not None and log.railway:
         if BREAKER.is_open():
             why = BREAKER_SKIP           # search-api failed in the last RAILWAY_BREAKER_S: don't wait on it again
         else:

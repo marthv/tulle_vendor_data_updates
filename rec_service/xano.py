@@ -1077,7 +1077,8 @@ def _search_listing_one(token, *, states, category, keyword="", sort_by="popular
     params = listing_search_params(category=category, states=states, sort_by=sort_by,
                                    page_size=LISTING_FETCH if stems else max(1, min(int(page_size), LISTING_FETCH)))
     d = railway_search.fetch(lambda tk, p: _get(config.API_SEARCH_GROUP + "/wptp_updated_mappings_search", tk, p),
-                             token, params, search_log)
+                             token, params, search_log,
+                             use_railway=not (category == "Flowers" and config.FLORIST_PRICING))   # it has no florist prices
     st = (states or [""])[0]
     out = [_listing_item(it, category, st, stems) for it in d.get("items") or [] if it.get("Vendor_ID")]
     res = {"total_matches": d.get("itemsTotal") or 0}
