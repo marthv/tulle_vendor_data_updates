@@ -240,5 +240,5 @@ def test_whats_in_state_counts_every_category_and_survives_a_failure(world, monk
     assert out["counts"]["venues_with_pricing"] == 4 and out["counts"]["photographers"] == 14
     assert out["counts"]["entertainment"] == 6 and out["counts"]["hair_and_makeup"] is None
     assert out["with_real_pricing"] == ["venues_with_pricing", "photographers", "entertainment"]
-    assert out["listings_only_no_prices"] == ["florists", "planners"] and out["partial"]
+    assert out["listings_only_no_prices"] == ["planners"] and "florists" in out and out["partial"]
     assert "NEXT-STEP LADDER" in agent.SYSTEM

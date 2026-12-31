@@ -35,7 +35,7 @@ def test_the_mark_is_read_in_every_search_shape():
         assert "price_hidden" not in g                                      # a paid answer is exactly as before
 
 
-@pytest.mark.parametrize("detail", ["light", "free"])
+@pytest.mark.parametrize("detail", ["full", "light", "free"])       # full: the first seconds after paying
 @pytest.mark.parametrize("mark", [True, None])                              # None: Xano's own fallback sends no mark
 def test_florists_are_never_said_to_have_no_prices(monkeypatch, detail, mark):
     data = copy.deepcopy(EP119_FLOWERS)
