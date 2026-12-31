@@ -2816,10 +2816,12 @@ def run(token, user, paid, messages, profile_override=None, memory_notes=None, o
                                                             if sts and "International" not in sts else ""),
                        note=FLORIST_LOCKED_NOTE, pricing_held="not shown to this account")
         elif cat == "Flowers":      # none of THESE has a price; "no florist prices exist" would be false (2026-12-31)
-            if r["total_matches"]:
-                res["say_this"] = "We list %d florists%s." % (int(r["total_matches"]), (" in " + " and ".join(sts))
-                                                              if sts and "International" not in sts else "")
-            res["note"] = ("FLORISTS, NONE OF THESE PRICED: Tulle holds prices for many florists, but not for the ones in this "
+            where = (" in " + " and ".join(sts)) if sts and "International" not in sts else ""
+            res["say_this"] = ("We list %d florists%s." % (int(r["total_matches"]), where) if r["total_matches"] else
+                               "We don't list any florists%s yet." % where)
+            res["note"] = ("NO FLORISTS LISTED THERE: say so with say_this, and offer another state. Tulle does hold prices for "
+                           "florists elsewhere: never say florist prices do not exist." if not r["total_matches"] else
+                           "FLORISTS, NONE OF THESE PRICED: Tulle holds prices for many florists, but not for the ones in this "
                            "result. Say we don't have a price for these yet; never state or estimate one, and never call a pick "
                            "affordable or economical. Recommend on location, kind and description; the card opens the florist's "
                            "Tulle page.")

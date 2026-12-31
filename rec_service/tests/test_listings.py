@@ -319,3 +319,12 @@ def test_florist_prices_come_from_the_search_that_has_them(monkeypatch):
     monkeypatch.setattr(config, "FLORIST_PRICING", False)
     xano.search_listings("t", "Flowers", states=["New York"], search_log=log)
     assert rail == ["Beauty", "Flowers"]
+
+
+def test_a_state_with_no_florists_is_said_plainly(monkeypatch):
+    monkeypatch.setattr(__import__("sys").modules[__name__], "EP119_FLOWERS", {"items": [], "itemsTotal": 0})
+    seen_out = {}
+    _run(monkeypatch, "full", _script(seen_out))
+    s = seen_out["search"]
+    assert s["say_this"] == "We don't list any florists in New York yet."
+    assert "being added" not in json.dumps(s) and "ones in this result" not in s["note"]

@@ -855,9 +855,9 @@ def _flowers_row(token, ctx, full, detail, cap, share, target, mode, prev_row, e
     return _row("Flowers", name=v.get("name") or "", image=_image(v), vendor_id=str(v.get("vendor_id") or ""),
                 vendor_idx=v.get("vendor_idx"), amount=amount, amount_from=FROM_VENDOR, basis="estimate", badge=ESTIMATE,
                 why=("%s tier" % fp["tier"]) if fp.get("tier") else "",
-                # Not a price on their sheet: Tulle's typical order priced from it. So an estimate, and it says so.
-                based_on="Tulle's typical wedding order priced from this florist's own price sheet. Your order will "
-                         "differ. Not a quote.",
+                # Not a price on their sheet: worked out from it (flt_fl_est; see xano.florist_pricing). An estimate, and it says so.
+                based_on="Tulle's estimate of a full wedding order, worked out from this florist's price sheet. Your order "
+                         "will differ. Not a quote.",
                 breaks=_over(amount, cap, "flowers"))
 
 

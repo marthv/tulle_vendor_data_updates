@@ -253,7 +253,7 @@ def test_3_part_real_venue_says_which_part_is_real(wd, monkeypatch):
 def test_3_florist_typical_total_is_an_estimate_and_locked_rows_do_not_claim_real(wd, monkeypatch):
     fl = rows_of(ask(wd, FULL, "Plan my wedding", START))["Flowers"]
     assert (fl["name"], fl["amount"], fl["basis"], fl["badge"]) == ("Bloom & Co", 4150, "estimate", ww.ESTIMATE)
-    assert "Not a quote" in fl["based_on"] and "price sheet" in fl["based_on"]
+    assert "Not a quote" in fl["based_on"] and "Tulle's estimate" in fl["based_on"]
     rows = rows_of(ask(wd, FREE, "Plan my wedding", START))
     for s in ("Venue", "Flowers"):          # we cannot know a locked venue all-in / florist total is "real": never say so
         assert rows[s]["locked"] and rows[s]["basis"] == "locked" and not rows[s]["badge"].startswith("Real"), rows[s]
