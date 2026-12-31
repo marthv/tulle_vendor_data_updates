@@ -170,6 +170,7 @@ def test_prompt_scope_listings_on_and_off():
     for old, new in agent.LISTINGS_PROMPT_EDITS:
         assert agent.SYSTEM.count(old) == 1 and new in on
     assert "search_vendors" in on and "search_vendors" not in off
+    assert "Economical flowers" not in on
     assert "pricing for caterers is still being added" in on and "say_this" in on
     assert "pricing for florists is still being added" not in on                # we hold prices for many (2026-12-31)
     scope = on.split("SCOPE - ")[1].split("YOUR ONE JOB")[0]
@@ -256,7 +257,8 @@ def test_run_listing_cards_at_every_detail_level(monkeypatch):
         assert not any(PRICE_KEYS & set(c) for c in res["cards"])
         s = seen_out["search"]
         assert s["pricing_held"] is False and s["total_matches"] == 41
-        assert s["say_this"] == "We list 41 florists in New York; pricing for florists is still being added."
+        assert s["say_this"] == "We list 41 florists in New York."               # none of these priced, others are (2026-12-31)
+        assert "NONE OF THESE PRICED" in s["note"] and "no prices, packages" not in s["note"]
         assert res["cards"][0]["venue_type"] == "Florist"
         assert "search_vendors" in captured["system"][0]["text"]
 

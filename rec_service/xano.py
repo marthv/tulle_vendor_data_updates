@@ -1092,7 +1092,8 @@ def _search_listing_one(token, *, states, category, keyword="", sort_by="popular
 
 def search_listings(token, category, *, states, keyword="", sort_by="popular_desc", page_size=8, search_log=None):
     """Florists, beauty, caterers, planners via the Discovery search (ep119; Railway first for Railway-arm users with
-    ep119 as the fallback, exactly like venues). One search per state, interleaved. No prices: we hold none."""
+    ep119 as the fallback, exactly like venues). One search per state, interleaved. Prices: florists only, and only from ep119, so florists
+    skip Railway (2026-12-31)."""
     if category not in LISTING_CATEGORIES:
         raise ValueError("category must be one of %s" % ", ".join(LISTING_CATEGORIES))
     sort_by = sort_by if sort_by in ("popular_desc", "recent_desc") else "popular_desc"
